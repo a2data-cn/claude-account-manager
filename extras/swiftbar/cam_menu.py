@@ -12,8 +12,9 @@
 
 菜单里点切换时，有 claude 会话在跑就先登记、等它们退出再切；结果和出错都用系统通知告诉你。
 
-“检查更新”只在点的时候联网（git fetch），查到新版本后菜单里多一项“更新（N 个新改动）”，
+“检查更新”只在点的时候联网（git fetch），查到新版本后这一行换成“更新（N 个新改动）”，
 点了才更新（cam update：快进、自检，不过就退回）。不会自己定时检查，也不会自动更新。
+菜单最下面“重启菜单栏小工具”退出 SwiftBar 再打开（显示不对、点了没反应时用）。
 
 “全面体检”在后台跑 cam doctor --json，用通知说结论；“在终端看完整体检结果”打开终端运行 cam doctor。
 
@@ -589,6 +590,27 @@ def update_from_menu():
     return 0
 
 
+# 退出 SwiftBar 再打开：先正常结束（SIGTERM），5 秒还没退就强制结束，再打开。流式插件在 SwiftBar 关掉后写不出去就自己退出
+SWIFTBAR_RESTART = ("sleep 0.5; killall SwiftBar 2>/dev/null; "
+                    "i=0; while pgrep -xq SwiftBar && [ $i -lt 20 ]; do sleep 0.25; i=$((i+1)); done; "
+                    "pgrep -xq SwiftBar && killall -9 SwiftBar 2>/dev/null; sleep 0.5; open -a SwiftBar")
+
+
+def restart_from_menu():
+    """菜单里点了“重启菜单栏小工具”：退出 SwiftBar 再打开，插件跟着重新起（显示不对、点了没反应时用）。
+    在新的会话里跑（start_new_session）：SwiftBar 退出时不会把它一起带走。"""
+    if not cam.IS_MAC:
+        notify("没有重启", "只有 macOS 的菜单栏小工具（SwiftBar）有这一项")
+        return 1
+    try:
+        subprocess.Popen(["/bin/sh", "-c", SWIFTBAR_RESTART], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError as e:
+        notify("没能重启菜单栏小工具", str(e))
+        return 1
+    return 0
+
+
 def checkup_from_menu():
     """菜单里点了“全面体检”：在后台跑 cam doctor --json，用通知说结论（一切正常 / N 项要处理：第一项）。
 
@@ -1010,19 +1032,20 @@ def render(store, st, out=print, rich=None, phase=None):
         out("---")
 
     # ---- 操作
-    # ---- 常用的三项留在顶层，其余收进“更多”，菜单短一点
+    # ---- 常用的几项留在顶层，其余收进“更多”，菜单短一点
     out(f"打开管理面板 | {action('panel', refresh=False)} sfimage=macwindow")  # 改名、规则、隐私设置都在面板里
     out(f"刷新用量 | {action('usage')} sfimage=arrow.clockwise")
     out(f"全面体检 | {action('checkup', script=MENU_PY)} sfimage=stethoscope")  # 体检会续登录、刷新用量，跑完刷新菜单
-    upd = saved_update()  # 上次点“检查更新”的结果，不联网
+    upd = saved_update()  # 上次点“检查更新”的结果，不联网：查到新改动就把这一行换成“更新”
     if upd and upd.get("behind"):
         out(f"更新（{upd['behind']} 个新改动） | {action('update', script=MENU_PY)} sfimage=arrow.down.circle")
+    else:
+        out(f"检查更新 | {action('update-check', script=MENU_PY)} sfimage=arrow.triangle.2.circlepath")
     out("更多 | sfimage=ellipsis.circle")
     out(f"--打开终端查看 | {action(terminal=True, refresh=False)} sfimage=terminal")
     out(f"--在终端看完整体检结果 | {action('doctor', terminal=True, refresh=False)} sfimage=list.bullet.clipboard")
     # 一键清理在终端里跑：先列出要改什么、本机配置分，问一句再改（改之前备份，cam env fix --undo 改回去）
     out(f"--一键清理环境… | {action('env', 'fix', terminal=True, refresh=False)} sfimage=wand.and.stars")
-    out(f"--检查更新 | {action('update-check', script=MENU_PY)} sfimage=arrow.triangle.2.circlepath")
     if rich:  # 动画模式、图标样式：打勾的是现在的，点另一行就换（卡片小面板的“设置”里是真正的开关）
         out("-----")
         out("--动画模式 | size=12 color=gray")
@@ -1074,6 +1097,10 @@ def render(store, st, out=print, rich=None, phase=None):
     err = bg_error(store, st)
     if err and accs:  # 没账号时已经放在最上面了
         out(f"⚠ {esc(err)} | size=12 color=#B87A08,#E0A93B length={LINE}")
+    if rich:  # 菜单栏（SwiftBar）才有；Windows 托盘的“重启托盘小工具”是它自己加的
+        out("---")
+        out(f"重启菜单栏小工具 | {action('restart', script=MENU_PY, refresh=False)} sfimage=arrow.counterclockwise"
+            f" tooltip={q('退出 SwiftBar 再重新打开：显示不对、点了没反应时用')}")
 
 
 _UPD_CACHE = [0.0, None]
@@ -1253,6 +1280,8 @@ def main():
         sys.exit(update_from_menu())
     if sys.argv[1:2] == ["checkup"]:
         sys.exit(checkup_from_menu())
+    if sys.argv[1:2] == ["restart"]:
+        sys.exit(restart_from_menu())
     st = {}
     try:
         st = background_work(store)

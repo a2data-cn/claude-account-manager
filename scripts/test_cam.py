@@ -6927,6 +6927,34 @@ exit 2""")
         with mock.patch.object(cam_menu, "CAM_PY", os.path.join(self.tmp, "nope.py")):
             self.assertEqual(cam_menu.checkup_from_menu(), 1)
         self.assertEqual(told[-1][0], "全面体检没有完成")
+        # “检查更新”在顶层；菜单栏（rich）最下面有“重启菜单栏小工具”，托盘（rich=False）没有，它自己加“重启托盘小工具”
+        tray_lines = []
+        cam_menu.render(store, {}, out=tray_lines.append, rich=False)
+        for ls in (lines, tray_lines):
+            self.assertTrue(any(l.startswith("检查更新 |") for l in ls), ls[-12:])
+            self.assertFalse(any(l.startswith("--检查更新") for l in ls))
+        self.assertFalse(any("重启菜单栏小工具" in l for l in tray_lines))
+        bar = []
+        cam_menu.render(store, {}, out=bar.append, rich=True)
+        self.assertEqual(bar[-2], "---")
+        self.assertTrue(bar[-1].startswith("重启菜单栏小工具 |"), bar[-3:])
+        self.assertIn(f'param1="{menu_arg(cam_menu.MENU_PY)}" param2="restart"', bar[-1])
+        self.assertNotIn("refresh=true", bar[-1])
+        self.assertIn('tooltip="退出 SwiftBar 再重新打开', bar[-1])
+        started = []
+        with mock.patch.object(cam_menu.cam, "IS_MAC", True), \
+                mock.patch.object(cam_menu.subprocess, "Popen", lambda *a, **k: started.append((a, k))):
+            self.assertEqual(cam_menu.restart_from_menu(), 0)  # 退出 SwiftBar 再打开，放在新会话里跑，SwiftBar 退出时不带走它
+        (cmd,), kw = started[0]
+        self.assertEqual(cmd[:2], ["/bin/sh", "-c"])
+        self.assertIn("killall SwiftBar", cmd[2])
+        self.assertTrue(cmd[2].endswith("open -a SwiftBar"), cmd[2])
+        self.assertTrue(kw["start_new_session"])
+        if os.name != "nt":
+            self.assertEqual(subprocess.run(["sh", "-n", "-c", cmd[2]]).returncode, 0)  # 语法对
+        with mock.patch.object(cam_menu.cam, "IS_MAC", False):
+            self.assertEqual(cam_menu.restart_from_menu(), 1)
+        self.assertEqual(told[-1][0], "没有重启")
 
     def test_http_api(self):
         self.login("at-A1", "rt-A1", "uuid-A", "a@x.com")
