@@ -39,9 +39,10 @@ LEVELS = {cam_menu.GREEN: "green", cam_menu.YELLOW: "yellow", cam_menu.RED: "red
 
 # 托盘图标的样式：macOS 菜单栏的五种，加上 Windows 才有的“数字方块”（托盘图标旁边不能写字，要看数字只能画在图标里）。
 # 没选过时用数字方块（以前的样子）；在 Mac 上选的样式这里也认
-# 红绿灯在托盘上画成“左边三颗小灯、右边写 5 小时 %”（托盘图标外面不能写字，Mac 上的红绿灯不变，旁边的字由菜单栏写）
-TRAY_LABELS = {"lamp": "红绿灯（三颗小灯 + 5 小时 %）"}
-TRAY_STYLES = (("badge", "数字方块（图标里写 5 小时 %）"),) + tuple((k, TRAY_LABELS.get(k, t)) for k, t in cam_menu.ICON_STYLES)
+# 数字方块和红绿灯都写两个数：上面 5 小时 %、下面 7 天 %（还不知道 7 天的数时只写 5 小时的，和以前一样）。
+# 红绿灯在托盘上画成“左边三颗小灯、右边两行数字”（托盘图标外面不能写字，Mac 上的红绿灯不变，旁边的字由菜单栏写）
+TRAY_LABELS = {"lamp": "红绿灯（三颗小灯 + 5 小时 / 7 天 %）"}
+TRAY_STYLES = (("badge", "数字方块（上 5 小时 %、下 7 天 %）"),) + tuple((k, TRAY_LABELS.get(k, t)) for k, t in cam_menu.ICON_STYLES)
 SHORT = {"badge": "数字方块", "bars": "信号格", "lamp": "红绿灯", "ring": "圆环", "rings": "双环", "twobar": "两根小条"}
 FRAMES, FRAME_MS = cam_menu.FRAMES, int(cam_menu.FRAME * 1000)  # 动画和菜单栏流式模式一样：0.25 秒一帧，8 帧两秒一圈
 
@@ -219,18 +220,43 @@ def convert(lines):
     return (head, parse_params(head_params)), fit(items)
 
 
-def badge_of(title):
-    """托盘图标上的字和底色：5 小时额度的百分比，颜色和菜单栏小工具的图标一样（<70% 绿、70–89% 黄、≥90% 红）。"""
-    (text, p) = title
-    m = re.search(r"(\d+)%$", text)
-    level = LEVELS.get(p.get("sfcolor"), "gray")
-    if m:
-        n = int(m.group(1))
-        name = text[: m.start()].strip()
-        return ("满" if n >= 100 else str(n)), level, f"{name} · 5 小时额度已用 {n}%"
-    if "⚠" in text:
-        return "!", "gray", "Claude 账号：还没有账号，点开看怎么添加"
-    return "C", "gray", f"Claude 账号：{text}" if text != "Claude" else "Claude 账号"
+def quota_of(data):
+    """托盘图标写哪个号的数：和菜单栏标题同一个号（cam_menu.title_account：当前 Claude Code 号，它没有 5 小时的数时退回
+    用得最少的网页号）。返回 (号, 5 小时 %, 7 天 %)，百分比取整，看不出来的是 None。"""
+    accs = data["accounts"]
+    act = next((a for a in accs if a["id"] == data["active"].get("claude_code")), None)
+    shown = cam_menu.title_account(accs, act) if accs else None
+    p5 = cam_menu.pct(shown, "five_hour") if shown else None
+    p7 = cam_menu.pct(shown, "seven_day") if shown else None
+    return shown, (round(p5) if p5 is not None else None), (round(p7) if p7 is not None else None)
+
+
+def num(p):
+    """图标里写的数：用满了写“满”。"""
+    return "满" if p >= 100 else str(max(p, 0))
+
+
+def level_of(p):
+    """底色：和菜单栏小工具的图标一样，<70% 绿、70–89% 黄、≥90% 红。"""
+    return LEVELS.get(cam_menu.color_for(p), "green")
+
+
+def badge_of(data):
+    """数字方块写什么、什么底色，和鼠标悬停提示的第一行：({"text", "level"[, "text2", "level2"]}, 提示)。
+    text 是 5 小时额度用了百分之几；知道 7 天的数时多给 text2 / level2，cam-tray.ps1 画成上下两块（上 5 小时、下 7 天），
+    各按自己的额度上色。直接看账号库里的数，不从菜单标题的字里抠（“图标旁边写什么”改了也不受影响）。"""
+    if not data["accounts"]:
+        return {"text": "!", "level": "gray"}, "Claude 账号：还没有账号，点开看怎么添加"
+    shown, p5, p7 = quota_of(data)
+    name = cam_menu.short(shown.get("label") or shown.get("email")) if shown else ""
+    if p5 is None:
+        return {"text": "C", "level": "gray"}, f"Claude 账号：{name}" if name else "Claude 账号"
+    badge = {"text": num(p5), "level": level_of(p5)}
+    tip = f"{name} · 5 小时已用 {p5}%"
+    if p7 is not None:
+        badge.update(text2=num(p7), level2=level_of(p7))
+        tip += f" · 7 天已用 {p7}%"
+    return badge, tip
 
 
 def tray_style(data):
@@ -323,26 +349,24 @@ def icon_file(style, level, kind, phase, p5, p7, dark, px):
     return path
 
 
-def icon_of(data, light, badge, level, px):
+def icon_of(data, light, badge, px):
     """托盘图标：{"style", "kind", "ms", "frames": [PNG 路径…]}，有动画时 8 帧轮着放；数字方块要写字，由 cam-tray.ps1 自己画：
-    {"style": "badge", "kind", "ms", "text", "level"}。kind 是红绿灯的动画：pulse = 工作中，blink = 等你确认，空 = 不动。
-    红绿灯有 5 小时的数时画成左边三颗小灯（frames）+ 右边的数字：多给 "text"（用了百分之几，满了写“满”）、
-    "text_at"（数字从哪个像素开始）和 "dark"（任务栏是深色就写白字），字由 cam-tray.ps1 写；还没有数时是原来的大红绿灯。"""
+    {"style": "badge", "kind", "ms", "text", "level"[, "text2", "level2"]}（badge_of 给的）。
+    kind 是红绿灯的动画：pulse = 工作中，blink = 等你确认，空 = 不动。
+    红绿灯有 5 小时的数时画成左边三颗小灯（frames）+ 右边的数字：多给 "text"（5 小时用了百分之几，满了写“满”）、
+    知道 7 天的数时 "text2"（写在下面一行）、"text_at"（数字从哪个像素开始）和 "dark"（任务栏是深色就写白字），
+    字由 cam-tray.ps1 写；还没有数时是原来的大红绿灯。"""
     kind = light[2] if light else ""
     style = tray_style(data)
     if style == "badge" or not light:  # 还没有账号时只有数字方块那种“!”
-        return {"style": "badge", "kind": kind, "ms": FRAME_MS, "text": badge, "level": level}
-    shown = cam_menu.title_account(data["accounts"], next(
-        (a for a in data["accounts"] if a["id"] == data["active"].get("claude_code")), None))
-    q = style in cam_menu.QUOTA_STYLES or style == "lamp"  # 画额度的样式和红绿灯才要数，取整（图按参数存）
-    p5 = cam_menu.pct(shown, "five_hour") if q and shown else None
-    p7 = cam_menu.pct(shown, "seven_day") if q and shown else None
-    p5, p7 = (round(p5) if p5 is not None else None), (round(p7) if p7 is not None else None)
+        return {"style": "badge", "kind": kind, "ms": FRAME_MS, **badge}
+    q = style in cam_menu.QUOTA_STYLES or style == "lamp"  # 画额度的样式和红绿灯才要数（图按参数存，别的样式不带数才命中）
+    _, p5, p7 = quota_of(data) if q else (None, None, None)
     dark = taskbar_dark()
     phases = [i / FRAMES for i in range(FRAMES)] if kind else [0.0]
     if style == "lamp" and p5 is not None:
-        return {"style": style, "kind": kind, "ms": FRAME_MS, "text": "满" if p5 >= 100 else str(max(p5, 0)),
-                "text_at": lamp_layout(px)[2], "dark": dark,
+        return {"style": style, "kind": kind, "ms": FRAME_MS, "text": num(p5),
+                **({"text2": num(p7)} if p7 is not None else {}), "text_at": lamp_layout(px)[2], "dark": dark,
                 "frames": [icon_file("lampdots", light[0], kind, ph, None, None, dark, px) for ph in phases]}
     return {"style": style, "kind": kind, "ms": FRAME_MS,
             "frames": [icon_file(style, light[0], kind, ph, p5, p7, dark, px) for ph in phases]}
@@ -370,13 +394,13 @@ def menu(store, notes, px=16, full=True):
         st = cam_menu.load_state(store)
     lines = []
     cam_menu.render(store, st, out=lines.append, rich=False)  # 托盘菜单不认图片，用文字进度条（不管在哪个系统上跑）
-    title, items = convert(lines)
-    badge, level, tip = badge_of(title)
+    _, items = convert(lines)
+    data = store.load()
+    badge, tip = badge_of(data)
     light = cam_menu.LAST_LIGHT
     if light:  # 提示文字第二行是红绿灯说的那句（工作中、等你确认、空闲……）
         tip = f"{tip}\n{light[1]}"
-    data = store.load()
-    out = {"tip": tip, "badge": badge, "level": level, "icon": icon_of(data, light, badge, level, px),
+    out = {"tip": tip, "badge": badge["text"], "level": badge["level"], "icon": icon_of(data, light, badge, px),
            # 开着会话、或者在动画（等你确认、工作中）：托盘每 20 秒看一次，不然每分钟跟着菜单看
            "watch": bool(light and (light[2] or cam.session_count(max_age=60))), "notes": notes.items}
     if full:

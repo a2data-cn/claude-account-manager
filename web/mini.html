@@ -324,15 +324,22 @@ button { font: inherit; color: inherit; }
       return p <= 0 ? "" : `<circle class="${cls || ""}" cx="8" cy="8" r="${r}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="${p >= 100 ? "butt" : "round"}"
         stroke-dasharray="${p >= 100 ? (L + 1).toFixed(2) : ((L * p) / 100).toFixed(2)} ${(L + 1).toFixed(2)}" transform="rotate(-90 8 8)"/>`;
     };
-    if (style === "badge") {  // Windows 托盘的数字方块：底色跟着 5 小时额度（70% 以下绿、70–89% 黄、90% 以上红），写着百分比
-      const c = p5 == null ? "#6E6E73" : p5 >= 90 ? "#BF3B33" : p5 >= 70 ? "#B87A08" : "#1F8A4C", t = p5 == null ? "C" : p5 >= 100 ? "满" : String(Math.round(p5));
-      return `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect class="mb-lit" width="16" height="16" rx="4" fill="${c}"/><text x="8" y="12" text-anchor="middle" font-size="${t.length >= 2 ? 10.5 : 12.5}" font-weight="700" fill="#fff" font-family="Segoe UI, system-ui, sans-serif">${t}</text></svg>`;
+    const num = (p) => (p >= 100 ? "满" : String(Math.round(Math.max(0, p))));  // 托盘图标里写的数，用满写“满”
+    const digits = (x, y, size, fill, t, more) => `<text x="${x}" y="${y}" text-anchor="middle" font-size="${size}" font-weight="700" fill="${fill}" font-family="Segoe UI, system-ui, sans-serif"${more || ""}>${t}</text>`;
+    if (style === "badge") {  // Windows 托盘的数字方块：上下两块，上 5 小时、下 7 天，各按自己的额度上色（70% 以下绿、70–89% 黄、90% 以上红）；不知道 7 天的数时一整块写 5 小时
+      const col = (p) => (p >= 90 ? "#BF3B33" : p >= 70 ? "#B87A08" : "#1F8A4C");
+      if (p5 != null && p7 != null)
+        return `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect class="mb-lit" width="16" height="7" rx="3" fill="${col(p5)}"/><rect class="mb-lit" y="8" width="16" height="8" rx="3" fill="${col(p7)}"/>${
+          digits(8, 6.2, 7.7, "#fff", num(p5))}${digits(8, 14.6, 7.7, "#fff", num(p7))}</svg>`;
+      const c = p5 == null ? "#6E6E73" : col(p5), t = p5 == null ? "C" : num(p5);
+      return `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect class="mb-lit" width="16" height="16" rx="4" fill="${c}"/>${digits(8, 12, t.length >= 2 ? 10.5 : 12.5, "#fff", t)}</svg>`;
     }
-    if (style === "lamp" && tray && p5 != null) {  // Windows 托盘的红绿灯：左边三颗小灯、右边写 5 小时用了百分之几（照 cam_tray.py 的 lamp_dots 排）；等你确认时只有灯闪，数字不闪
-      const t = p5 >= 100 ? "满" : String(Math.round(Math.max(0, p5))), fit = t.length >= 2 ? ' textLength="10" lengthAdjust="spacingAndGlyphs"' : "";
+    if (style === "lamp" && tray && p5 != null) {  // Windows 托盘的红绿灯：左边三颗小灯、右边写 5 小时（上）和 7 天（下）用了百分之几（照 cam_tray.py 的 lamp_dots 排）；等你确认时只有灯闪，数字不闪
+      const t = num(p5), fit = t.length >= 2 ? ' textLength="10" lengthAdjust="spacingAndGlyphs"' : "";
       return `<svg class="mb-keep" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">${
         [["bad", 2.16], ["busy", 8], ["ok", 13.84]].map(([l, cy]) => `<circle class="mb-dot mb-d-${l}${l === lv ? " mb-lit" : ""}" cx="2.48" cy="${cy}" r="2.16" fill="${l === lv ? tone : "var(--mb-dim)"}"/>`).join("")
-      }<text x="10.8" y="12" text-anchor="middle" font-size="${t.length >= 2 ? 10.5 : 12}" font-weight="700" fill="var(--mb-fg)" font-family="Segoe UI, system-ui, sans-serif"${fit}>${t}</text></svg>`;
+      }${p7 != null ? digits(10.8, 6.8, 8, "var(--mb-fg)", t) + digits(10.8, 15, 8, "var(--mb-fg)", num(p7))
+        : digits(10.8, 12, t.length >= 2 ? 10.5 : 12, "var(--mb-fg)", t, fit)}</svg>`;
     }
     if (style === "lamp") return `<svg width="12" height="20" viewBox="0 0 12 20" aria-hidden="true"><rect x=".6" y=".6" width="10.8" height="18.8" rx="4.4" fill="none" stroke="var(--mb-glyph)" stroke-width="1.2"/>${
       [["bad", 4.2], ["busy", 10], ["ok", 15.8]].map(([l, cy]) => `<circle class="${l === lv ? "mb-lit" : ""}" cx="6" cy="${cy}" r="2.5" fill="${l === lv ? tone : "var(--mb-dim)"}"/>`).join("")}</svg>`;
@@ -375,7 +382,7 @@ button { font: inherit; color: inherit; }
       <div class="row"><div class="lab"><b>等你确认时闪灯</b><span>${s.hooks ? "Claude Code 弹权限确认（yes / no）时红绿灯三盏灯一起闪，答了就恢复" : "关着看不出 Claude Code 在等你点 yes。打开会往 ~/.claude/settings.json 加几条钩子，正在跑的 claude 重开后生效"}</span></div>
         <label class="sw"><input type="checkbox" data-set="hooks" ${s.hooks ? "checked" : ""}><i></i></label></div>`;
     if (!s.available && s.tray) return `<div class="tile glass set">${confirmRow}
-      <div class="row mbrow"><div class="lab"><b>托盘图标</b><span>任务栏右下角 cam 的图标，选了一分钟内换上。颜色和闪法表示状态；数字方块和红绿灯写着 5 小时用了百分之几，别的样式鼠标停在图标上能看到额度</span></div></div>
+      <div class="row mbrow"><div class="lab"><b>托盘图标</b><span>任务栏右下角 cam 的图标，选了一分钟内换上。颜色和闪法表示状态；数字方块和红绿灯写着 5 小时（上）和 7 天（下）用了百分之几，别的样式鼠标停在图标上能看到额度</span></div></div>
       ${mbPreview({ ...s, text: [] }, menubarInfo())}
       <div class="mbopt"><span class="k">图标</span><span class="seg-mini tight" role="group" aria-label="托盘图标">${TRAY_ICONS.map(([v, t]) => `<button type="button" data-icon="${v}" aria-pressed="${s.icon === v}">${t}</button>`).join("")}</span></div>
       <div class="hint">托盘图标右键菜单的“更多”里也能换。<a href="#" data-act="set-close">收起</a></div></div>`;

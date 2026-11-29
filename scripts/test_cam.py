@@ -2517,10 +2517,20 @@ class CamTest(unittest.TestCase):
         self.assertEqual(self.run_cam("usage"), 0)
         out = tray.menu(store, tray.Notes())
         dumped = json.dumps(out, ensure_ascii=False)  # 原样交给 cam-tray.ps1
-        # 图标：当前账号 5 小时额度的数字，70–89% 黄底
+        # 图标：当前账号 5 小时额度的数字，70–89% 黄底；下面一块是 7 天的（30%，绿底）。提示里两个数都写
         self.assertEqual((out["badge"], out["level"]), ("75", "yellow"))
+        self.assertEqual({k: out["icon"].get(k) for k in ("text", "level", "text2", "level2")},
+                         {"text": "75", "level": "yellow", "text2": "30", "level2": "green"})
         self.assertIn("B", out["tip"])
-        self.assertIn("75%", out["tip"])
+        self.assertIn("5 小时已用 75% · 7 天已用 30%", out["tip"])
+        # 数直接从账号库来，不从菜单标题的字里抠：“图标旁边写什么”只勾 7 天、或一项都不勾，图标照样是 5 小时 / 7 天
+        for text in (["seven"], []):
+            with self.cam.Store().lock():
+                data = store.load()
+                data.setdefault("prefs", {})["menu_text"] = text
+                store.save(data)
+            got = tray.menu(store, tray.Notes(), full=False)
+            self.assertEqual((got["badge"], got["icon"]["text2"]), ("75", "30"), text)
         rows = [i for i in out["items"] if i.get("children")]
         a_row = next(r for r in rows if r["text"].startswith("A"))
         b_row = next(r for r in rows if r["text"].startswith("B"))
@@ -2569,6 +2579,7 @@ class CamTest(unittest.TestCase):
         tray.cam_menu.REFRESH_MIN = 10
         out = tray.menu(store, tray.Notes())
         self.assertEqual((out["badge"], out["level"]), ("满", "red"))
+        self.assertEqual((out["icon"]["text2"], out["icon"]["level2"]), ("30", "green"))  # 两块各按自己的额度上色
         self.assertTrue(out["notes"])
         self.assertEqual(tray.parse_params('bash="/a b/py" param1="x \\"y\\"" refresh=true'),
                          {"bash": "/a b/py", "param1": 'x "y"', "refresh": "true"})
@@ -2617,7 +2628,11 @@ class CamTest(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"CAM_TRAY_ICONS": icons, "CAM_TRAY_DARK": "1"}):
             out = tray.menu(store, tray.Notes(), 24)
-            self.assertEqual(out["icon"], {"style": "badge", "kind": "", "ms": 250, "text": "42", "level": "green"})
+            self.assertEqual(out["icon"], {"style": "badge", "kind": "", "ms": 250, "text": "42", "level": "green",
+                                           "text2": "61", "level2": "green"})  # 上 5 小时、下 7 天
+            with mock.patch.object(tray.cam_menu, "pct", lambda a, k: 42 if k == "five_hour" else None):  # 还不知道 7 天的：只写 5 小时
+                self.assertEqual(tray.menu(store, tray.Notes(), 24, full=False)["icon"],
+                                 {"style": "badge", "kind": "", "ms": 250, "text": "42", "level": "green"})
             self.assertFalse(out["watch"])  # 没有 claude 会话：不用 20 秒看一次
             self.assertIn("\n空闲", out["tip"])  # 第二行是红绿灯那句
             more = next(i for i in out["items"] if i.get("text") == "更多")
@@ -2632,11 +2647,11 @@ class CamTest(unittest.TestCase):
             self.assertEqual(tray.do(store, "icon", ["neon"], notes), 2)
             out = tray.menu(store, tray.Notes(), 24)
             icon = out["icon"]
-            self.assertEqual((icon["style"], len(icon["frames"]), icon["text"], icon["dark"]), ("lamp", 1, "42", True))
+            self.assertEqual((icon["style"], len(icon["frames"]), icon["text"], icon["text2"], icon["dark"]), ("lamp", 1, "42", "61", True))
             self.assertEqual(size(icon["frames"][0]), (24, 24))
             self.assertTrue(icon["frames"][0].startswith(icons))
             self.assertTrue(6 < icon["text_at"] < 9)  # 小灯占左边三分之一不到，数字在右边
-            self.assertIn("红绿灯（三颗小灯 + 5 小时 %）", json.dumps(out["items"], ensure_ascii=False))
+            self.assertIn("红绿灯（三颗小灯 + 5 小时 / 7 天 %）", json.dumps(out["items"], ensure_ascii=False))
             with mock.patch.object(tray.cam_menu, "pct", lambda *a: 100):
                 self.assertEqual(tray.menu(store, tray.Notes(), 24, full=False)["icon"]["text"], "满")
             with mock.patch.object(tray.cam_menu, "pct", lambda *a: None):  # 还没有额度的数：原来的大红绿灯（竖的，14×24），不写字
@@ -2764,7 +2779,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -Namespace CamTray -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr handle);'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile({q(tray_ps1)}, [ref]$null, [ref]$null)
-$names = @('New-Frame', 'New-BadgeFrame', 'New-PngFrame', 'Remove-Frames', 'Set-TrayIcon', 'Add-MenuLook', 'Set-MenuLook', 'Get-MenuColor', 'Add-MenuItems')
+$names = @('New-Frame', 'Get-LevelColor', 'New-RoundRect', 'Write-IconText', 'New-BadgeFrame', 'Add-TrayText', 'New-PngFrame', 'Remove-Frames', 'Set-TrayIcon', 'Add-MenuLook', 'Set-MenuLook', 'Get-MenuColor', 'Add-MenuItems')
 foreach ($f in $ast.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }}, $true)) {{
   if ($names -contains $f.Name) {{ . ([scriptblock]::Create($f.Extent.Text)) }}
 }}
@@ -2776,8 +2791,24 @@ $script:frames = @()
 Set-TrayIcon @{{ style = 'badge'; kind = 'pulse'; ms = 250; text = '42'; level = 'green' }}
 if ($script:frames.Count -ne 8 -or $script:ownFrames.Count -ne 2) {{ 'badge pulse frames'; exit 4 }}
 Set-TrayIcon @{{ style = 'badge'; kind = 'blink'; ms = 250; text = ([string][char]0x6EE1); level = 'red' }}
+# 两块：上 5 小时、下 7 天，各按自己的额度上色；16 和 24 像素都画一遍，上面那块的颜色是 5 小时的、下面是 7 天的
+foreach ($px in @(16, 24)) {{
+  $IconPx = $px
+  $f = New-BadgeFrame 'yellow' '75' 1.0 1.0 '30' 'green'
+  $b = $f.icon.ToBitmap()
+  $top = $b.GetPixel([int]($px / 2), 0); $bottom = $b.GetPixel([int]($px / 2), $px - 1)
+  "two-block $px top=$top bottom=$bottom"
+  if ($b.Width -ne $px -or $top.R -lt 150 -or $top.G -lt 100 -or $bottom.G -lt 120 -or $bottom.R -gt 60) {{ 'two-block colors'; exit 9 }}
+  $b.Dispose(); Remove-Frames @($f)
+}}
+$IconPx = 24
+Set-TrayIcon @{{ style = 'badge'; kind = 'pulse'; ms = 250; text = '75'; level = 'yellow'; text2 = '30'; level2 = 'green' }}
+if ($script:frames.Count -ne 8 -or $script:ownFrames.Count -ne 2) {{ 'two-block pulse frames'; exit 10 }}
 Set-TrayIcon ('{{"style":"lamp","kind":"pulse","ms":250,"frames":[' + (@(1..8 | ForEach-Object {{ ({q(png)} | ConvertTo-Json) }}) -join ',') + ']}}' | ConvertFrom-Json)
 if ($script:frames.Count -ne 8 -or $script:ownFrames.Count -ne 1 -or $script:notify.Icon.Width -ne 24) {{ 'png frames'; exit 5 }}
+# 红绿灯 + 两行数字（cam-tray.ps1 写字）
+Set-TrayIcon ('{{"style":"lamp","kind":"","ms":250,"text":"42","text2":"61","text_at":8,"dark":true,"frames":[' + ({q(png)} | ConvertTo-Json) + ']}}' | ConvertFrom-Json)
+if ($script:frames.Count -ne 1) {{ 'lamp text frames'; exit 11 }}
 Set-TrayIcon @{{ style = 'badge'; kind = ''; ms = 250; text = 'C'; level = 'gray' }}
 if ($script:frames.Count -ne 1 -or $script:anim.Enabled) {{ 'still'; exit 6 }}
 Remove-Frames $script:ownFrames

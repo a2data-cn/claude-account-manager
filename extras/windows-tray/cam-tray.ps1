@@ -1,5 +1,6 @@
 ﻿# cam 的 Windows 托盘小工具：任务栏右下角的图标显示当前 Claude Code 账号的状态。样式在右键菜单“更多”或卡片小面板的设置里选：
-# 数字方块（写着 5 小时额度用了百分之几，底色 70% 以下绿、70–89% 黄、90% 以上红），或者和 macOS 菜单栏一样的信号格、红绿灯、
+# 数字方块（上下两块：上面写 5 小时额度用了百分之几、下面写 7 天的，各按自己的额度上色：70% 以下绿、70–89% 黄、90% 以上红），
+# 或者和 macOS 菜单栏一样的信号格、红绿灯、
 # 圆环、双环、两根小条。Claude Code 在回答时图标一闪一闪，等你确认时整个图标快闪。左键开卡片小窗，右键菜单里点一下切换。
 # 菜单内容和 macOS 菜单栏小工具一样，由 cam_tray.py 每分钟算一次，顺带做后台任务（自动保存新登录、时间规则、
 # 等待中的切换、刷新用量、额度提醒）；这个脚本只画图标和菜单、把点击交给 cam_tray.py、弹通知。
@@ -347,74 +348,115 @@ function New-Frame($bmp) {
   return @{ icon = [System.Drawing.Icon]::FromHandle($h); handle = $h }
 }
 
-# 数字方块：圆角方块，写着百分比，底色跟着额度变。$bg 是底色的不透明度（工作中暗拍留 0.35），$all 是整个图标的（等你确认暗拍 0.25）
-function New-BadgeFrame([string]$level, [string]$badge, [double]$bg = 1.0, [double]$all = 1.0) {
-  $size = $IconPx
+function Get-LevelColor([string]$level) {
   $hex = switch ($level) { "green" { "#1F8A4C" } "yellow" { "#B87A08" } "red" { "#BF3B33" } default { "#6E6E73" } }
-  $base = [System.Drawing.ColorTranslator]::FromHtml($hex)
+  return [System.Drawing.ColorTranslator]::FromHtml($hex)
+}
+
+# 圆角矩形的路径，$d 是圆角的直径（比边短时按边长算）
+function New-RoundRect([double]$x, [double]$y, [double]$w, [double]$h, [double]$d) {
+  $d = [Math]::Min($d, [Math]::Min($w, $h))
+  $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+  $path.AddArc([single]$x, [single]$y, [single]$d, [single]$d, [single]180, [single]90)
+  $path.AddArc([single]($x + $w - $d), [single]$y, [single]$d, [single]$d, [single]270, [single]90)
+  $path.AddArc([single]($x + $w - $d), [single]($y + $h - $d), [single]$d, [single]$d, [single]0, [single]90)
+  $path.AddArc([single]$x, [single]($y + $h - $d), [single]$d, [single]$d, [single]90, [single]90)
+  $path.CloseFigure()
+  return $path
+}
+
+# 在 $left 到 $left + $width 之间横着居中写一串字，数字的中线对齐 $midY；太宽就横向压一点。$em 是字号（像素）。
+# 竖着按字的样子居中：数字的中线在基线上方约 0.35 个字号（汉字约 0.38），基线在行顶往下 ascent 处
+function Write-IconText($g, [string]$text, [double]$em, [double]$left, [double]$width, [double]$midY, $brush) {
+  $cjk = -not ($text -match '^[\x20-\x7E]*$')  # “满”用雅黑
+  $family = if ($cjk) { "Microsoft YaHei" } else { "Segoe UI" }
+  $style = [System.Drawing.FontStyle]::Bold
+  $font = New-Object System.Drawing.Font($family, [single]$em, $style, [System.Drawing.GraphicsUnit]::Pixel)
+  $fmt = New-Object System.Drawing.StringFormat([System.Drawing.StringFormat]::GenericTypographic)  # 不留左右空白，宽度算得准
+  $size = $g.MeasureString($text, $font, (New-Object System.Drawing.PointF(0, 0)), $fmt)
+  $sx = [Math]::Min(1.0, $width / [Math]::Max(1.0, $size.Width))
+  $ff = $font.FontFamily
+  $asc = $em * $ff.GetCellAscent($style) / $ff.GetEmHeight($style)
+  $mid = if ($cjk) { 0.38 } else { 0.35 }
+  $g.TranslateTransform([single]($left + ($width - $size.Width * $sx) / 2), [single]($midY + $mid * $em - $asc))
+  $g.ScaleTransform([single]$sx, [single]1)
+  $g.DrawString($text, $font, $brush, [single]0, [single]0, $fmt)
+  $g.ResetTransform()
+  $fmt.Dispose(); $font.Dispose()
+}
+
+# 数字方块：圆角方块写着 5 小时用了百分之几，底色跟着额度变。知道 7 天的数（$badge2）时画成上下两块：上 5 小时、下 7 天，
+# 各按自己的额度上色，中间留一两像素的缝；块的高度取整像素，边上不发虚。
+# $bg 是底色的不透明度（工作中暗拍留 0.35），$all 是整个图标的（等你确认暗拍 0.25）
+function New-BadgeFrame([string]$level, [string]$badge, [double]$bg = 1.0, [double]$all = 1.0, [string]$badge2 = "", [string]$level2 = "") {
+  $size = $IconPx
   $bmp = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.Clear([System.Drawing.Color]::Transparent)
   $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
   $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
   $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-  $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb([int](255 * $bg * $all), $base))
   $ink = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb([int](255 * $all), 255, 255, 255))
-  $d = [single][Math]::Max(4.0, $size / 2.0)  # 圆角的直径
-  $e = [single]($size - $d)
-  $z = [single]0
-  $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-  $path.AddArc($z, $z, $d, $d, [single]180, [single]90)
-  $path.AddArc($e, $z, $d, $d, [single]270, [single]90)
-  $path.AddArc($e, $e, $d, $d, [single]0, [single]90)
-  $path.AddArc($z, $e, $d, $d, [single]90, [single]90)
-  $path.CloseFigure()
-  $g.FillPath($brush, $path)
-  # 两位数字要挤在 16 像素里，字号按位数调；“满”这样的汉字用雅黑
-  $family = if ($badge -match '^[\x20-\x7E]*$') { "Segoe UI" } else { "Microsoft YaHei" }
-  $px = if ($badge.Length -ge 2) { $size * 0.66 } else { $size * 0.8 }
-  $font = New-Object System.Drawing.Font($family, [single]$px, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-  $fmt = New-Object System.Drawing.StringFormat
-  $fmt.Alignment = [System.Drawing.StringAlignment]::Center
-  $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
-  $rect = New-Object System.Drawing.RectangleF(0, [single]($size * 0.04), $size, $size)
-  $g.DrawString($badge, $font, $ink, $rect, $fmt)
+  if ($badge2) {
+    $gap = [int][Math]::Max(1.0, [Math]::Round($size / 16.0))
+    $h1 = [int][Math]::Floor(($size - $gap) / 2.0)
+    $em = [Math]::Min($size * 0.5, $h1 * 1.1)
+    foreach ($r in @(@($level, $badge, 0, $h1), @($level2, $badge2, ($h1 + $gap), ($size - $gap - $h1)))) {
+      $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb([int](255 * $bg * $all), (Get-LevelColor $r[0])))
+      $path = New-RoundRect 0 $r[2] $size $r[3] ($size * 0.4)
+      $g.FillPath($brush, $path)
+      Write-IconText $g $r[1] $em 0 $size ($r[2] + $r[3] / 2) $ink
+      $path.Dispose(); $brush.Dispose()
+    }
+  } else {
+    $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb([int](255 * $bg * $all), (Get-LevelColor $level)))
+    $path = New-RoundRect 0 0 $size $size ([Math]::Max(4.0, $size / 2.0))
+    $g.FillPath($brush, $path)
+    # 两位数字要挤在 16 像素里，字号按位数调；“满”这样的汉字用雅黑
+    $family = if ($badge -match '^[\x20-\x7E]*$') { "Segoe UI" } else { "Microsoft YaHei" }
+    $px = if ($badge.Length -ge 2) { $size * 0.66 } else { $size * 0.8 }
+    $font = New-Object System.Drawing.Font($family, [single]$px, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    $fmt = New-Object System.Drawing.StringFormat
+    $fmt.Alignment = [System.Drawing.StringAlignment]::Center
+    $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
+    $rect = New-Object System.Drawing.RectangleF(0, [single]($size * 0.04), $size, $size)
+    $g.DrawString($badge, $font, $ink, $rect, $fmt)
+    $fmt.Dispose(); $font.Dispose(); $path.Dispose(); $brush.Dispose()
+  }
   $f = New-Frame $bmp
-  $fmt.Dispose(); $font.Dispose(); $path.Dispose(); $ink.Dispose(); $brush.Dispose(); $g.Dispose(); $bmp.Dispose()
+  $ink.Dispose(); $g.Dispose(); $bmp.Dispose()
   return $f
 }
 
-# 红绿灯 + 数字的数字：写在图标右边那块（从 $left 像素到右边），竖着居中；两位数在 16 像素里挤不下时横向压一点。
+# 红绿灯 + 数字的数字：写在图标右边那块（从 $left 像素到右边）；两位数在 16 像素里挤不下时横向压一点。
+# 有 $text2（7 天的数）时写两行：上 5 小时、下 7 天，图标够大（20 像素起）时中间加一道淡淡的横线，像分数。
 # 透明底上写字，字的颜色跟任务栏：深色任务栏白字、浅色黑字
-function Add-TrayText($g, [string]$text, [bool]$dark, [double]$left) {
+function Add-TrayText($g, [string]$text, [bool]$dark, [double]$left, [string]$text2 = "") {
   $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
   $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-  $cjk = -not ($text -match '^[\x20-\x7E]*$')  # “满”用雅黑
-  $family = if ($cjk) { "Microsoft YaHei" } else { "Segoe UI" }
-  $em = if ($text.Length -ge 2) { $IconPx * 0.68 } else { $IconPx * 0.78 }
-  $style = [System.Drawing.FontStyle]::Bold
-  $font = New-Object System.Drawing.Font($family, [single]$em, $style, [System.Drawing.GraphicsUnit]::Pixel)
   $color = if ($dark) { [System.Drawing.Color]::FromArgb(240, 255, 255, 255) } else { [System.Drawing.Color]::FromArgb(230, 0, 0, 0) }
   $brush = New-Object System.Drawing.SolidBrush($color)
-  $fmt = New-Object System.Drawing.StringFormat([System.Drawing.StringFormat]::GenericTypographic)  # 不留左右空白，宽度算得准
-  $size = $g.MeasureString($text, $font, (New-Object System.Drawing.PointF(0, 0)), $fmt)
   $area = $IconPx - $left
-  $sx = [Math]::Min(1.0, $area / [Math]::Max(1.0, $size.Width))
-  # 竖着按字的样子居中：数字的中线在基线上方约 0.35 个字号（汉字约 0.38），基线在行顶往下 ascent 处
-  $ff = $font.FontFamily
-  $asc = $em * $ff.GetCellAscent($style) / $ff.GetEmHeight($style)
-  $mid = if ($cjk) { 0.38 } else { 0.35 }
-  $top = $IconPx / 2 + $mid * $em - $asc
-  $g.TranslateTransform([single]($left + ($area - $size.Width * $sx) / 2), [single]$top)
-  $g.ScaleTransform([single]$sx, [single]1)
-  $g.DrawString($text, $font, $brush, [single]0, [single]0, $fmt)
-  $g.ResetTransform()
-  $fmt.Dispose(); $brush.Dispose(); $font.Dispose()
+  if ($text2) {
+    $em = $IconPx * 0.5
+    Write-IconText $g $text $em $left $area ($IconPx * 0.25) $brush
+    Write-IconText $g $text2 $em $left $area ($IconPx * 0.76) $brush
+    if ($IconPx -ge 20) {
+      $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb([int]($color.A * 0.55), $color), [single]1)
+      $y = [single][Math]::Floor($IconPx / 2)
+      $g.DrawLine($pen, [single]($left + $area * 0.15), $y, [single]($left + $area * 0.85), $y)
+      $pen.Dispose()
+    }
+  } else {
+    $em = if ($text.Length -ge 2) { $IconPx * 0.68 } else { $IconPx * 0.78 }
+    Write-IconText $g $text $em $left $area ($IconPx / 2) $brush
+  }
+  $brush.Dispose()
 }
 
 # cam_tray.py 画好的一帧（PNG）：长边等于托盘图标大小，摆到正中（红绿灯竖着、两根小条横着）。
-# 红绿灯 + 数字：PNG 是整格、只有左边三颗小灯，$text（5 小时用了百分之几）在这里写到右边，从 $textAt 像素开始
-function New-PngFrame([string]$file, [string]$text = "", [bool]$dark = $true, [double]$textAt = 0) {
+# 红绿灯 + 数字：PNG 是整格、只有左边三颗小灯，$text（5 小时用了百分之几）、$text2（7 天的）在这里写到右边，从 $textAt 像素开始
+function New-PngFrame([string]$file, [string]$text = "", [bool]$dark = $true, [double]$textAt = 0, [string]$text2 = "") {
   $bytes = [System.IO.File]::ReadAllBytes($file)
   $ms = New-Object System.IO.MemoryStream(, $bytes)
   $img = [System.Drawing.Image]::FromStream($ms)
@@ -424,7 +466,7 @@ function New-PngFrame([string]$file, [string]$text = "", [bool]$dark = $true, [d
   $x = [Math]::Floor(($IconPx - $img.Width) / 2)
   $y = [Math]::Floor(($IconPx - $img.Height) / 2)
   $g.DrawImage($img, [int]$x, [int]$y, $img.Width, $img.Height)  # 给定宽高：按像素画，不按 PNG 里记的 dpi 缩放
-  if ($text) { Add-TrayText $g $text $dark $textAt }
+  if ($text) { Add-TrayText $g $text $dark $textAt $text2 }
   $f = New-Frame $bmp
   $g.Dispose(); $bmp.Dispose(); $img.Dispose(); $ms.Dispose()
   return $f
@@ -449,19 +491,20 @@ function Set-TrayIcon($spec) {
   if ($spec.style -ne "badge" -and @($spec.frames).Count) {
     $made = @{}
     foreach ($file in @($spec.frames)) {
-      if (-not $made.ContainsKey($file)) { $made[$file] = New-PngFrame $file ([string]$spec.text) ([bool]$spec.dark) ([double]$spec.text_at) }
+      if (-not $made.ContainsKey($file)) { $made[$file] = New-PngFrame $file ([string]$spec.text) ([bool]$spec.dark) ([double]$spec.text_at) ([string]$spec.text2) }
     }
     $new = @(@($spec.frames) | ForEach-Object { $made[$_] })
     $own = @($made.Values)
   } else {
-    $lit = New-BadgeFrame ([string]$spec.level) ([string]$spec.text)
+    $t2 = [string]$spec.text2; $l2 = [string]$spec.level2  # 7 天的数：没有就只写 5 小时的
+    $lit = New-BadgeFrame ([string]$spec.level) ([string]$spec.text) 1.0 1.0 $t2 $l2
     $own = @($lit)
     if ($spec.kind -eq "pulse") {
-      $dim = New-BadgeFrame ([string]$spec.level) ([string]$spec.text) 0.35 1.0
+      $dim = New-BadgeFrame ([string]$spec.level) ([string]$spec.text) 0.35 1.0 $t2 $l2
       $own += $dim
       $new = @($lit, $lit, $dim, $dim, $lit, $lit, $dim, $dim)
     } elseif ($spec.kind -eq "blink") {
-      $dim = New-BadgeFrame ([string]$spec.level) ([string]$spec.text) 1.0 0.25
+      $dim = New-BadgeFrame ([string]$spec.level) ([string]$spec.text) 1.0 0.25 $t2 $l2
       $own += $dim
       $new = @($lit, $dim, $lit, $dim, $lit, $dim, $lit, $dim)
     } else {

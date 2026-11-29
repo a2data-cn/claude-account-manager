@@ -13539,7 +13539,7 @@ NOT_CHECKOUT = ("这份代码不是用 git 下载的（没有 .git 目录），�
 
 MENUBAR_PLUGIN = "Claude 账号.1m.sh"  # SwiftBar 插件目录里的启动脚本（extras/swiftbar/install.sh 写的）
 # 菜单栏图标：信号格、红绿灯（竖的三盏灯）、圆环（5 小时用了多少）、双环（外圈 5 小时、内圈 7 天）、两根小条（上 5 小时、下 7 天）；
-# badge（数字方块：图标里写 5 小时 %）只有 Windows 托盘有，那边图标旁边不能写字。macOS 和 Windows 共用 prefs.menu_icon 这一项
+# badge（数字方块：图标里上下写 5 小时 % 和 7 天 %）只有 Windows 托盘有，那边图标旁边不能写字。macOS 和 Windows 共用 prefs.menu_icon 这一项
 ICON_STYLES = ("bars", "lamp", "ring", "rings", "twobar", "badge")
 # 菜单栏图标旁边写什么（prefs.menu_text，按这个顺序）：名字、5 小时 %、7 天 %、在回答的会话数。默认名字 + 5 小时
 MENU_TEXT = ("name", "five", "seven", "sessions")
