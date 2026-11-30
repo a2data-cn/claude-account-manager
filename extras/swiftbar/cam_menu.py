@@ -231,15 +231,23 @@ DIM = ((0, 0, 0, 0.22), (255, 255, 255, 0.3))  # 没亮的信号格
 # 不管画成深灰还是白都像贴上去的一块，和旁边的系统图标不搭
 GLYPH = ((0, 0, 0, 0.85), (255, 255, 255, 0.9))
 ICON_STYLES = (("bars", "信号格（像手机信号）"), ("lamp", "红绿灯（竖的三盏灯）"), ("ring", "圆环（5 小时用了多少）"),
-               ("rings", "双环（外圈 5 小时、内圈 7 天）"), ("twobar", "两根小条（上 5 小时、下 7 天）"))
-QUOTA_STYLES = ("ring", "rings", "twobar")  # 图里画额度的样式：图跟着 5 小时 / 7 天的数变，要把数传给 status_icon
+               ("rings", "双环（外圈 5 小时、内圈 7 天）"), ("twobar", "两根小条（上 5 小时、下 7 天）"),
+               ("lampbadge", "红绿灯 + 数字方块（上 5 小时、下 7 天）"))
+QUOTA_STYLES = ("ring", "rings", "twobar", "lampbadge")  # 图里画额度的样式：图跟着 5 小时 / 7 天的数变，要把数传给 status_icon
+NUMBER_STYLES = ("lampbadge",)  # 图里写着百分比的样式：旁边的字不再重复写 5 小时 % / 7 天 %
 TWOBAR_W, TWOBAR_H = 22, 14  # 两根小条：像电池那么宽，两根条各 4 点粗
+# 数字方块（“红绿灯 + 数字方块”样式的右半边）：上 5 小时、下 7 天两块，和红绿灯一样高，和它之间空 3 点。
+# 底色照 Windows 托盘的数字方块：比系统色深一点，白字看得清
+BADGE_W, BADGE_H, BADGE_GAP = 19, 20, 3
+BADGE_FILL = {"ok": (31, 138, 76), "warn": (184, 122, 8), "bad": (191, 59, 51)}
 # 菜单栏图标旁边写什么（账号库 prefs.menu_text，顺序见 cam.MENU_TEXT）：菜单“更多”里一项一个开关
 MENU_TEXT_LABELS = (("name", "名字"), ("five", "5 小时 %"), ("seven", "7 天 %"), ("sessions", "在回答的会话数"))
 
 
 def icon_size(style):
     """菜单栏图标显示成多少点：(宽, 高)。"""
+    if style == "lampbadge":
+        return LAMP_W + BADGE_GAP + BADGE_W, LAMP_H
     return (LAMP_W, LAMP_H) if style == "lamp" else (TWOBAR_W, TWOBAR_H) if style == "twobar" else (ICON_W, ICON_H)
 
 
@@ -262,9 +270,10 @@ def _mix(a, b, g):
 
 @functools.lru_cache(maxsize=256)
 def status_icon(dark, level="ok", kind="", phase=0.0, style="bars", p5=None, p7=None, k=SCALE):
-    """菜单栏图标，五种样式，菜单或卡片小面板的设置里选：四格信号（像手机信号）、竖的小红绿灯，以及画额度的三种——
-    圆环（5 小时用了多少）、双环（外圈 5 小时、内圈 7 天）、两根小条（上 5 小时、下 7 天）。p5 / p7 是整数百分比
-    （画额度的样式才用，别的样式传 None，缓存才命中）。百分比的数字用系统字体写在旁边的文字里，菜单栏这么小，画出来的数字不如文字清楚。
+    """菜单栏图标，六种样式，菜单或卡片小面板的设置里选：四格信号（像手机信号）、竖的小红绿灯，以及画额度的四种——
+    圆环（5 小时用了多少）、双环（外圈 5 小时、内圈 7 天）、两根小条（上 5 小时、下 7 天）、红绿灯 + 数字方块
+    （右边上下两块写着 5 小时 / 7 天的百分比，各按自己的额度上色，数字不闪）。p5 / p7 是整数百分比
+    （画额度的样式才用，别的样式传 None，缓存才命中）。别的样式的百分比用系统字体写在旁边的文字里。
 
     颜色是状态：绿 = 空闲正常，橙 = 工作中 / 要注意 / 等你确认，红 = 要处理。kind="pulse"（工作中）时随 phase（0–1）
     信号格一格格渐亮涨上去再从头来 / 红绿灯照真红绿灯的黄闪：亮着的那盏灯一亮一灭（灭的时候还看得见镜片的颜色），红绿不动；
@@ -279,46 +288,15 @@ def status_icon(dark, level="ok", kind="", phase=0.0, style="bars", p5=None, p7=
         glow = 1.0 if (phase % 0.5) < 0.25 else 0.0  # 每秒亮灭一次
     else:
         glow = 1.0
+    if style == "lampbadge":  # 左边红绿灯（照常闪），右边数字方块（不闪，按参数缓存，流式模式每帧只重画红绿灯）
+        lw, H, lamp = _lamp_rows(dark, level, kind, phase, k)
+        badge = _badge_rows(dark, p5, p7, k)
+        gap = b"\0\0\0\0" * round(BADGE_GAP * k)
+        return _png(lw + len(gap) // 4 + len(badge[0]) // 4, H, [bytes(a) + gap + b for a, b in zip(lamp, badge)])
     if style in QUOTA_STYLES:
         return _quota_icon(dark, level, kind, phase, style, p5, p7, k)
     if style == "lamp":
-        W, H = round(LAMP_W * k), round(LAMP_H * k)
-        stroke, br, lr, cx = 1.2 * k, 4.5 * k, 2.5 * k, W / 2  # 线框粗细、灯体圆角、灯的半径
-        lamps = (("bad", 4.2 * k), ("busy", 10.0 * k), ("ok", 15.8 * k))  # 红、橙、绿三盏灯的圆心 y
-        ink = GLYPH[dark]
-
-        def rrect(inset, r):  # 圆角矩形，四边往里缩 inset
-            def inside(px, py):
-                if not (inset <= px <= W - inset and inset <= py <= H - inset):
-                    return False
-                qx, qy = min(max(px, inset + r), W - inset - r), min(max(py, inset + r), H - inset - r)
-                return (px - qx) ** 2 + (py - qy) ** 2 <= r * r
-            return inside
-
-        outer, inner = rrect(0, br), rrect(stroke, br - stroke)
-
-        def frame(px, py):  # 灯体的线框
-            return outer(px, py) and not inner(px, py)
-
-        def lamp(cy, r):
-            return lambda px, py: (px - cx) ** 2 + (py - cy) ** 2 <= r * r
-
-        # 动画照真红绿灯的黄闪：只有亮着的那盏灯一亮一灭，灭的时候还看得见镜片的颜色（35%），红绿不动，没有光晕。
-        # 工作中每秒闪一次（亮半秒灭半秒），等你确认快一倍
-        if kind == "pulse":
-            lit = (phase % 0.5) < 0.25
-        elif kind == "blink":
-            lit = (phase % 0.25) < 0.125
-        else:
-            lit = True
-        bulbs = []
-        for lv, cy in lamps:
-            color = FILL[{"busy": "warn"}.get(lv, lv)][dark]
-            if lv == level or kind == "blink":  # 等你确认（blink）时三盏灯一起闪
-                bulbs.append((lamp(cy, lr), (*color, 1.0 if lit else 0.35)))
-            else:
-                bulbs.append((lamp(cy, lr), (*ink[:3], ink[3] * 0.3)))  # 没亮的灯：淡淡的一个点，看得出三盏都在
-        return _png(W, H, _raster(W, H, [(frame, ink)] + bulbs))
+        return _png(*_lamp_rows(dark, level, kind, phase, k))
     S = round(ICON_H * k)
     if kind == "pulse":
         fill = 1 + phase * 3  # 亮的格数 1 → 4 再从头来，每一格渐亮
@@ -339,6 +317,169 @@ def status_icon(dark, level="ok", kind="", phase=0.0, style="bars", p5=None, p7=
 
     shapes = [(bar(i, h), _mix(DIM[dark], tone, lit_of(i))) for i, h in enumerate((4.5, 7.5, 10.5, 13.5))]
     return _png(S, S, _raster(S, S, shapes))
+
+
+def _lamp_rows(dark, level, kind, phase, k):
+    """竖的红绿灯（线框灯体、三盏灯）画成像素行：(宽, 高, 行)。“红绿灯”和“红绿灯 + 数字方块”两种样式共用。"""
+    W, H = round(LAMP_W * k), round(LAMP_H * k)
+    stroke, br, lr, cx = 1.2 * k, 4.5 * k, 2.5 * k, W / 2  # 线框粗细、灯体圆角、灯的半径
+    lamps = (("bad", 4.2 * k), ("busy", 10.0 * k), ("ok", 15.8 * k))  # 红、橙、绿三盏灯的圆心 y
+    ink = GLYPH[dark]
+
+    def rrect(inset, r):  # 圆角矩形，四边往里缩 inset
+        def inside(px, py):
+            if not (inset <= px <= W - inset and inset <= py <= H - inset):
+                return False
+            qx, qy = min(max(px, inset + r), W - inset - r), min(max(py, inset + r), H - inset - r)
+            return (px - qx) ** 2 + (py - qy) ** 2 <= r * r
+        return inside
+
+    outer, inner = rrect(0, br), rrect(stroke, br - stroke)
+
+    def frame(px, py):  # 灯体的线框
+        return outer(px, py) and not inner(px, py)
+
+    def lamp(cy, r):
+        return lambda px, py: (px - cx) ** 2 + (py - cy) ** 2 <= r * r
+
+    # 动画照真红绿灯的黄闪：只有亮着的那盏灯一亮一灭，灭的时候还看得见镜片的颜色（35%），红绿不动，没有光晕。
+    # 工作中每秒闪一次（亮半秒灭半秒），等你确认快一倍
+    if kind == "pulse":
+        lit = (phase % 0.5) < 0.25
+    elif kind == "blink":
+        lit = (phase % 0.25) < 0.125
+    else:
+        lit = True
+    bulbs = []
+    for lv, cy in lamps:
+        color = FILL[{"busy": "warn"}.get(lv, lv)][dark]
+        if lv == level or kind == "blink":  # 等你确认（blink）时三盏灯一起闪
+            bulbs.append((lamp(cy, lr), (*color, 1.0 if lit else 0.35)))
+        else:
+            bulbs.append((lamp(cy, lr), (*ink[:3], ink[3] * 0.3)))  # 没亮的灯：淡淡的一个点，看得出三盏都在
+    return W, H, _raster(W, H, [(frame, ink)] + bulbs)
+
+
+def _arc_pts(cx, cy, rx, ry, a0, a1, n=14):
+    """椭圆弧上的点：角度从 a0 到 a1（度；0 是右边、90 是下边，y 朝下），分 n 段。"""
+    return [(cx + rx * math.cos(math.radians(a0 + (a1 - a0) * i / n)), cy + ry * math.sin(math.radians(a0 + (a1 - a0) * i / n)))
+            for i in range(n + 1)]
+
+
+@functools.lru_cache(maxsize=None)
+def _digit_lines(ch):
+    """一个数字的笔画：几条折线的中心线，坐标在 0–1 的方框里（y 朝下）。菜单栏的图只能自己画字，画成圆头的单线字，
+    Retina 上 7 点高也清清楚楚。"""
+    if ch == "0":
+        lines = [_arc_pts(0.5, 0.5, 0.5, 0.5, 0, 360, 28)]
+    elif ch == "1":
+        lines = [[(0.12, 0.24), (0.58, 0.0), (0.58, 1.0)]]
+    elif ch == "2":
+        lines = [_arc_pts(0.5, 0.28, 0.5, 0.28, 195, 380) + [(0.0, 1.0), (1.0, 1.0)]]
+    elif ch == "3":
+        lines = [_arc_pts(0.48, 0.25, 0.46, 0.25, -160, 90, 16) + _arc_pts(0.5, 0.73, 0.5, 0.27, -90, 160, 16)[1:]]
+    elif ch == "4":
+        lines = [[(0.72, 1.0), (0.72, 0.0), (0.0, 0.68), (1.0, 0.68)]]
+    elif ch == "5":
+        lines = [[(0.93, 0.0), (0.13, 0.0), (0.08, 0.46)] + _arc_pts(0.48, 0.68, 0.52, 0.32, -125, 150, 18)]
+    elif ch in "69":
+        lines = [_arc_pts(0.5, 0.68, 0.5, 0.68, -45, -180, 12), _arc_pts(0.5, 0.68, 0.5, 0.32, 0, 360, 24)]
+        if ch == "9":  # 9 是倒过来的 6
+            lines = [[(1 - x, 1 - y) for x, y in line] for line in lines]
+    elif ch == "7":
+        lines = [[(0.0, 0.0), (1.0, 0.0), (0.32, 1.0)]]
+    elif ch == "8":
+        lines = [_arc_pts(0.5, 0.25, 0.42, 0.25, 0, 360, 22), _arc_pts(0.5, 0.72, 0.5, 0.28, 0, 360, 22)]
+    else:
+        lines = []
+    return tuple(tuple(line) for line in lines)
+
+
+def _digit_strokes(text, cx, cy, h, sw, fit_w):
+    """以 (cx, cy) 为中心排一串数字：h 是字高（含笔画），sw 是笔画粗细，总宽超过 fit_w 就横向压一点。
+    返回每个数字一组 (外框 x0, y0, x1, y1, 笔画)：外框已经放宽了半个笔画，笔画是中心线的一段段 (ax, ay, dx, dy, 1/长度²)。"""
+    ih = h - sw  # 中心线方框的高、宽（数字宽是高的 0.6）
+    iw = ih * 0.6
+    gap = sw * 1.05
+    adv = iw + sw + gap
+    total = adv * len(text) - gap
+    sx = min(1.0, fit_w / total)
+    x0, top = cx - total * sx / 2, cy - ih / 2
+    out = []
+    for n, ch in enumerate(text):
+        gx = x0 + (n * adv + sw / 2) * sx
+        segs = []
+        for line in _digit_lines(ch):
+            pts = [(gx + u * iw * sx, top + v * ih) for u, v in line]
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                ll = (bx - ax) ** 2 + (by - ay) ** 2
+                segs.append((ax, ay, bx - ax, by - ay, 1 / ll if ll else 0.0))
+        if segs:
+            out.append((gx - sw, top - sw, gx + iw * sx + sw, top + ih + sw, segs))
+    return out
+
+
+def _stroke_dist(strokes, px, py):
+    """点 (px, py) 到最近一段笔画中心线的距离；不在任何数字的外框里就是无穷大（先看外框，省得每段都算）。"""
+    best = math.inf
+    for x0, y0, x1, y1, segs in strokes:
+        if not (x0 <= px <= x1 and y0 <= py <= y1):
+            continue
+        for ax, ay, dx, dy, inv in segs:
+            t = min(1.0, max(0.0, ((px - ax) * dx + (py - ay) * dy) * inv))
+            d2 = (ax + t * dx - px) ** 2 + (ay + t * dy - py) ** 2
+            if d2 < best:
+                best = d2
+    return math.sqrt(best)
+
+
+def _digits(text, cx, cy, h, sw, fit_w):
+    """一串数字当成 _raster 的形状：离哪段笔画的中心线不到半个笔画粗就算在字里。"""
+    strokes = _digit_strokes(text, cx, cy, h, sw, fit_w)
+    return lambda px, py: _stroke_dist(strokes, px, py) <= sw / 2
+
+
+def _box_dist(px, py, x0, y0, x1, y1, r):
+    """点到圆角矩形边的有向距离：在里面是负的。"""
+    qx = abs(px - (x0 + x1) / 2) - ((x1 - x0) / 2 - r)
+    qy = abs(py - (y0 + y1) / 2) - ((y1 - y0) / 2 - r)
+    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
+
+
+@functools.lru_cache(maxsize=256)
+def _badge_rows(dark, p5, p7, k):
+    """数字方块的像素行：上 5 小时、下 7 天两块（中间空 1 点），各按自己的额度上色（<70% 绿、70–89% 黄、≥90% 红），
+    块里白字写百分比（用满写 100）；还没有数的那块是淡淡的底色、不写字。按参数缓存。
+    不走 _raster 的 16 点采样：每个像素只在中心算一次到块边、到笔画的距离，按距离算覆盖（离边半个像素内渐变），
+    快十几倍（经典模式每分钟起一个新进程，缓存不跨进程，每次都要重画）。"""
+    W, H = round(BADGE_W * k), round(BADGE_H * k)
+    gap = max(1, round(k))
+    h1 = (H - gap) // 2
+    r, half = 3.2 * k, 0.75 * k  # 块的圆角、笔画粗的一半（笔画 1.5 点）
+    blocks = []
+    for y0, y1, p in ((0, h1, p5), (h1 + gap, H, p7)):
+        if p is None:
+            blocks.append((y0, y1, TRACK[dark], None))
+        else:
+            strokes = _digit_strokes(str(min(max(round(p), 0), 100)), W / 2, (y0 + y1) / 2, 7.0 * k, 2 * half, W - 3 * k)
+            blocks.append((y0, y1, (*BADGE_FILL[level_of(p)], 1.0), strokes))
+    rows = []
+    for y in range(H):
+        py = y + 0.5
+        y0, y1, (cr, cg, cb, ca), strokes = next(b for b in blocks if y < b[1])  # 两块中间那条缝算下面那块，离块边超过一个像素，是透明的
+        row = bytearray()
+        for x in range(W):
+            px = x + 0.5
+            a = ca * min(1.0, max(0.0, 0.5 - _box_dist(px, py, 0, y0, W, y1, r)))
+            ink = 0.0 if strokes is None or a == 0 else min(1.0, max(0.0, 0.5 + half - _stroke_dist(strokes, px, py)))
+            out_a = ink + a * (1 - ink)
+            if out_a <= 0:
+                row += b"\0\0\0\0"
+                continue
+            row += bytes((round((255 * ink + cr * a * (1 - ink)) / out_a), round((255 * ink + cg * a * (1 - ink)) / out_a),
+                          round((255 * ink + cb * a * (1 - ink)) / out_a), round(255 * out_a)))
+        rows.append(bytes(row))
+    return tuple(rows)
 
 
 def _arc(c, ro, ri, p):
@@ -815,6 +956,8 @@ def render(store, st, out=print, rich=None, phase=None):
     prefs = data.get("prefs") or {}
     style = prefs.get("menu_icon") if prefs.get("menu_icon") in dict(ICON_STYLES) else "bars"  # 菜单里选的图标样式
     items = cam.menu_text_items(prefs)  # 图标旁边写什么
+    if style in NUMBER_STYLES:  # 图里已经写着 5 小时 / 7 天的百分比，旁边不再重复写
+        items = [i for i in items if i not in ("five", "seven")]
     answering = 0
     if light and "sessions" in items:  # status_light 刚数过会话（session_count），这里只读它的结果，不再查一遍进程
         c = cam.session_counts()
@@ -1057,6 +1200,8 @@ def render(store, st, out=print, rich=None, phase=None):
             out(f"--{label} | size=12" + (" checked=true" if key == style else f" {action('icon', key, script=MENU_PY)}"))
         out("--图标旁边写什么 | size=12 color=gray")  # 打勾的是要写的，点一下勾上 / 去掉
         for key, label in MENU_TEXT_LABELS:
+            if style in NUMBER_STYLES and key in ("five", "seven"):
+                continue  # 数字方块里已经有了
             out(f"--{label} | size=12 {action('text', key, script=MENU_PY)}" + (" checked=true" if key in items else ""))
     if st.get("bg_owner") == "other":
         out("--自动刷新由桌面版或 cam serve 负责 | size=12 color=gray")

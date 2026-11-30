@@ -1158,7 +1158,7 @@ class CamTest(unittest.TestCase):
             self.assertEqual((r["icon"], store.load()["prefs"]["menu_icon"], r["restarting"]), ("lamp", "lamp", False))
             with self.assertRaises(self.cam.CamError):
                 self.cam.save_menubar_settings(store, {"icon": "neon"})
-            for icon in ("ring", "rings", "twobar", "bars"):  # 五种图标都能选
+            for icon in ("ring", "rings", "twobar", "lampbadge", "bars"):  # 六种图标都能选
                 self.assertEqual(self.cam.save_menubar_settings(store, {"icon": icon})["icon"], icon)
             # 图标旁边写什么：默认名字 + 5 小时；按固定顺序存、去掉重复；空列表是只要图标；不认识的项不收
             self.assertEqual(st["text"], ["name", "five"])
@@ -1743,8 +1743,8 @@ class CamTest(unittest.TestCase):
         S, icon = cam_menu.SCALE, cam_menu.status_icon
         orange = lambda px, lo=240: px[0] >= 200 and 100 <= px[1] <= 200 and px[2] <= 110 and px[3] >= lo  # noqa: E731
         faint = lambda px: px[3] <= 70  # noqa: E731  底环 / 底条：淡淡的（深色栏的底是白色 24%）
-        self.assertEqual([k for k, _ in cam_menu.ICON_STYLES], ["bars", "lamp", "ring", "rings", "twobar"])
-        self.assertEqual([cam_menu.icon_size(k) for k in ("ring", "rings", "twobar")], [(16, 16), (16, 16), (22, 14)])
+        self.assertEqual([k for k, _ in cam_menu.ICON_STYLES], ["bars", "lamp", "ring", "rings", "twobar", "lampbadge"])
+        self.assertEqual([cam_menu.icon_size(k) for k in ("ring", "rings", "twobar", "lampbadge")], [(16, 16), (16, 16), (22, 14), (34, 20)])
         # 圆环：一半 → 3 点钟方向是彩色，9 点钟是底环，中间是空的
         w, h, px = pixels(icon(0, "busy", "", 0.0, "ring", 50))
         self.assertEqual((w, h), (16 * S, 16 * S))
@@ -1783,6 +1783,34 @@ class CamTest(unittest.TestCase):
         self.assertTrue(top_on[0] >= 200 and top_on[1] <= 130 and top_on[3] >= 240, top_on)  # 红
         self.assertTrue(faint(top_off) and faint(low_off), (top_off, low_off))
         self.assertEqual(low_on[:3], tuple(cam_menu.GLYPH[1][:3]))
+        # 红绿灯 + 数字方块：左边红绿灯（12×20 点），空 3 点，右边上 5 小时、下 7 天两块，各按自己的额度上色（和 Windows 托盘同色），
+        # 块里白字写百分比；还没有 7 天的数时下面那块是淡淡的底色、不写字
+        w, h, px = pixels(icon(0, "ok", "", 0.0, "lampbadge", 42, 95))
+        self.assertEqual((w, h), (34 * S, 20 * S))
+        x0 = (12 + 3) * S  # 数字方块从这儿开始
+        self.assertEqual(px(x0 - 3, 10)[3], 0)  # 红绿灯和方块之间是空的
+        self.assertEqual(px(x0 + 1, 9)[:3], cam_menu.BADGE_FILL["ok"])  # 上：42% 绿
+        self.assertEqual(px(x0 + 1, 30)[:3], cam_menu.BADGE_FILL["bad"])  # 下：95% 红
+        white = lambda x0_, y0_, y1_: sum(px(x, y)[:3] == (255, 255, 255) for x in range(x0_, w) for y in range(y0_, y1_))  # noqa: E731
+        self.assertGreater(white(x0, 0, 19), 20)  # 两块里都写着字
+        self.assertGreater(white(x0, 21, 40), 20)
+        _, _, px = pixels(icon(1, "ok", "", 0.0, "lampbadge", 42, None))
+        self.assertTrue(faint(px(x0 + 1, 30)) and px(x0 + 1, 30)[3] > 0, px(x0 + 1, 30))
+        self.assertFalse(any(px(x, y)[:3] == (255, 255, 255) and px(x, y)[3] > 200 for x in range(x0, w) for y in range(21, 40)))
+        # 十个数字各不一样、都画得出来；用满写 100
+        shapes = set()
+        for ch in "0123456789":
+            inside = cam_menu._digits(ch, 10, 10, 14, 3, 40)
+            shapes.add(tuple(inside(x + 0.5, y + 0.5) for x in range(20) for y in range(20)))
+        self.assertEqual(len(shapes), 10)
+        self.assertTrue(all(any(sh) for sh in shapes))
+        _, _, full = pixels(icon(0, "ok", "", 0.0, "lampbadge", 100, 100))
+        self.assertEqual(full(x0 + 1, 9)[:3], cam_menu.BADGE_FILL["bad"])
+        # 动画只在红绿灯上：工作中两拍的数字方块一模一样（按参数缓存，流式模式每帧只重画红绿灯），红绿灯那边不一样
+        _, _, on = pixels(icon(0, "busy", "pulse", 0.0, "lampbadge", 42, 95))
+        _, _, off = pixels(icon(0, "busy", "pulse", 0.375, "lampbadge", 42, 95))
+        self.assertTrue(all(on(x, y) == off(x, y) for x in range(x0, w) for y in range(h)))
+        self.assertTrue(any(on(x, y) != off(x, y) for x in range(12 * S) for y in range(h)))
         # 按参数缓存：同样的参数不重画
         before = icon.cache_info().hits
         icon(0, "busy", "pulse", 0.0, "ring", 50, 50)
@@ -1820,6 +1848,14 @@ class CamTest(unittest.TestCase):
         self.assertIn(" width=22 height=14", lines[0])
         lines = title("rings", ["sessions"])
         self.assertTrue(lines[0].startswith("● 2 | image="), lines[0][:30])  # 两个会话在回答
+        # 红绿灯 + 数字方块：图里写着 5 小时 / 7 天，旁边不再重复写，“图标旁边写什么”里也不列这两项（记着的不动，换回别的样式还在）
+        lines = title("lampbadge", ["name", "five", "seven"])
+        self.assertTrue(lines[0].startswith("B | image="), lines[0][:30])
+        self.assertIn(" width=34 height=20", lines[0])
+        self.assertTrue(any(l.startswith("--名字 | ") for l in lines))
+        self.assertFalse(any(l.startswith(("--5 小时 %", "--7 天 %")) for l in lines))
+        self.assertEqual(store.load()["prefs"]["menu_text"], ["name", "five", "seven"])
+        self.assertTrue(any(l.startswith("--红绿灯 + 数字方块") and l.endswith(" checked=true") for l in lines))
         # 菜单里点一项：勾上的去掉、没勾的勾上，按固定顺序存
         self.cam.save_menubar_settings(store, {"text": ["name", "five"]})
         self.assertEqual(cam_menu.toggle_text_from_menu(store, "seven"), 0)
@@ -2638,6 +2674,7 @@ class CamTest(unittest.TestCase):
             more = next(i for i in out["items"] if i.get("text") == "更多")
             styles = [c for c in more["children"] if c.get("run", [""])[0] == "icon" or c.get("checked")]
             self.assertEqual([c["text"].split("（")[0] for c in styles], ["数字方块", "信号格", "红绿灯", "圆环", "双环", "两根小条"])
+            self.assertEqual(tray.tray_style({"prefs": {"menu_icon": "lampbadge"}}), "lamp")  # Mac 才有的红绿灯 + 数字方块：托盘上当红绿灯
             self.assertTrue(styles[0]["checked"])
             self.assertEqual(styles[2]["run"], ["icon", "lamp"])
             # 换成红绿灯：托盘上画成左边三颗小灯（整格 24×24 的 PNG）+ 右边的数字（5 小时用了 42%，cam-tray.ps1 写）；
@@ -2711,6 +2748,9 @@ class CamTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CAM_TRAY_TEST": "1", "CAM_SWIFTBAR_DIR": ""}), mock.patch.object(self.cam, "IS_MAC", False):
             s = self.cam.menubar_settings(store)
             self.assertEqual((s["available"], s["tray"], s["icon"]), (False, True, "badge"))
+            self.cam.save_menubar_settings(store, {"icon": "lampbadge"})
+            self.assertEqual(self.cam.menubar_settings(store)["icon"], "lamp")
+            self.cam.save_menubar_settings(store, {"icon": "badge"})
             with self.cam.Store().lock():
                 data = store.load()
                 data["prefs"].pop("menu_icon")
@@ -2748,6 +2788,14 @@ class CamTest(unittest.TestCase):
         self.assertIn("Restart-Tray", updated)
         self.assertNotIn("Start-Process", updated)
         self.assertLess(updated.index("$script:menu.Visible"), updated.index("Restart-Tray"))  # 菜单开着时不自己重启
+        # 左键开 / 关卡片小窗：按标题“含”卡片名找（应用模式窗口的标题可能多带一截，还在加载时是网址），不按“等于”找，
+        # 不然找不到就一点一个（用户在 Windows 上遇到过）；刚点开、窗口还没出来时再点不再开一个；最小化了就恢复出来
+        toggle = text[text.index("function Toggle-Card {"):text.index("function Update-Icon(")]
+        self.assertIn('FindWindows($CardTitle, "/mini?t=")', toggle)
+        self.assertNotIn("FindWindow($null", toggle)
+        self.assertIn("$script:cardAt", toggle)
+        self.assertIn("IsIconic", toggle)
+        self.assertIn("public static IntPtr[] FindWindows(string part, string part2)", text)
 
     @unittest.skipUnless(os.name == "nt", "只在 Windows 上用 PowerShell 真跑")
     def test_windows_tray_powershell_draws_icons(self):
@@ -2768,6 +2816,12 @@ class CamTest(unittest.TestCase):
             f.write(cam_menu.status_icon(1, "busy", "pulse", 0, "lamp", k=1.2))
         q = lambda p: "'" + os.path.abspath(p).replace("'", "''") + "'"  # noqa: E731
         tray_ps1 = os.path.join(HERE, "..", "extras", "windows-tray", "cam-tray.ps1")
+        with open(tray_ps1, encoding="utf-8-sig") as f:
+            src = f.read()
+        native = src[src.index("-MemberDefinition @'\n") + len("-MemberDefinition @'\n"):src.index("\n'@", src.index("-MemberDefinition @'"))]
+        native_file = os.path.join(self.tmp, "native.cs")
+        with open(native_file, "w", encoding="utf-8") as f:
+            f.write(native)
         script = f"""
 $ErrorActionPreference = 'Stop'
 foreach ($p in @({q(os.path.join(HERE, "..", "install.ps1"))}, {q(tray_ps1)})) {{
@@ -2777,7 +2831,17 @@ foreach ($p in @({q(os.path.join(HERE, "..", "install.ps1"))}, {q(tray_ps1)})) {
 }}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -Namespace CamTray -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr handle);'
+Add-Type -Namespace CamTray -Name Native -MemberDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath {q(native_file)})
+# 找卡片小窗：标题含卡片名就算（应用模式窗口的标题可能多带一截），看不见的不算；找不到是空的
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'Claude ' + [string][char]0x8D26 + [char]0x53F7 + [char]0x5361 + [char]0x7247 + ' - Microsoft Edge'
+$form.ShowInTaskbar = $false
+$form.Show()
+$hits = @([CamTray.Native]::FindWindows('Claude ' + [string][char]0x8D26 + [char]0x53F7 + [char]0x5361 + [char]0x7247, '/mini?t='))
+$none = @([CamTray.Native]::FindWindows('no-such-window-' + [guid]::NewGuid(), ''))
+$form.Close()
+"find card $($hits.Count) none $($none.Count)"
+if ($hits.Count -lt 1 -or $none.Count -ne 0) {{ 'find card window'; exit 12 }}
 $ast = [System.Management.Automation.Language.Parser]::ParseFile({q(tray_ps1)}, [ref]$null, [ref]$null)
 $names = @('New-Frame', 'Get-LevelColor', 'New-RoundRect', 'Write-IconText', 'New-BadgeFrame', 'Add-TrayText', 'New-PngFrame', 'Remove-Frames', 'Set-TrayIcon', 'Add-MenuLook', 'Set-MenuLook', 'Get-MenuColor', 'Add-MenuItems')
 foreach ($f in $ast.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }}, $true)) {{

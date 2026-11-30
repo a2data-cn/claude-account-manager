@@ -42,7 +42,9 @@ LEVELS = {cam_menu.GREEN: "green", cam_menu.YELLOW: "yellow", cam_menu.RED: "red
 # 数字方块和红绿灯都写两个数：上面 5 小时 %、下面 7 天 %（还不知道 7 天的数时只写 5 小时的，和以前一样）。
 # 红绿灯在托盘上画成“左边三颗小灯、右边两行数字”（托盘图标外面不能写字，Mac 上的红绿灯不变，旁边的字由菜单栏写）
 TRAY_LABELS = {"lamp": "红绿灯（三颗小灯 + 5 小时 / 7 天 %）"}
-TRAY_STYLES = (("badge", "数字方块（上 5 小时 %、下 7 天 %）"),) + tuple((k, TRAY_LABELS.get(k, t)) for k, t in cam_menu.ICON_STYLES)
+# Mac 菜单栏的“红绿灯 + 数字方块”托盘上放不下（托盘图标是正方形），这里不列，选了的当红绿灯（右边本来就写两行数字）
+TRAY_STYLES = (("badge", "数字方块（上 5 小时 %、下 7 天 %）"),) + tuple(
+    (k, TRAY_LABELS.get(k, t)) for k, t in cam_menu.ICON_STYLES if k != "lampbadge")
 SHORT = {"badge": "数字方块", "bars": "信号格", "lamp": "红绿灯", "ring": "圆环", "rings": "双环", "twobar": "两根小条"}
 FRAMES, FRAME_MS = cam_menu.FRAMES, int(cam_menu.FRAME * 1000)  # 动画和菜单栏流式模式一样：0.25 秒一帧，8 帧两秒一圈
 
@@ -261,7 +263,7 @@ def badge_of(data):
 
 def tray_style(data):
     s = (data.get("prefs") or {}).get("menu_icon")
-    return s if s in dict(TRAY_STYLES) else "badge"
+    return "lamp" if s == "lampbadge" else s if s in dict(TRAY_STYLES) else "badge"
 
 
 def taskbar_dark():

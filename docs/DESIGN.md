@@ -107,7 +107,7 @@ React 通过独立的“账号资料与邮箱”页进入；Web 面板通过同�
 "prefs": { "alert_threshold": 90, "risk_prompt": true, "risk_confirm_below": 60, "risk_strong_below": 30, "menu_icon": "bars", "menu_text": ["name", "five"], "confirm_switch": false }
 ```
 
-- 菜单栏样式：`menu_icon` 是 bars（信号格）、lamp（红绿灯）、ring（圆环：5 小时）、rings（双环：外圈 5 小时、内圈 7 天）、twobar（两根小条：上 5 小时、下 7 天），别的值当 bars。`menu_text` 是图标旁边写什么，从 `cam.MENU_TEXT` = name（名字）、five（5 小时 %）、seven（7 天 %）、sessions（在回答的会话数）里选，按这个顺序存，空列表是只要图标；没有这一项时是默认的 `["name", "five"]`（`menu_text_items`）。菜单栏插件的 `title_text` 按它拼标题（两个百分比都要时“17% · 34%”，会话数“● 2”，只读 `session_count` 刚数过的 `session_counts`，不另查进程），`status_icon(dark, level, kind, phase, style, p5, p7)` 画图：颜色是状态，后三种的长短是额度（取整，按参数缓存），动画和红绿灯同一个节奏（工作中彩色那段每秒一亮一暗，等你确认整个图标快一倍地闪；经典模式的两帧 phase 0 / 0.375 一亮一暗）。
+- 菜单栏样式：`menu_icon` 是 bars（信号格）、lamp（红绿灯）、ring（圆环：5 小时）、rings（双环：外圈 5 小时、内圈 7 天）、twobar（两根小条：上 5 小时、下 7 天）、lampbadge（红绿灯 + 数字方块：右边上下两块写 5 小时 / 7 天的百分比，各按自己的额度上色；数字是 `cam_menu._digits` 画的单线字，方块按参数缓存在 `_badge_rows`，流式模式每帧只重画红绿灯；选了它标题不再写 five / seven，菜单里也不列这两项，记着的 `menu_text` 不动。Windows 托盘不列它，选了当 lamp），别的值当 bars。`menu_text` 是图标旁边写什么，从 `cam.MENU_TEXT` = name（名字）、five（5 小时 %）、seven（7 天 %）、sessions（在回答的会话数）里选，按这个顺序存，空列表是只要图标；没有这一项时是默认的 `["name", "five"]`（`menu_text_items`）。菜单栏插件的 `title_text` 按它拼标题（两个百分比都要时“17% · 34%”，会话数“● 2”，只读 `session_count` 刚数过的 `session_counts`，不另查进程），`status_icon(dark, level, kind, phase, style, p5, p7)` 画图：颜色是状态，后三种的长短是额度（取整，按参数缓存），动画和红绿灯同一个节奏（工作中彩色那段每秒一亮一暗，等你确认整个图标快一倍地闪；经典模式的两帧 phase 0 / 0.375 一亮一暗）。
 
 - 时间规则：星期 1 = 周一；`end` 早于 `start` 表示跨午夜，星期按开始那天算。多条重叠时取第一条。只在命中的规则发生变化（进入或离开时间段）时切换，所以时间段内手动换号不会被改回。进入时有 `claude` 会话在跑就登记成 `pending_switch`（见“切换流程”），会话退出后再切；时间段过了还没切成就作废。
 - 目录规则：`cam claude` 启动时按当前目录做最长前缀匹配，切换后再执行 `claude`。
@@ -303,7 +303,7 @@ Windows 托盘小工具（`extras/windows-tray`）不另写一套：`cam_tray.py
 | PUT | `/api/privacy` | body 可带 `ip_lookup`、`ipapi_key`、`ipinfo_token`（空字符串删除），返回同 GET |
 | DELETE | `/api/privacy/history` | 清除缓存的出口信息和各账号的使用地区记录，返回同 GET |
 | GET | `/api/menubar` | 菜单栏小工具的设置（卡片小面板和管理面板的“设置”用；只有 Python 版有，桌面版没有菜单栏小工具）：`available`（macOS 或设了 `CAM_SWIFTBAR_DIR`）、`tray`（Windows：设置页显示“托盘图标”，只有样式能选；测试用 `CAM_TRAY_TEST=1`）、`installed`、`mode`（classic / stream）、`icon`、`text`、`confirm_switch`、`hooks`、`plugin` |
-| PUT | `/api/menubar` | body 可带 `icon`（bars / lamp / ring / rings / twobar，Windows 托盘还有 badge）、`text`（列表，只能是 name / five / seven / sessions，按 `MENU_TEXT` 的顺序存，可以是空列表）、`confirm_switch`、`hooks`、`mode`（重跑 `extras/swiftbar/install.sh` 并重开 SwiftBar），返回同 GET 加 `ok`、`restarting` |
+| PUT | `/api/menubar` | body 可带 `icon`（bars / lamp / ring / rings / twobar / lampbadge，Windows 托盘还有 badge、没有 lampbadge）、`text`（列表，只能是 name / five / seven / sessions，按 `MENU_TEXT` 的顺序存，可以是空列表）、`confirm_switch`、`hooks`、`mode`（重跑 `extras/swiftbar/install.sh` 并重开 SwiftBar），返回同 GET 加 `ok`、`restarting` |
 | GET | `/api/checkup` | 全面体检，同 `cam doctor --json`（格式见“全面体检”），要十几秒；`?offline=1` 不联网；`?run=随机串` 记进度（见 `/api/progress`）；`?probe=1` 只回 `{"ok": true}`，面板据此显示按钮。只有脚本版有，桌面版返回 404 |
 | GET | `/api/claude-version` | 面板的 Claude Code 版本卡片：`installed`（`path`、`kind`、`version`，实际运行的那份）、`latest`（`channel`、`version`、`checked_at`）、`outdated`、`can_update`、`advice`。装的版本按程序文件修改时间缓存，最新版本 6 小时查一次（`?refresh=1` 现查），存在 `claude-version.json`。只有脚本版有 |
 | POST | `/api/claude-update` | 对实际运行的那份跑 `claude update`（只认官方安装器和 npm 装的），返回 `message` 加同 GET 的字段 |

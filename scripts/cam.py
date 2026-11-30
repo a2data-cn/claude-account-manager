@@ -13538,9 +13538,10 @@ NOT_CHECKOUT = ("这份代码不是用 git 下载的（没有 .git 目录），�
 
 
 MENUBAR_PLUGIN = "Claude 账号.1m.sh"  # SwiftBar 插件目录里的启动脚本（extras/swiftbar/install.sh 写的）
-# 菜单栏图标：信号格、红绿灯（竖的三盏灯）、圆环（5 小时用了多少）、双环（外圈 5 小时、内圈 7 天）、两根小条（上 5 小时、下 7 天）；
+# 菜单栏图标：信号格、红绿灯（竖的三盏灯）、圆环（5 小时用了多少）、双环（外圈 5 小时、内圈 7 天）、两根小条（上 5 小时、下 7 天）、
+# lampbadge（红绿灯 + 数字方块：右边上下两块写着 5 小时 % 和 7 天 %，只有 Mac 菜单栏有）；
 # badge（数字方块：图标里上下写 5 小时 % 和 7 天 %）只有 Windows 托盘有，那边图标旁边不能写字。macOS 和 Windows 共用 prefs.menu_icon 这一项
-ICON_STYLES = ("bars", "lamp", "ring", "rings", "twobar", "badge")
+ICON_STYLES = ("bars", "lamp", "ring", "rings", "twobar", "lampbadge", "badge")
 # 菜单栏图标旁边写什么（prefs.menu_text，按这个顺序）：名字、5 小时 %、7 天 %、在回答的会话数。默认名字 + 5 小时
 MENU_TEXT = ("name", "five", "seven", "sessions")
 MENU_TEXT_DEFAULT = ("name", "five")
@@ -13579,6 +13580,8 @@ def menubar_settings(store):
     available = IS_MAC or bool(os.environ.get("CAM_SWIFTBAR_DIR"))
     tray = IS_WIN or os.environ.get("CAM_TRAY_TEST") == "1"  # Windows 托盘小工具：只有图标样式这一项（extras/windows-tray）
     icon = prefs.get("menu_icon")
+    if icon == "lampbadge" and not available:
+        icon = "lamp"  # 红绿灯 + 数字方块只有 Mac 菜单栏有；Windows 托盘的红绿灯本来就写着两行数字
     if icon not in ICON_STYLES or (icon == "badge" and (available or not tray)):
         icon = "bars" if available or not tray else "badge"  # 没选过：菜单栏默认信号格，Windows 托盘默认数字方块（以前的样子）
     return {"available": available, "tray": tray, "installed": installed, "mode": mode, "icon": icon, "text": menu_text_items(prefs),
@@ -13604,8 +13607,8 @@ def save_menubar_settings(store, body):
             store.save(data)
     if "icon" in body:
         if body["icon"] not in ICON_STYLES:
-            raise CamError("图标样式只能是 bars（信号格）、lamp（红绿灯）、ring（圆环）、rings（双环）、twobar（两根小条）"
-                           "或 badge（数字方块，Windows 托盘才有）")
+            raise CamError("图标样式只能是 bars（信号格）、lamp（红绿灯）、ring（圆环）、rings（双环）、twobar（两根小条）、"
+                           "lampbadge（红绿灯 + 数字方块，Mac 菜单栏才有）或 badge（数字方块，Windows 托盘才有）")
         with store.lock():
             data = store.load()
             data.setdefault("prefs", {})["menu_icon"] = body["icon"]

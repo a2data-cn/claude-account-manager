@@ -22,6 +22,25 @@ Add-Type -Namespace CamTray -Name Native -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr handle, uint msg, IntPtr w, IntPtr l);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr handle, System.Text.StringBuilder text, int max);
+public delegate bool EnumProc(IntPtr handle, IntPtr param);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc proc, IntPtr param);
+// 看得见的顶层窗口里，标题含 part 或 part2（空的不算）的都找出来。卡片小窗是 Edge / Chrome 的应用模式窗口，
+// 标题不一定正好是网页标题（可能多带一截），还在加载时是网址，所以按“含”找，不按“等于”找
+public static IntPtr[] FindWindows(string part, string part2) {
+  System.Collections.Generic.List<IntPtr> found = new System.Collections.Generic.List<IntPtr>();
+  EnumWindows(delegate (IntPtr h, IntPtr l) {
+    if (!IsWindowVisible(h)) return true;
+    System.Text.StringBuilder sb = new System.Text.StringBuilder(512);
+    GetWindowText(h, sb, sb.Capacity);
+    string t = sb.ToString();
+    if (t.Length > 0 && (t.Contains(part) || (!String.IsNullOrEmpty(part2) && t.Contains(part2)))) found.Add(h);
+    return true;
+  }, IntPtr.Zero);
+  return found.ToArray();
+}
 '@
 
 # 右键菜单的样子（像 Windows 11 的菜单：圆角、细分隔线、绿色的勾、浅色 / 深色跟着系统）和账号行下面的额度条。
@@ -598,8 +617,9 @@ function Invoke-MenuItem($it) {
 }
 
 # ---- 卡片小面板：和 macOS 菜单栏弹窗同一张页面（本机 cam serve 的 /mini），用 Edge / Chrome 的应用模式开成一个没有地址栏的小窗，
-# 贴在屏幕右下角（托盘上方）；再点一下托盘图标就关掉。没有 Edge 也没有 Chrome 就用默认浏览器打开。
+# 贴在屏幕右下角（托盘上方）；再点一下托盘图标就关掉，不会一点一个。没有 Edge 也没有 Chrome 就用默认浏览器打开。
 $script:mini = $null
+$script:cardAt = [datetime]::MinValue  # 上次开卡片的时间：刚点开、窗口还没出来时再点，不再开一个
 $CardTitle = "Claude 账号卡片"  # mini.html 的 <title>，应用模式的窗口标题就是它，按它找窗口（面板和桌面版叫“Claude 账号”，不能混）
 
 function Find-Browser {
@@ -619,8 +639,21 @@ function Toggle-Card {
     if ($showMenu) { try { [void]$showMenu.Invoke($script:notify, $null) } catch { } }
     return
   }
-  $h = [CamTray.Native]::FindWindow($null, $CardTitle)
-  if ($h -ne [IntPtr]::Zero) { [void][CamTray.Native]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); return }  # WM_CLOSE
+  # 已经开着：最小化了就恢复出来，不然关掉（开了好几个的话都关掉）。还在加载的小窗标题是网址，也认
+  $open = @([CamTray.Native]::FindWindows($CardTitle, "/mini?t="))
+  if ($open.Count) {
+    $min = @($open | Where-Object { [CamTray.Native]::IsIconic($_) })
+    if ($min.Count -eq $open.Count) {
+      [void][CamTray.Native]::ShowWindow($min[0], 9)  # SW_RESTORE
+      [void][CamTray.Native]::SetForegroundWindow($min[0])
+      return
+    }
+    foreach ($h in $open) { [void][CamTray.Native]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }  # WM_CLOSE
+    $script:cardAt = [datetime]::MinValue
+    return
+  }
+  if (((Get-Date) - $script:cardAt).TotalSeconds -lt 4) { return }  # 刚开过、窗口还在出来的路上
+  $script:cardAt = Get-Date
   $browser = Find-Browser
   $url = [string]$script:mini.url
   if (-not $browser) { Start-Process $url; return }
