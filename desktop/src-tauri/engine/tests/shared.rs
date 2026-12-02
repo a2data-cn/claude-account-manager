@@ -2,6 +2,7 @@
 
 use cam_engine::alerts::due_alerts;
 use cam_engine::api::{account_health, apply_manual, days_left_at};
+use cam_engine::api::{fill_incident_exits, incident_exit_view, INCIDENT_REGION_KEYS};
 use cam_engine::claude::{attention_merge, identify, identity_agrees};
 use cam_engine::desktop_app::{login_state, version_from_path};
 use cam_engine::health::{
@@ -379,6 +380,43 @@ fn health_cases() {
         for i in h["issues"].as_array().unwrap() {
             assert_eq!(i.as_object().unwrap().len(), 5, "{}", c["name"]);
         }
+    }
+}
+
+#[test]
+fn incident_exit_cases() {
+    let fx = fixture("incidents.json");
+    let keys: Vec<Value> = INCIDENT_REGION_KEYS.iter().map(|k| json!(k)).collect();
+    assert_eq!(json!(keys), fx["region_keys"]);
+    for c in cases(&fx, "fill") {
+        let mut data =
+            json!({"region": c["region"], "accounts": [{"id": "a", "incidents": [c["incident"]]}]});
+        let changed = fill_incident_exits(&mut data);
+        let after = &data["accounts"][0]["incidents"][0]["region_after"];
+        assert_eq!(
+            after.get("ip").cloned().unwrap_or(Value::Null),
+            c["expect_after_ip"],
+            "{}",
+            c["name"]
+        );
+        assert_eq!(
+            changed,
+            c["incident"].get("region_after").is_none() && !c["expect_after_ip"].is_null(),
+            "{}",
+            c["name"]
+        );
+        if changed {
+            let got: Vec<&String> = after.as_object().unwrap().keys().collect();
+            assert_eq!(got.len(), INCIDENT_REGION_KEYS.len(), "{}", c["name"]);
+        }
+    }
+    for c in cases(&fx, "view") {
+        assert_eq!(
+            incident_exit_view(&c["incident"]),
+            c["expect"],
+            "{}",
+            c["name"]
+        );
     }
 }
 

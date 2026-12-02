@@ -1086,6 +1086,54 @@ fn switch_checks_parked_login_first() {
     assert_eq!(token_log(), vec!["rt-B2"]);
 }
 
+/// 切换时才发现目标号的登录失效（refresh token 被拒绝）：不切；它的状态变成“登录已失效”，这一刻的现场（出口、环境）记下，
+/// 和刷新用量查出来的一样（cam.py 的 note_login_rejected）
+#[test]
+fn switch_finding_login_invalid_records_the_scene() {
+    let e = Env::new();
+    let (a, b) = e.two_accounts(later());
+    let store = Store::new();
+    fake_sessions("");
+    let mut d = store.load().unwrap();
+    d["region"] = json!({"loc": "SG", "ip": "9.9.9.9", "org": "Singtel", "checked_at": ago(30),
+                         "env": {"tz": "Asia/Shanghai"}});
+    store.save(&mut d).unwrap();
+    let mut sec = store.load_secret(&a);
+    sec["claudeAiOauth"]["expiresAt"] = json!(past());
+    store.save_secret(&a, &sec).unwrap();
+    set_refresh(&[]);
+    let msg = switch_account(&store, &a, true).err().unwrap();
+    assert!(msg.starts_with("没有切换"), "{}", msg);
+    assert_eq!(e.data()["active"]["claude_code"], json!(b));
+    let acc = acc_of(&e, &a);
+    assert!(usage_error(&e, &a).contains("登录已失效"));
+    assert_eq!(acc["usage"]["error_fp"], acc["token_fp"]);
+    assert_eq!(incident_count(&acc), 1);
+    let inc = &acc["incidents"][0];
+    assert_eq!(
+        (&inc["kind"], &inc["region"]["ip"], &inc["env"]["tz"]),
+        (
+            &json!("login_invalid"),
+            &json!("9.9.9.9"),
+            &json!("Asia/Shanghai")
+        )
+    );
+    assert!(health_of(&acc).2.contains(&"login_invalid".to_string()));
+    // 再切一次还是一样的问题：不重复记
+    assert!(switch_account(&store, &a, true).is_err());
+    assert_eq!(incident_count(&acc_of(&e, &a)), 1);
+    // 面板的摘要：出口是出事前 30 秒测的，还没补测
+    let pub_a = public_state(&store, &e.data())["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == json!(a))
+        .cloned()
+        .unwrap();
+    assert_eq!(pub_a["last_incident"]["after"], Value::Null);
+    assert!(pub_a["last_incident"]["exit_age"].as_i64().unwrap() >= 30);
+}
+
 #[test]
 fn switch_network_error_while_checking_parked_login() {
     let e = Env::new();

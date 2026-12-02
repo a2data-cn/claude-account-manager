@@ -958,6 +958,70 @@ class CamTest(unittest.TestCase):
         self.assertIn("1.2.3.4", body["text"])
         self.assertTrue(body["filename"].endswith(".md"))
 
+    def test_incident_forbidden_switch_and_fresh_exit(self):
+        """403 被拒、切换时才发现登录失效，都记现场；出事时手里的出口是旧的，出事后测到出口补一份，面板、诊断、体检都说出来。"""
+        import datetime as dt
+        a_id, _ = self._two_accounts()  # 当前是 B，A 不在用
+        store = self.cam.Store()
+        d = self.data()
+        old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=20)).replace(microsecond=0).isoformat()
+        d["region"] = {"loc": "SG", "ip": "9.9.9.9", "org": "Singtel", "ip_type": "residential", "checked_at": old,
+                       "env": {"tz": "Asia/Shanghai", "proxy": ["HTTPS_PROXY=http://127.0.0.1:7890"], "tunnel": None}}
+        store.save(d)
+        # 1. 用量接口答 403：单独一种“访问被拒绝”，标异常，记现场；出口是 20 分钟前测的
+        with mock.patch.object(self.cam, "fetch_code_usage", side_effect=self.cam.CamError("HTTP 403：This organization has been disabled.")):
+            self.cam.refresh_usage(store, a_id)
+            self.cam.refresh_usage(store, a_id)  # 同一个问题持续着，不重复记
+        acc = self._acc(a_id)
+        self.assertEqual([i["kind"] for i in acc["incidents"]], ["forbidden"])
+        self.assertEqual((acc["incidents"][0]["region"]["ip"], acc["incidents"][0]["region"]["checked_at"]), ("9.9.9.9", old))
+        pub = next(p for p in self.cam.public_state(store, store.load())["accounts"] if p["id"] == a_id)
+        self.assertEqual([i["kind"] for i in pub["health"]["issues"]], ["forbidden"])
+        self.assertEqual(pub["health"]["level"], "error")
+        li = pub["last_incident"]
+        self.assertEqual((li["text"], li["ip"], li["after"]), ("访问被拒绝（HTTP 403）", "9.9.9.9", None))
+        self.assertGreaterEqual(li["exit_age"], 1199)
+        line = self.cam.incident_checks(pub, "A")[0]
+        self.assertIn("出过事：访问被拒绝（HTTP 403）；当时出口 SG（新加坡） 9.9.9.9（Singtel）（出事前 ", line["text"])
+        self.assertIn("有代理", line["text"])
+        self.assertIn("cam diag A", line["advice"])
+        text = self.cam.diagnostic_text(self.cam.account_diagnostic(store, store.load(), "A"))
+        self.assertIn("出事后没有重测到", text)
+        # 2. 出事后测到出口（换成了 US 1.2.3.4）：补进这条现场，面板 / 诊断 / 体检都说换了
+        self.cam.check_region(store, max_age=0)
+        inc = self._acc(a_id)["incidents"][0]
+        self.assertEqual((inc["region"]["ip"], inc["region_after"]["ip"], inc["region_after"]["loc"]), ("9.9.9.9", "1.2.3.4", "US"))
+        self.assertEqual(list(inc["region_after"]), list(self.cam.INCIDENT_REGION_KEYS))
+        pub = next(p for p in self.cam.public_state(store, store.load())["accounts"] if p["id"] == a_id)
+        self.assertEqual({k: pub["last_incident"]["after"][k] for k in ("loc", "ip", "same")}, {"loc": "US", "ip": "1.2.3.4", "same": False})
+        self.assertIn("出事后重测换成了 US（美国） 1.2.3.4", self.cam.incident_checks(pub, "A")[0]["text"])
+        text = self.cam.diagnostic_text(self.cam.account_diagnostic(store, store.load(), "A"))
+        self.assertIn("重测的出口：US（美国） 1.2.3.4", text)
+        self.assertIn("（换了）", text)
+        self.cam.check_region(store, max_age=0)  # 再测一次：已经补过的不动
+        self.assertEqual(self._acc(a_id)["incidents"][0]["region_after"], inc["region_after"])
+        # 3. 切换时才发现 A 的登录失效（refresh token 被拒绝）：没切，A 的状态变成“登录已失效”，这一刻也记现场
+        sec = store.load_secret(a_id)
+        sec["claudeAiOauth"]["expiresAt"] = self._expired_ms()
+        store.save_secret(a_id, sec)
+        MockAnthropic.refresh_map = {}
+        with self.assertRaises(self.cam.CamError) as cm:
+            self.cam.switch_code_account(store, a_id, force=True)
+        self.assertIn("没有切换", str(cm.exception))
+        acc = self._acc(a_id)
+        self.assertEqual([i["kind"] for i in acc["incidents"]], ["login_invalid", "forbidden"])
+        self.assertIn("登录已失效", acc["usage"]["error"])
+        self.assertEqual(acc["usage"]["error_fp"], acc["token_fp"])
+        self.assertEqual(acc["incidents"][0]["region"]["ip"], "1.2.3.4")  # 这时手里的出口是刚测的
+        self.assertNotEqual(self.data()["active"]["claude_code"], a_id)
+        pub = next(p for p in self.cam.public_state(store, store.load())["accounts"] if p["id"] == a_id)
+        self.assertIn("login_invalid", [i["kind"] for i in pub["health"]["issues"]])
+        # 后台那一轮（不替它续）只会得到“登录过期了”，盖不掉“登录已失效”，也不再记一笔
+        self.cam.refresh_usage(store, a_id, allow_token_refresh=False)
+        acc = self._acc(a_id)
+        self.assertIn("登录已失效", acc["usage"]["error"])
+        self.assertEqual(len(acc["incidents"]), 2)
+
     def test_panel_responses_are_gzipped_when_the_browser_accepts_it(self):
         """面板页面和接口回复：浏览器说能收 gzip 就压缩（手机、隔着 Tailscale 打开快很多）；不收的照旧，小回复不压。"""
         import gzip
@@ -7915,6 +7979,21 @@ class SharedFixtureTest(unittest.TestCase):
             got = {"level": h["level"], "label": h["label"], "kinds": [i["kind"] for i in h["issues"]]}
             self.assertEqual(got, c["expect"], c["name"])
             self.assertTrue(all(set(i) == {"kind", "level", "text", "advice", "detail"} for i in h["issues"]), c["name"])
+
+    def test_incident_exits(self):
+        """出事时记下的出口是旧的：出事后半小时内测到出口就补一份（region_after）；面板 / 诊断看的新旧（incident_exit_view）。"""
+        fx = shared("incidents.json")
+        self.assertEqual(list(self.cam.INCIDENT_REGION_KEYS), fx["region_keys"])
+        for c in fx["fill"]:
+            data = {"region": c["region"], "accounts": [{"id": "a", "incidents": [json.loads(json.dumps(c["incident"]))]}]}
+            changed = self.cam.fill_incident_exits(data)
+            after = data["accounts"][0]["incidents"][0].get("region_after") or {}
+            self.assertEqual(after.get("ip"), c["expect_after_ip"], c["name"])
+            self.assertEqual(changed, "region_after" not in c["incident"] and c["expect_after_ip"] is not None, c["name"])
+            if changed:
+                self.assertEqual(list(after), fx["region_keys"], c["name"])
+        for c in fx["view"]:
+            self.assertEqual(self.cam.incident_exit_view(c["incident"]), c["expect"], c["name"])
 
     def test_region_check_rules(self):
         """环境检测没连上之后的规则：这一次能不能跳过、隔多久重试、界面上提示哪一条。"""

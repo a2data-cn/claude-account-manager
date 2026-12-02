@@ -1057,12 +1057,46 @@ fn login_for_switch(
         }
     }
     let pending_here = data.get("pending_switch").and_then(|p| s(p, "account")) == Some(target_id);
-    if err.contains("登录已失效") && pending_here {
-        if let Some(o) = data.as_object_mut() {
-            o.remove("pending_switch"); // 等下去也切不过去，登记作废
+    if err.contains("登录已失效") {
+        if pending_here {
+            if let Some(o) = data.as_object_mut() {
+                o.remove("pending_switch"); // 等下去也切不过去，登记作废
+            }
         }
+        note_login_rejected(data, target_id, &err); // 账号状态改成“登录已失效”，记下这一刻的现场
     }
     Err(switch_renew_error(label, &err))
+}
+
+/// 切换前替它续登录，refresh token 被服务端拒绝了（登录已失效）：和刷新用量查出来的一样记进它的用量报错，
+/// 账号状态变成“登录已失效”，这一刻的现场也记下。调用方持有数据锁、负责保存。和 cam.py 的 note_login_rejected 一致。
+pub fn note_login_rejected(data: &mut Value, target_id: &str, err: &str) {
+    let Some(acc) = accounts(data)
+        .iter()
+        .find(|a| s(a, "id") == Some(target_id))
+        .cloned()
+    else {
+        return;
+    };
+    let mut u = acc
+        .get("usage")
+        .cloned()
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    u["error"] = json!(err);
+    u["checked_at"] = json!(now_iso());
+    super::usage::keep_login_invalid(&acc, &mut u);
+    let scene = super::api::incident_kind(&acc, &u)
+        .map(|kind| (kind, super::api::incident_scene(data, sessions_view().0)));
+    if let Some(a) = accounts_mut(data)
+        .iter_mut()
+        .find(|a| s(a, "id") == Some(target_id))
+    {
+        if let Some((kind, sc)) = &scene {
+            super::api::push_incident(a, sc, kind, err);
+        }
+        a["usage"] = u;
+    }
 }
 
 /// 切换 Claude Code 登录到 key 指的账号。

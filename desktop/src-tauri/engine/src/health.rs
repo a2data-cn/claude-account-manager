@@ -3319,6 +3319,7 @@ fn check_region_with(store: &Store, max_age: i64, note: bool, prog: &Progress) -
             new_loc.as_deref(),
             reg_now.as_ref(),
         );
+        super::api::fill_incident_exits(&mut data); // 刚出过事、当时记下的出口是旧的：把这次测到的补进现场
     }
     // 连得上 claude.ai 了：只清掉它能证明已经好了的（DNS、证书、claude.ai 连不上）；代理又连得上了的也清掉
     let traced = new_loc.is_some();

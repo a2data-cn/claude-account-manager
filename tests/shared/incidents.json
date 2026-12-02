@@ -1,0 +1,302 @@
+{
+  "_说明": "账号出事时记下的现场里，出口的新旧。fill：记现场时手里的出口是 300 秒以前测的（或者没测过），出事后 1800 秒内第一次测到出口（region.loc 有值），就把 region 里 region_keys 这几项补进那条现场的 region_after（fill_incident_exits）；expect_after_ip 是补进去的出口 IP，null 是没补（已经补过的不动）。view：面板和诊断看的 incident_exit_view → exit_age（记下的出口是出事前几秒测的，不知道是 null）和 after（补测到的出口和记下的是不是同一个）。Python 与 Rust 两边按同一份数据跑。",
+  "region_keys": [
+    "loc",
+    "ip",
+    "org",
+    "asn",
+    "city",
+    "ip_type",
+    "reg_loc",
+    "warp",
+    "colo",
+    "skew",
+    "lookup_mode",
+    "checked_at"
+  ],
+  "fill": [
+    {
+      "name": "出事时的出口是刚测的：不补",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:58:00+00:00"
+        }
+      },
+      "region": {
+        "loc": "SG",
+        "ip": "2.2.2.2",
+        "org": "Org 2.2.2.2",
+        "checked_at": "2026-12-02T10:01:00+00:00"
+      },
+      "expect_after_ip": null
+    },
+    {
+      "name": "出事时的出口正好 5 分钟前测的：不补",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:55:00+00:00"
+        }
+      },
+      "region": {
+        "loc": "SG",
+        "ip": "2.2.2.2",
+        "org": "Org 2.2.2.2",
+        "checked_at": "2026-12-02T10:01:00+00:00"
+      },
+      "expect_after_ip": null
+    },
+    {
+      "name": "出事时的出口是 10 分钟前测的，出事后 20 秒测到：补",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:50:00+00:00"
+        }
+      },
+      "region": {
+        "loc": "SG",
+        "ip": "2.2.2.2",
+        "org": "Org 2.2.2.2",
+        "checked_at": "2026-12-02T10:00:20+00:00"
+      },
+      "expect_after_ip": "2.2.2.2"
+    },
+    {
+      "name": "换了时区写法也一样比",
+      "incident": {
+        "at": "2026-12-02T18:00:00+08:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:50:00+00:00"
+        }
+      },
+      "region": {
+        "loc": "SG",
+        "ip": "1.1.1.1",
+        "org": "Org 1.1.1.1",
+        "checked_at": "2026-12-02T10:00:20Z"
+      },
+      "expect_after_ip": "1.1.1.1"
+    },
+    {
+      "name": "出事时还没测过出口：补",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {}
+      },
+      "region": {
+        "loc": "SG",
+        "ip": "2.2.2.2",
+        "org": "Org 2.2.2.2",
+        "checked_at": "2026-12-02T10:05:00+00:00"
+      },
+      "expect_after_ip": "2.2.2.2"
+    },
+    {
+      "name": "测到的出口比出事还早：不补",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:00:00+00:00"
+        }
+      },
+      "region": {
+        "loc": "SG",
+        "ip": "2.2.2.2",
+        "org": "Org 2.2.2.2",
+        "checked_at": "2026-12-02T09:59:59+00:00"
+      },
+      "expect_after_ip": null
+    },
+    {
+      "name": "出事后正好 30 分钟测到：补",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:00:00+00:00"
+        }
+      },
+      "region": {
+        "loc": "SG",
+        "ip": "2.2.2.2",
+        "org": "Org 2.2.2.2",
+        "checked_at": "2026-12-02T10:30:00+00:00"
+      },
+      "expect_after_ip": "2.2.2.2"
+    },
+    {
+      "name": "出事后 31 分钟才测到：不补",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:00:00+00:00"
+        }
+      },
+      "region": {
+        "loc": "SG",
+        "ip": "2.2.2.2",
+        "org": "Org 2.2.2.2",
+        "checked_at": "2026-12-02T10:31:00+00:00"
+      },
+      "expect_after_ip": null
+    },
+    {
+      "name": "这次没测到出口：不补",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:00:00+00:00"
+        }
+      },
+      "region": {
+        "loc": null,
+        "ip": null,
+        "checked_at": "2026-12-02T10:01:00+00:00"
+      },
+      "expect_after_ip": null
+    },
+    {
+      "name": "已经补过的不动",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:00:00+00:00"
+        },
+        "region_after": {
+          "loc": "SG",
+          "ip": "3.3.3.3",
+          "org": "Org 3.3.3.3",
+          "checked_at": "2026-12-02T10:00:30+00:00"
+        }
+      },
+      "region": {
+        "loc": "SG",
+        "ip": "2.2.2.2",
+        "org": "Org 2.2.2.2",
+        "checked_at": "2026-12-02T10:05:00+00:00"
+      },
+      "expect_after_ip": "3.3.3.3"
+    }
+  ],
+  "view": [
+    {
+      "name": "出口是出事前 10 分钟测的、还没补测",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:50:00+00:00"
+        }
+      },
+      "expect": {
+        "exit_age": 600,
+        "after": null
+      }
+    },
+    {
+      "name": "补测到同一个出口",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:50:00+00:00"
+        },
+        "region_after": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T10:00:20+00:00"
+        }
+      },
+      "expect": {
+        "exit_age": 600,
+        "after": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "same": true
+        }
+      }
+    },
+    {
+      "name": "补测到换了出口",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {
+          "loc": "SG",
+          "ip": "1.1.1.1",
+          "org": "Org 1.1.1.1",
+          "checked_at": "2026-12-02T09:50:00+00:00"
+        },
+        "region_after": {
+          "loc": "JP",
+          "ip": "2.2.2.2",
+          "org": "Org 2.2.2.2",
+          "checked_at": "2026-12-02T10:00:20+00:00"
+        }
+      },
+      "expect": {
+        "exit_age": 600,
+        "after": {
+          "loc": "JP",
+          "ip": "2.2.2.2",
+          "org": "Org 2.2.2.2",
+          "same": false
+        }
+      }
+    },
+    {
+      "name": "出事时还没测过出口",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00",
+        "region": {}
+      },
+      "expect": {
+        "exit_age": null,
+        "after": null
+      }
+    },
+    {
+      "name": "旧版本记的现场：没有 region",
+      "incident": {
+        "at": "2026-12-02T10:00:00+00:00"
+      },
+      "expect": {
+        "exit_age": null,
+        "after": null
+      }
+    }
+  ]
+}

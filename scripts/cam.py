@@ -1476,8 +1476,10 @@ def _login_for_switch(store, data, target, force):
             raise CamError(switch_pending_error(target["label"], held, sure=False))
         if (store.load_secret(target["id"]).get("claudeAiOauth") or {}).get("refreshToken") == ob["refreshToken"]:
             break  # 没有暂存，或者暂存的是别人的：这个号的登录确实失效了
-    if "登录已失效" in str(err) and (data.get("pending_switch") or {}).get("account") == target["id"]:
-        data.pop("pending_switch", None)  # 等下去也切不过去，登记作废
+    if "登录已失效" in str(err):
+        if (data.get("pending_switch") or {}).get("account") == target["id"]:
+            data.pop("pending_switch", None)  # 等下去也切不过去，登记作废
+        note_login_rejected(data, target, str(err))  # 账号状态改成“登录已失效”，记下这一刻的现场
     raise CamError(switch_renew_error(target["label"], err))
 
 
@@ -2580,8 +2582,11 @@ def keep_login_invalid(acc, new_usage):
         new_usage["error_fp"] = acc["token_fp"]
 
 
-INCIDENT_KINDS = ("wrong_owner", "login_invalid", "session_invalid", "key_invalid")  # 这几种算“账号出事了”，要记现场
+INCIDENT_KINDS = ("wrong_owner", "login_invalid", "session_invalid", "key_invalid", "forbidden")  # 这几种算“账号出事了”，要记现场
 INCIDENT_KEEP = 10
+INCIDENT_REGION_KEYS = ("loc", "ip", "org", "asn", "city", "ip_type", "reg_loc", "warp", "colo", "skew", "lookup_mode", "checked_at")
+INCIDENT_EXIT_STALE = 300  # 记现场时手里的出口是 5 分钟以前测的：算旧的，之后测到新的补一份
+INCIDENT_EXIT_AFTER = 1800  # 出事后 30 分钟内测到的出口才补
 
 
 def note_incident(data, acc, new_usage):
@@ -2602,11 +2607,60 @@ def note_incident(data, acc, new_usage):
         score = None
     acc.setdefault("incidents", []).insert(0, {
         "at": now_iso(), "kind": kind, "error": err,
-        "region": {k: reg.get(k) for k in ("loc", "ip", "org", "asn", "city", "ip_type", "reg_loc", "warp", "colo", "skew", "lookup_mode", "checked_at")},
+        "region": {k: reg.get(k) for k in INCIDENT_REGION_KEYS},
         # hosts、creds_mode：hosts 文件有没有改 Claude 的域名、凭据文件别人读不读得到（出问题时一起记下）
         "env": {k: env.get(k) for k in ("tz", "locale", "dns", "proxy", "tunnel", "hosts", "creds_mode")},
         "sessions": session_count(), "active": (data.get("active") or {}).get("claude_code") == acc["id"], "risk_score": score})
     acc["incidents"] = acc["incidents"][:INCIDENT_KEEP]
+
+
+def fill_incident_exits(data):
+    """记现场时手里的出口是 INCIDENT_EXIT_STALE 秒以前测的（后台测出口和刷新用量同时跑，出事那一刻这一轮可能还没测完；
+    切换时查出来的更可能是好一阵以前测的）：出事后 INCIDENT_EXIT_AFTER 秒内第一次测到出口，就补进那条现场的 region_after，
+    诊断里前后两份都列，出口换没换看得出来。data["region"] 是刚测到的出口。补了返回 True。
+    规则和 Rust 版 api::fill_incident_exits 一致（tests/shared/incidents.json）。"""
+    reg = data.get("region") or {}
+    got = parse_iso(reg.get("checked_at"))
+    if not (reg.get("loc") and got):
+        return False
+    done = False
+    for a in data.get("accounts") or []:
+        for inc in a.get("incidents") or []:
+            if not isinstance(inc, dict) or (isinstance(inc.get("region_after"), dict) and inc["region_after"]):
+                continue
+            at = parse_iso(inc.get("at"))
+            if not at or not 0 <= (got - at).total_seconds() <= INCIDENT_EXIT_AFTER:
+                continue
+            before = parse_iso(((inc.get("region") if isinstance(inc.get("region"), dict) else None) or {}).get("checked_at"))
+            if before and (at - before).total_seconds() <= INCIDENT_EXIT_STALE:
+                continue
+            inc["region_after"] = {k: reg.get(k) for k in INCIDENT_REGION_KEYS}
+            done = True
+    return done
+
+
+def incident_exit_view(inc):
+    """一条现场里出口的新旧：{"exit_age": 记下的出口是出事前几秒测的（不知道是 None）,
+    "after": 出事后补测到的出口 {"loc", "ip", "org", "same": 和记下的是不是同一个}（没补测是 None）}。
+    面板据此说“出口是出事前多久测的”“出事后重测换成了哪里”。规则和 Rust 版 api::incident_exit_view 一致（tests/shared/incidents.json）。"""
+    ir = inc.get("region") if isinstance(inc.get("region"), dict) else {}
+    ra = inc.get("region_after") if isinstance(inc.get("region_after"), dict) else {}
+    at, before = parse_iso(inc.get("at")), parse_iso(ir.get("checked_at"))
+    age = max(0, math.floor((at - before).total_seconds())) if at and before else None
+    after = ({"loc": ra.get("loc"), "ip": ra.get("ip"), "org": ra.get("org"),
+              "same": (ra.get("loc"), ra.get("ip")) == (ir.get("loc"), ir.get("ip"))} if ra else None)
+    return {"exit_age": age, "after": after}
+
+
+def note_login_rejected(data, acc, err):
+    """切换前替它续登录，refresh token 被服务端拒绝了（登录已失效）：和刷新用量查出来的一样记进它的用量报错，
+    账号状态变成“登录已失效”，这一刻的现场也记下（note_incident）。调用方持有数据锁、负责保存。
+    规则和 Rust 版 claude::note_login_rejected 一致。"""
+    u = dict(acc.get("usage") or {})
+    u.update(error=err, checked_at=now_iso())
+    keep_login_invalid(acc, u)
+    note_incident(data, acc, u)
+    acc["usage"] = u
 
 
 def add_months(d: dt.date, n: int, day=None) -> dt.date:
@@ -4227,6 +4281,9 @@ HEALTH_TEXT = {  # kind → (level, 一句话, 怎么办)。规则和 Rust 版 a
     "live_expired": ("info", "用量没更新：当前登录的 access token 过期了，等 Claude Code 自己续", "在 claude 里发一句话它就会续上；cam 不碰当前正在用的登录。"),
     "network": ("warn", "用量暂时拿不到（网络或服务问题）", "稍后再刷新；和账号本身无关，不影响切换。"),
     "usage_error": ("warn", "用量获取失败", "稍后再刷新；持续出现请把错误信息发给作者。"),
+    "forbidden": ("error", "访问被拒绝（HTTP 403）",
+                  "可能是账号或组织被停用、所在地区不支持，或者网络出口被拦。用这个号在浏览器登录 claude.ai 看有没有提示；"
+                  "出事时的出口和本机环境已经记下（账号详情、导出诊断）。"),
     "expired": ("warn", "订阅已过期", "续费后在“编辑”里改到期日；没续的话这个号可能已经降级为免费版。"),
     # 怎么办放在前面：菜单栏 / 托盘子菜单里这一句只放得下前 80 个字
     "login_expiring": ("warn", "登录快到期了，到期后要重新登录",
@@ -4260,6 +4317,9 @@ def _health_kind_of_error(kind, err):
         return "stale"
     if any(k in err for k in ("人机验证", "网络错误", "续登录失败", "HTTP 5", "HTTP 429")):
         return "network"
+    if "HTTP 403" in err and "scope" not in err.lower():
+        # 服务端不让这个号用：账号或组织被停用、地区不支持、出口被拦。缺权限范围（scope）的老登录报的也是 403，那个不算
+        return "forbidden"
     return "usage_error"
 
 
@@ -4344,9 +4404,10 @@ def public_state(store, data):
                                      has_creds, p["days_left"])
         inc = (a.get("incidents") or [None])[0]  # 上次出问题的现场摘要，面板账号详情直接显示；完整的在“导出诊断”里
         ir, ie = (inc or {}).get("region") or {}, (inc or {}).get("env") or {}
-        p["last_incident"] = {"at": inc["at"], "text": HEALTH_TEXT.get(inc["kind"], ("", inc["kind"], ""))[1], "loc": ir.get("loc"),
-                              "ip": ir.get("ip"), "org": ir.get("org"), "ip_type": IP_TYPE_NAMES.get(ir.get("ip_type")),
-                              "proxy": bool(ie.get("proxy")), "tunnel": bool(ie.get("tunnel")), "sessions": inc.get("sessions") or 0} if inc else None
+        p["last_incident"] = dict({"at": inc["at"], "text": HEALTH_TEXT.get(inc["kind"], ("", inc["kind"], ""))[1], "loc": ir.get("loc"),
+                                   "ip": ir.get("ip"), "org": ir.get("org"), "ip_type": IP_TYPE_NAMES.get(ir.get("ip_type")),
+                                   "proxy": bool(ie.get("proxy")), "tunnel": bool(ie.get("tunnel")), "sessions": inc.get("sessions") or 0},
+                                  **incident_exit_view(inc)) if inc else None
         p["exits"] = [{"loc": r.get("loc"), "ip": r.get("ip"), "org": r.get("org"), "at": r.get("at"), "times": r.get("times") or 1}
                       for r in (a.get("regions") or [])[:3]]
         if a["kind"] == "api":
@@ -5582,6 +5643,13 @@ def diagnostic_text(rep):
                  f" · {env_line(inc.get('env') or {})} · {inc.get('sessions') or 0} 个 claude 会话在跑"
                  + (f" · 环境评分 {inc['risk_score']}/100" if inc.get("risk_score") is not None else "")
                  + ("" if inc.get("active") else " · 当时不是正在用的号"))
+        xv = incident_exit_view(inc)
+        if xv["after"]:
+            t0, t1 = parse_iso(inc.get("at")), parse_iso(inc["region_after"].get("checked_at"))
+            gap = f" {fmt_span((t1 - t0).total_seconds())}" if t0 and t1 else ""
+            L.append(f"  出事后{gap}重测的出口：" + ("和上面是同一个" if xv["after"]["same"] else exit_line(inc["region_after"]) + "（换了）"))
+        elif xv["exit_age"] is not None and xv["exit_age"] > INCIDENT_EXIT_STALE:
+            L.append(f"  上面的出口是出事前 {fmt_span(xv['exit_age'])}测的，出事后没有重测到")
     if not rep["incidents"]:
         L.append("- 还没有记录（账号出问题那一刻才会记）")
     L += ["", "## 这个账号用过的出口"]
@@ -11576,6 +11644,7 @@ def check_region(store, max_age=300, note=True, prog=None):
             data["status_page"] = dict(sp, checked_at=now)
         if r.get("loc"):
             note_account_region(data, (data.get("active") or {}).get("claude_code"), reg["loc"], reg)
+            fill_incident_exits(data)  # 刚出过事、当时记下的出口是旧的：把这次测到的补进现场
         ss = data.get("service_status")
         if isinstance(ss, dict):
             # 连得上 claude.ai 了：只清掉它能证明已经好了的（DNS、证书、claude.ai 连不上）；代理又连得上了的也清掉
@@ -13056,6 +13125,7 @@ def checkup_account(store, p, live_ob, before_exp, offline):
                           f"要续的话记得续费；续了以后 cam set {label} --expires 新的到期日（每月自动扣费的加 --auto-renew）"))
         else:
             out.append(ck("info", f"{d} 天后{'自动续期' if auto else '到期'}{date}"))
+    out += incident_checks(p, label)
     h = p.get("health") or {}
     for i in h.get("issues") or []:
         if i["kind"] not in covered:
@@ -13063,6 +13133,24 @@ def checkup_account(store, p, live_ob, before_exp, offline):
     out.append(ck("ok", "账号状态：正常") if h.get("level") in (None, "ok", "info")
                else ck("info", f"账号状态：{h['label']}（见上面几条）"))
     return out
+
+
+def incident_checks(p, label, days=7):
+    """体检里一个账号最近 days 天出过的事（public_state 的 last_incident）：什么时候、什么问题、当时的出口。只是记录，现在的状态看别的几条。"""
+    li = p.get("last_incident") or {}
+    t = parse_iso(li.get("at"))
+    if not t or (dt.datetime.now(dt.timezone.utc) - t).total_seconds() > days * 86400:
+        return []
+    ex = " ".join(x for x in (region_label(li.get("loc")), li.get("ip")) if x)
+    ex += f"（{li['org']}）" if li.get("org") else ""
+    af = li.get("after")
+    if af and not af.get("same"):
+        ex += f"，出事后重测换成了 {region_label(af.get('loc'))}" + (f" {af['ip']}" if af.get("ip") else "")
+    elif not af and (li.get("exit_age") or 0) > INCIDENT_EXIT_STALE:
+        ex += f"（出事前 {fmt_span(li['exit_age'])}测的）"
+    ex += ("，有代理" if li.get("proxy") else "") + ("，有 VPN" if li.get("tunnel") else "")
+    return [ck("info", f"{fmt_ago(li['at'])}出过事：{li.get('text') or '?'}；当时出口 {ex}",
+               f"完整现场（出口、代理、VPN、DNS、时区、几个会话在跑）：cam diag {label}")]
 
 
 def desktop_login_items(p, label):

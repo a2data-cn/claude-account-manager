@@ -68,19 +68,118 @@ fn health_text(kind: &str) -> (&'static str, &'static str, &'static str) {
         "network" => ("warn", "用量暂时拿不到（网络或服务问题）", "稍后再刷新；和账号本身无关，不影响切换。"),
         "expired" => ("warn", "订阅已过期", "续费后在“编辑”里改到期日；没续的话这个号可能已经降级为免费版。"),
         "login_expiring" => ("warn", "登录快到期了，到期后要重新登录", "到期前用这个号重新登录一次：菜单栏 / 托盘里点这个号的“重新登录”，或终端运行 cam login 名字（只更新这个号，现在在用的登录不动）；正在用的号也可以直接在 claude 里 /login。Anthropic 规定每次登录大约 30 天有效，Claude Code 自动续期不会延长它，到期只能重新登录。"),
+        "forbidden" => ("error", "访问被拒绝（HTTP 403）", "可能是账号或组织被停用、所在地区不支持，或者网络出口被拦。用这个号在浏览器登录 claude.ai 看有没有提示；出事时的出口和本机环境已经记下（账号详情、导出诊断）。"),
         "login_expired" => ("error", "登录到期了，要重新登录", "用这个号重新登录一次：菜单栏 / 托盘里点这个号的“重新登录”，或终端运行 cam login 名字（只更新这个号，现在在用的登录不动）。在那之前切换到它也用不了。Anthropic 规定每次登录大约 30 天有效，Claude Code 自动续期不会延长它，到期只能重新登录。"),
         _ => ("warn", "用量获取失败", "稍后再刷新；持续出现请把错误信息发给作者。"),
     }
 }
 
 /// 要记现场的那几种问题（和 cam.py 的 INCIDENT_KINDS 一致）；每个号留最近 INCIDENT_KEEP 条
-const INCIDENT_KINDS: [&str; 4] = [
+const INCIDENT_KINDS: [&str; 5] = [
     "wrong_owner",
     "login_invalid",
     "session_invalid",
     "key_invalid",
+    "forbidden",
 ];
 const INCIDENT_KEEP: usize = 10;
+/// 现场里记下出口的哪几项（和 cam.py 的 INCIDENT_REGION_KEYS 一致）
+pub const INCIDENT_REGION_KEYS: [&str; 12] = [
+    "loc",
+    "ip",
+    "org",
+    "asn",
+    "city",
+    "ip_type",
+    "reg_loc",
+    "warp",
+    "colo",
+    "skew",
+    "lookup_mode",
+    "checked_at",
+];
+/// 记现场时手里的出口是 5 分钟以前测的：算旧的，之后测到新的补一份
+pub const INCIDENT_EXIT_STALE: i64 = 300;
+/// 出事后 30 分钟内测到的出口才补
+const INCIDENT_EXIT_AFTER: i64 = 1800;
+
+fn pick_keys(src: &Value, keys: &[&str]) -> Value {
+    let mut o = serde_json::Map::new();
+    for k in keys {
+        o.insert((*k).into(), src.get(*k).cloned().unwrap_or(Value::Null));
+    }
+    Value::Object(o)
+}
+
+/// 记现场时手里的出口是 INCIDENT_EXIT_STALE 秒以前测的（后台测出口和刷新用量同时跑，出事那一刻这一轮可能还没测完；
+/// 切换时查出来的更可能是好一阵以前测的）：出事后 INCIDENT_EXIT_AFTER 秒内第一次测到出口，就补进那条现场的 region_after，
+/// 诊断里前后两份都列。data["region"] 是刚测到的出口。补了返回 true。
+/// 和 cam.py 的 fill_incident_exits 一致（tests/shared/incidents.json）。
+pub fn fill_incident_exits(data: &mut Value) -> bool {
+    let reg = data.get("region").cloned().unwrap_or(Value::Null);
+    let Some(got) = s(&reg, "checked_at").and_then(parse_time) else {
+        return false;
+    };
+    if s(&reg, "loc").is_none() {
+        return false;
+    }
+    let after = pick_keys(&reg, &INCIDENT_REGION_KEYS);
+    let mut done = false;
+    for a in accounts_mut(data).iter_mut() {
+        let Some(list) = a.get_mut("incidents").and_then(|i| i.as_array_mut()) else {
+            continue;
+        };
+        for inc in list.iter_mut().filter(|i| i.is_object()) {
+            let filled = inc
+                .get("region_after")
+                .and_then(|v| v.as_object())
+                .is_some_and(|o| !o.is_empty());
+            if filled {
+                continue;
+            }
+            let Some(at) = s(inc, "at").and_then(parse_time) else {
+                continue;
+            };
+            let gap = (got - at).num_seconds();
+            if !(0..=INCIDENT_EXIT_AFTER).contains(&gap) {
+                continue;
+            }
+            let before = inc
+                .get("region")
+                .and_then(|r| s(r, "checked_at"))
+                .and_then(parse_time);
+            if before.is_some_and(|b| (at - b).num_seconds() <= INCIDENT_EXIT_STALE) {
+                continue;
+            }
+            inc["region_after"] = after.clone();
+            done = true;
+        }
+    }
+    done
+}
+
+/// 一条现场里出口的新旧：{"exit_age": 记下的出口是出事前几秒测的（不知道是 null）,
+/// "after": 出事后补测到的出口 {"loc", "ip", "org", "same"}（没补测是 null）}。
+/// 和 cam.py 的 incident_exit_view 一致（tests/shared/incidents.json）。
+pub fn incident_exit_view(inc: &Value) -> Value {
+    let empty = json!({});
+    let obj = |k: &str| inc.get(k).filter(|v| v.is_object()).unwrap_or(&empty);
+    let (ir, ra) = (obj("region"), obj("region_after"));
+    let at = s(inc, "at").and_then(parse_time);
+    let before = s(ir, "checked_at").and_then(parse_time);
+    let age = match (at, before) {
+        (Some(a), Some(b)) => json!((a - b).num_seconds().max(0)),
+        _ => Value::Null,
+    };
+    let after = if ra.as_object().is_some_and(|o| !o.is_empty()) {
+        let same = ra.get("loc").unwrap_or(&Value::Null) == ir.get("loc").unwrap_or(&Value::Null)
+            && ra.get("ip").unwrap_or(&Value::Null) == ir.get("ip").unwrap_or(&Value::Null);
+        json!({"loc": ra.get("loc"), "ip": ra.get("ip"), "org": ra.get("org"), "same": same})
+    } else {
+        Value::Null
+    };
+    json!({"exit_age": age, "after": after})
+}
 
 /// 这次刷新是不是“刚出问题”：新结果的报错是要记的那几种，而且上一次不是同一种（同一种问题持续着不重复记）
 pub fn incident_kind(acc: &Value, new_usage: &Value) -> Option<&'static str> {
@@ -117,36 +216,14 @@ pub fn incident_scene(data: &Value, sessions: usize) -> IncidentScene {
         .cloned()
         .filter(|v| v.is_object())
         .unwrap_or_else(|| json!({}));
-    let pick = |src: &Value, keys: &[&str]| -> Value {
-        let mut o = serde_json::Map::new();
-        for k in keys {
-            o.insert((*k).into(), src.get(*k).cloned().unwrap_or(Value::Null));
-        }
-        Value::Object(o)
-    };
+    let pick = pick_keys;
     let risks = super::health::risk_items(data, true, true);
     let score = super::health::risk_score(&risks)
         .get("score")
         .cloned()
         .unwrap_or(Value::Null);
     IncidentScene {
-        region: pick(
-            &reg,
-            &[
-                "loc",
-                "ip",
-                "org",
-                "asn",
-                "city",
-                "ip_type",
-                "reg_loc",
-                "warp",
-                "colo",
-                "skew",
-                "lookup_mode",
-                "checked_at",
-            ],
-        ),
+        region: pick(&reg, &INCIDENT_REGION_KEYS),
         // hosts、creds_mode：hosts 文件有没有改 Claude 的域名、凭据文件别人读不读得到（出问题时一起记下）
         env: pick(
             &env,
@@ -207,6 +284,9 @@ pub(crate) fn health_kind_of_error(err: &str) -> Option<&'static str> {
         .any(|k| err.contains(k))
     {
         Some("network")
+    } else if err.contains("HTTP 403") && !err.to_lowercase().contains("scope") {
+        // 服务端不让这个号用：账号或组织被停用、地区不支持、出口被拦。缺权限范围（scope）的老登录报的也是 403，那个不算
+        Some("forbidden")
     } else {
         Some("usage_error")
     }
@@ -413,6 +493,7 @@ pub fn public_state(store: &Store, data: &Value) -> Value {
                     let ir = inc.get("region").cloned().unwrap_or_else(|| json!({}));
                     let ie = inc.get("env").cloned().unwrap_or_else(|| json!({}));
                     let kind = s(inc, "kind").unwrap_or("");
+                    let xv = incident_exit_view(inc);
                     json!({
                         "at": inc.get("at").cloned().unwrap_or(Value::Null),
                         "text": if INCIDENT_KINDS.contains(&kind) { health_text(kind).1 } else { kind },
@@ -422,6 +503,7 @@ pub fn public_state(store: &Store, data: &Value) -> Value {
                         "ip_type": s(&ir, "ip_type").map(super::health::ip_type_name),
                         "proxy": truthy(ie.get("proxy")), "tunnel": truthy(ie.get("tunnel")),
                         "sessions": inc.get("sessions").and_then(|v| v.as_u64()).unwrap_or(0),
+                        "exit_age": xv["exit_age"], "after": xv["after"],
                     })
                 }
                 None => Value::Null,

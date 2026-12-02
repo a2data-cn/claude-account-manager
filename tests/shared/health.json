@@ -199,6 +199,78 @@
       }
     },
     {
+      "name": "访问被拒绝（组织被停用）",
+      "has_creds": true,
+      "days_left": null,
+      "account": {
+        "kind": "claude_code",
+        "usage": {
+          "error": "HTTP 403：This organization has been disabled."
+        }
+      },
+      "expect": {
+        "level": "error",
+        "label": "异常",
+        "kinds": [
+          "forbidden"
+        ]
+      }
+    },
+    {
+      "name": "API Key 号被拒绝",
+      "has_creds": true,
+      "days_left": null,
+      "account": {
+        "kind": "api",
+        "usage": {
+          "error": "HTTP 403：permission_error"
+        }
+      },
+      "expect": {
+        "level": "error",
+        "label": "异常",
+        "kinds": [
+          "forbidden"
+        ]
+      }
+    },
+    {
+      "name": "缺权限范围的老登录报 403 不算被拒",
+      "has_creds": true,
+      "days_left": null,
+      "account": {
+        "kind": "claude_code",
+        "usage": {
+          "error": "HTTP 403：OAuth token does not meet scope requirement user:profile"
+        }
+      },
+      "expect": {
+        "level": "warn",
+        "label": "注意",
+        "kinds": [
+          "usage_error"
+        ]
+      }
+    },
+    {
+      "name": "续登录时被 403 算网络问题",
+      "has_creds": true,
+      "days_left": null,
+      "account": {
+        "kind": "claude_code",
+        "usage": {
+          "error": "续登录失败（HTTP 403），稍后再试"
+        }
+      },
+      "expect": {
+        "level": "warn",
+        "label": "注意",
+        "kinds": [
+          "network"
+        ]
+      }
+    },
+    {
       "name": "其它报错",
       "has_creds": true,
       "days_left": null,
