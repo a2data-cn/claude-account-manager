@@ -343,9 +343,22 @@ function Complete-Job($j) {
 # ---- 通知：用托盘图标的气泡（Windows 10 / 11 上显示成系统通知）。连着来的几条间隔几秒依次弹
 $script:notes = New-Object System.Collections.Queue
 $script:lastNote = [datetime]::MinValue
+# 托盘自己出的错记进 cam 的后台日志（和菜单栏插件、cam serve 同一个文件 .background.log，格式见 cam.py 的 bg_log），
+# cam doctor 会提最近的出错。多行折成一行，去掉卡片地址里的令牌；写不进去就算了
+function Write-BgLog([string]$text) {
+  try {
+    $dir = if ($env:CAM_HOME) { $env:CAM_HOME } else { Join-Path $env:USERPROFILE ".claude-accounts" }
+    if (-not (Test-Path -LiteralPath $dir)) { return }
+    $one = (($text -split "`r?`n" | Where-Object { $_.Trim() }) | ForEach-Object { $_.Trim() }) -join " | "
+    $one = $one -replace '([?&]t=)[A-Za-z0-9_\-]+', '$1…' -replace '(Bearer\s+)\S+', '$1…' -replace 'sk-ant-[A-Za-z0-9_\-]+', 'sk-ant-…'
+    $line = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss") + "+00:00 error [托盘小工具] " + $one + "`n"
+    [System.IO.File]::AppendAllText((Join-Path $dir ".background.log"), $line, (New-Object System.Text.UTF8Encoding $false))
+  } catch { }
+}
 function Add-Note([string]$title, [string]$body) {
   if (-not $title) { $title = "cam" }
   if (-not $body) { $body = $title }
+  if ($title -like "托盘小工具*") { Write-BgLog "${title}：$body" }  # 托盘自己出的错：气泡一会儿就没了，再记一笔
   $script:notes.Enqueue(@($title, $body))
 }
 function Show-NextNote {

@@ -27,9 +27,11 @@ import datetime as dt
 import json
 import math
 import os
+import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 
@@ -809,11 +811,30 @@ def mini_endpoint(store):
     """
     if not MINI:
         return None
-    if STREAMING and _MINI_CACHE[0] and time.monotonic() - _MINI_CACHE[0] < 60:  # 流式模式每半秒渲染一次，探测一分钟一次就够（没探到也记着，不每帧重试）
-        return _MINI_CACHE[1]
+    now = time.monotonic()
+    if STREAMING and _MINI_CACHE[0] and now - _MINI_CACHE[0] < 60:  # 流式模式每半秒渲染一次，探测一分钟一次就够（没探到也记着，不每帧重试）
+        ep = _MINI_CACHE[1]
+        if ep is None or now - _MINI_ALIVE[0] < 5:
+            return ep
+        _MINI_ALIVE[0] = now
+        if _listening(ep[0]):
+            return ep
+        # 之前探到的 cam serve 没了（崩了、被结束了）：不等满一分钟，现在就重新探测、重新起一个，卡片别一直“连不上后端”
     ep = _probe_mini(store)
     _MINI_CACHE[:] = [time.monotonic(), ep]
     return ep
+
+
+_MINI_ALIVE = [0.0]  # 流式模式上次看 cam serve 的端口还有没有人听的时间：5 秒看一次
+
+
+def _listening(port):
+    """本机 port 上有没有程序在听（只连一下就断开，不发请求）。"""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 _STALE_TOLD = False  # “旧代码的 cam serve 没能重启”只提醒一次
@@ -1286,15 +1307,58 @@ def source_stamp():
 
 def stream_frame(store, st, phase):
     """流式模式的一帧：整份菜单的文字。出错也给一份能显示的菜单，进程不能死（SwiftBar 不会重启它）。"""
+    global _RENDER_ERR
     lines = []
     try:
         render(store, st, out=lines.append, rich=True, phase=phase)
+        _RENDER_ERR = None
     except Exception as e:  # noqa: BLE001
         lines = ["Claude ⚠ | sfimage=exclamationmark.triangle", "---", f"出错了：{esc(e)} | color=red"]
+        if str(e) != _RENDER_ERR:  # 每帧都会再出一次：同样的错只记一笔
+            _RENDER_ERR = str(e)
+            cam.bg_log(store, "菜单栏插件", "画菜单出错：" + cam.exc_brief())
     return "\n".join(lines) + "\n"
 
 
+_RENDER_ERR = None  # 流式模式上一帧画菜单的出错（同样的错不重复记日志）
+
+
+def _bg_round(store, prev):
+    """流式模式的一轮后台任务，返回新的 st；出错记一笔（和上一轮同样的错不重复记）。"""
+    try:
+        return background_work(store)
+    except Exception as e:  # noqa: BLE001
+        if str(e) != (prev or {}).get("last_error"):
+            cam.bg_log(store, "菜单栏插件", "后台任务出错：" + cam.exc_brief())
+        return {"last_error": str(e)}
+
+
+STREAM_RETRY = 5  # 流式插件出了没料到的错：歇几秒从头再跑（连着出错就越歇越久，最多一分钟）
+
+
 def stream(store):
+    """流式模式的外层：里面出了没料到的错，记进后台日志、菜单栏先显示“出错了”，歇一会儿从头再跑。
+
+    这个进程不能死：SwiftBar 不会重启退出了的流式插件，死了菜单栏就一直停在最后那一份，只能手动重启 SwiftBar。
+    正常退出（SwiftBar 关了、被 launchd 收养）照常返回。
+    """
+    recent = []
+    while True:
+        try:
+            return _stream(store)
+        except Exception:  # noqa: BLE001
+            cam.bg_log(store, "菜单栏插件", "流式插件出错，稍后从头再跑：" + cam.exc_brief())
+            now = time.monotonic()
+            recent = [t for t in recent if now - t < 600] + [now]
+            try:
+                sys.stdout.write("~~~\nClaude ⚠ | sfimage=exclamationmark.triangle\n---\n菜单栏插件出错了，正在重试 | color=red\n")
+                sys.stdout.flush()
+            except (BrokenPipeError, OSError):  # SwiftBar 关了
+                return None
+            time.sleep(min(60, STREAM_RETRY * len(recent)))
+
+
+def _stream(store):
     """流式模式（SwiftBar 的 streamable 插件，安装时 --stream）：进程常驻，每份菜单以一行 ~~~ 开头推给 SwiftBar，有变化才推。
 
     后台任务照旧每分钟一轮；信号灯要动画时（工作中、等你确认）每 0.25 秒推一帧，8 帧一个周期（图按参数缓存，不重画；
@@ -1303,11 +1367,14 @@ def stream(store):
     global STREAMING, SESSION_MAX_AGE
     STREAMING, SESSION_MAX_AGE = True, 5
     st, last_bg, last, frame, phase, stamp = {}, None, None, 0, 0.0, source_stamp()
+    worker, done, slow_told = None, [], False  # 后台那一轮在旁边的线程里跑，做完把新的 st 放进 done
     while True:
         if os.getppid() == 1:  # SwiftBar 没了（进程被 launchd 收养）：别留着一直跑后台任务
             return
+        busy = worker is not None and worker.is_alive()
         now_stamp = source_stamp()
-        if now_stamp and stamp and now_stamp != stamp:  # 代码更新了：原地换成新代码（pid 和 stdout 不变，SwiftBar 继续读）
+        # 代码更新了：原地换成新代码（pid 和 stdout 不变，SwiftBar 继续读）。后台那一轮还在做（可能在写账号库）就等它做完再换
+        if now_stamp and stamp and now_stamp != stamp and not busy:
             time.sleep(1)  # git / cam update 可能还在写文件，等一秒再换；写到一半时 stamp 是 None，这轮跳过
             stamp = source_stamp()  # 坏的新代码：记下这个版本不再试，等下次再改
             if source_ok():
@@ -1317,14 +1384,21 @@ def stream(store):
                 except OSError:
                     pass  # 换不过去就继续用旧代码跑
         now = time.monotonic()
-        if last_bg is None or now - last_bg >= 60:
-            try:
-                st = background_work(store)
-            except Exception as e:  # noqa: BLE001
-                st = {"last_error": str(e)}
-            if last_bg is None:
+        if done:
+            st = done.pop()
+        if not busy and (last_bg is None or now - last_bg >= 60):
+            if last_bg is None:  # 第一轮在这里做完：第一帧就有数据
+                st = _bg_round(store, st)
                 launcher_fix(store, st)  # 启动脚本是老版本写的就改写一次（之后 SwiftBar 会重启这个进程）
+            else:
+                # 之后的在旁边做：刷新用量、测网络环境网不好时要十几秒，放在这里的话这期间菜单栏整个不动（动画停、灯不更新）
+                worker = threading.Thread(target=lambda prev=st: done.append(_bg_round(store, prev)), daemon=True)
+                worker.start()
+                slow_told = False
             last_bg = now
+        elif busy and now - last_bg > 600 and not slow_told:  # 每个请求都有超时，正常不会这样；真卡住了也只是不刷新，菜单栏照常
+            slow_told = True
+            cam.bg_log(store, "菜单栏插件", "后台任务一轮做了 10 分钟还没做完")
         block = stream_frame(store, st, phase)
         if block != last:
             try:

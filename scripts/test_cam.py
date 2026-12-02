@@ -2500,6 +2500,116 @@ class CamTest(unittest.TestCase):
         cam_menu.cam = self.cam
         return cam_menu
 
+    def test_menubar_stream_survives_errors(self):
+        # 流式插件常驻，SwiftBar 不会重启退出了的流式插件：里面出了没料到的错不能退出，记日志、菜单栏显示“出错了”，歇一会儿从头再跑
+        cam_menu = self._menu_plugin()
+        store = self.cam.Store()
+        os.makedirs(store.root, exist_ok=True)
+        tries, naps = [], []
+
+        def flaky(st):
+            tries.append(1)
+            if len(tries) < 4:
+                raise KeyError("boom")
+            return None  # SwiftBar 关了：正常返回
+
+        out = io.StringIO()
+        with mock.patch.object(cam_menu, "_stream", flaky), mock.patch.object(cam_menu.time, "sleep", naps.append), \
+                mock.patch.object(sys, "stdout", out):
+            self.assertIsNone(cam_menu.stream(store))
+        self.assertEqual(len(tries), 4)
+        self.assertEqual(naps, [5, 10, 15])  # 连着出错越歇越久
+        self.assertEqual(out.getvalue().count("~~~\nClaude ⚠"), 3)
+        errs = self.cam.bg_log_recent(store)
+        self.assertEqual(len(errs), 3)
+        self.assertTrue(errs[0][2].startswith("流式插件出错，稍后从头再跑：KeyError: 'boom'"), errs[0])
+        # 菜单画不出来：每帧都会再错一次，同样的错只记一笔
+        with mock.patch.object(cam_menu, "render", side_effect=ValueError("坏了")):
+            for _ in range(5):
+                self.assertIn("出错了：坏了", cam_menu.stream_frame(store, {}, 0.0))
+        self.assertEqual(len(self.cam.bg_log_recent(store)), 4)
+        # SwiftBar 已经关了（写 stdout 失败）：出错后不再重试，直接退出
+        with mock.patch.object(cam_menu, "_stream", side_effect=KeyError("boom")), \
+                mock.patch.object(sys, "stdout", mock.Mock(write=mock.Mock(side_effect=BrokenPipeError))):
+            self.assertIsNone(cam_menu.stream(store))
+
+    def test_menubar_stream_refreshes_beside_the_frames(self):
+        # 流式模式第一轮后台任务在前台做（第一帧就有数据），之后的在旁边的线程里做：刷新用量、测环境网不好时要十几秒，
+        # 这期间照常推帧（动画、灯不停）；做完换上新的状态；还在做时代码换了也先不换进程，等它做完
+        cam_menu = self._menu_plugin()
+        store = self.cam.Store()
+        release, returned = threading.Event(), threading.Event()
+        rounds, seen, execs = [], [], []
+        clock, loops = [0.0], [0]
+        real_sleep = time.sleep
+
+        def bg(s):
+            rounds.append(1)
+            if len(rounds) == 2:
+                release.wait(5)
+                returned.set()
+            return {"n": len(rounds)}
+
+        def nap(sec):
+            if sec == 1:  # 代码换了之后等一秒再换
+                return
+            loops[0] += 1
+            clock[0] += 61 if loops[0] == 1 else 1
+            if loops[0] == 5:
+                release.set()
+                returned.wait(5)
+                real_sleep(0.2)  # 等旁边的线程把结果放好
+
+        with mock.patch.object(cam_menu, "background_work", bg), \
+                mock.patch.object(cam_menu, "stream_frame", lambda s, st, ph: seen.append(st.get("n")) or f"f{len(seen)}\n"), \
+                mock.patch.object(cam_menu, "launcher_fix", lambda s, st: None), \
+                mock.patch.object(cam_menu, "source_stamp", lambda: "old" if loops[0] < 2 else "new"), \
+                mock.patch.object(cam_menu, "source_ok", lambda: True), \
+                mock.patch.object(cam_menu.os, "execv", lambda *a: execs.append(loops[0])), \
+                mock.patch.object(cam_menu.os, "getppid", lambda: 1 if loops[0] >= 7 else 4242), \
+                mock.patch.object(cam_menu.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(cam_menu.time, "sleep", nap), \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertIsNone(cam_menu._stream(store))
+        self.assertEqual(len(rounds), 2)
+        self.assertEqual(seen, [1, 1, 1, 1, 1, 2, 2])  # 第二轮在做的那几帧照常推（用上一轮的数据），做完换上新的
+        self.assertEqual(execs, [5])  # 代码在第 2 帧后就换了，等后台那一轮做完才换进程
+
+    def test_menubar_stream_notices_dead_serve_quickly(self):
+        # 流式模式一分钟才完整探测一次卡片用的 cam serve；它中途没了（崩了、被结束了）不能等满一分钟：5 秒看一眼端口，没人听就马上重新探测
+        cam_menu = self._menu_plugin()
+        store = self.cam.Store()
+        clock = [1000.0]
+        probes, alive = [], [True]
+        with mock.patch.object(cam_menu, "MINI", True), mock.patch.object(cam_menu, "STREAMING", True), \
+                mock.patch.object(cam_menu.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(cam_menu, "_probe_mini", lambda s: probes.append(clock[0]) or (8787, "t")), \
+                mock.patch.object(cam_menu, "_listening", lambda p: alive[0]), \
+                mock.patch.object(cam_menu, "_MINI_CACHE", [0.0, None]), mock.patch.object(cam_menu, "_MINI_ALIVE", [0.0]):
+            self.assertEqual(cam_menu.mini_endpoint(store), (8787, "t"))
+            for dt_ in (0.25, 3, 6, 20):  # 还在听：一分钟内不重新探测
+                clock[0] = 1000 + dt_
+                cam_menu.mini_endpoint(store)
+            self.assertEqual(len(probes), 1)
+            alive[0] = False
+            clock[0] = 1022  # 刚看过端口不到 5 秒：先不看
+            cam_menu.mini_endpoint(store)
+            self.assertEqual(len(probes), 1)
+            clock[0] = 1026
+            cam_menu.mini_endpoint(store)
+            self.assertEqual(probes, [1000.0, 1026])  # 端口没人听了：马上重新探测（它会再起一个 cam serve）
+        with mock.patch.object(cam_menu, "_probe_mini", lambda s: probes.append(0) or None), \
+                mock.patch.object(cam_menu, "_MINI_CACHE", [0.0, None]):
+            self.assertIsNone(cam_menu.mini_endpoint(store))  # 经典模式（每分钟一个新进程）照旧每次都探测
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        self.addCleanup(sock.close)
+        self.assertTrue(cam_menu._listening(sock.getsockname()[1]))
+        free = sock.getsockname()[1]
+        sock.close()
+        self.assertFalse(cam_menu._listening(free))
+
     def test_menubar_switch_reports_result_by_notification(self):
         a_id, b_id = self._two_accounts()  # 当前是 B
         cam_menu = self._menu_plugin()
@@ -2843,10 +2953,16 @@ $form.Close()
 "find card $($hits.Count) none $($none.Count)"
 if ($hits.Count -lt 1 -or $none.Count -ne 0) {{ 'find card window'; exit 12 }}
 $ast = [System.Management.Automation.Language.Parser]::ParseFile({q(tray_ps1)}, [ref]$null, [ref]$null)
-$names = @('New-Frame', 'Get-LevelColor', 'New-RoundRect', 'Write-IconText', 'New-BadgeFrame', 'Add-TrayText', 'New-PngFrame', 'Remove-Frames', 'Set-TrayIcon', 'Add-MenuLook', 'Set-MenuLook', 'Get-MenuColor', 'Add-MenuItems')
+$names = @('New-Frame', 'Get-LevelColor', 'New-RoundRect', 'Write-IconText', 'New-BadgeFrame', 'Add-TrayText', 'New-PngFrame', 'Remove-Frames', 'Set-TrayIcon', 'Add-MenuLook', 'Set-MenuLook', 'Get-MenuColor', 'Add-MenuItems', 'Write-BgLog', 'Add-Note')
 foreach ($f in $ast.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }}, $true)) {{
   if ($names -contains $f.Name) {{ . ([scriptblock]::Create($f.Extent.Text)) }}
 }}
+# 托盘自己出的错：除了气泡，还记进 cam 的后台日志（和 cam.py 的 bg_log 同一个文件、同样的格式）；别的通知不记
+$script:notes = New-Object System.Collections.Queue
+$env:CAM_HOME = {q(self.cam.Store().root)}
+Add-Note '托盘小工具出错了' ('第一行' + "`n" + 'http://127.0.0.1:8787/mini?t=SECRET9')
+Add-Note '额度提醒' '不是出错，不记'
+if ($script:notes.Count -ne 2) {{ 'notes'; exit 13 }}
 $IconPx = 24
 $script:notify = New-Object System.Windows.Forms.NotifyIcon
 $script:anim = New-Object System.Windows.Forms.Timer
@@ -2908,6 +3024,8 @@ foreach ($dark in @($false, $true)) {{
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual((r.returncode, r.stdout.strip().splitlines()[-1:] if r.stdout.strip() else []), (0, ["ok"]),
                          r.stdout + r.stderr)
+        logged = [(w, m) for _, w, m in self.cam.bg_log_recent(self.cam.Store())]
+        self.assertEqual(logged, [("托盘小工具", "托盘小工具出错了：第一行 | http://127.0.0.1:8787/mini?t=…")])
 
     def test_icon_scale_for_windows_tray(self):
         """同一个图标按 k（一点画几个像素）画：菜单栏 2 倍，Windows 托盘按实际像素。"""
@@ -8982,6 +9100,81 @@ class ServeRestartTest(unittest.TestCase):
                 mock.patch.object(cam.subprocess, "Popen", lambda a, **kw: spawned.append(a)):
             self.assertEqual(cam.ensure_panel(store, 8787, need_mini=True), (8787, token))  # 结束不了（找不到进程）：先用着它
         self.assertEqual(len(spawned), 1)
+
+    def test_slow_panel_is_not_taken_for_gone(self):
+        # 电脑刚睡醒、面板正忙，2 秒内没答上：不能当成没在跑，在旁边端口再起一个 cam serve（两个一起跑）；多等一会儿再问
+        cam = self.cam
+        store = cam.Store()
+        token = cam.server_token(store)
+
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                time.sleep(2.5)
+                ok = self.headers.get("Authorization") == f"Bearer {token}"
+                body = json.dumps({} if ok else {"error": "需要访问令牌"}).encode()
+                try:
+                    self.send_response(200 if ok else 401)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:  # 问的那边 2 秒就不等了
+                    pass
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        port = srv.server_address[1]
+        spawned = []
+        with mock.patch.object(cam.subprocess, "Popen", lambda a, **kw: spawned.append(a)):
+            self.assertEqual(cam.ensure_panel(store, port), (port, token))
+        self.assertEqual(spawned, [])
+        self.assertFalse(os.path.exists(os.path.join(store.root, cam.BG_LOG)))  # 没起新的，也就不记“起了一个”
+
+    def test_background_log(self):
+        # 后台进程（菜单栏插件、托盘、cam serve）没料到的出错记一行：多行折成一行、去掉像密钥的、太大只留后一半；体检提最近 3 天的
+        cam = self.cam
+        store = cam.Store()
+        os.makedirs(store.root, exist_ok=True)
+        path = os.path.join(store.root, cam.BG_LOG)
+        try:
+            {}["x"]
+        except KeyError:
+            brief = cam.exc_brief()
+        self.assertTrue(brief.startswith("KeyError: 'x'（test_cam.py:"), brief)
+        cam.bg_log(store, "菜单栏插件", "出错\n  http://127.0.0.1:8787/mini?t=abcDEF_1 Bearer abc.def sk-ant-oat01-Zz9\n")
+        cam.bg_log(store.root, "面板", "起了一个 cam serve", level="info")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].endswith("error [菜单栏插件] 出错 | http://127.0.0.1:8787/mini?t=… Bearer … sk-ant-…"), lines[0])
+        for secret in ("abcDEF_1", "abc.def", "Zz9"):
+            self.assertNotIn(secret, lines[0])
+        if os.name != "nt":
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        recent = cam.bg_log_recent(store)
+        self.assertEqual([(w, m[:2]) for _, w, m in recent], [("菜单栏插件", "出错")])  # info 级别的不算出错
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("2020-01-01T00:00:00+00:00 error [cam serve] 很久以前的\n不认识的一行\n")
+        self.assertEqual(len(cam.bg_log_recent(store)), 1)
+        _, _, items = cam.background_status(store, store.load())
+        warn = [i for i in items if "没料到的错" in i["text"]]
+        self.assertEqual(len(warn), 1)
+        self.assertEqual(warn[0]["level"], "warn")
+        self.assertIn("最近 3 天出过 1 次没料到的错", warn[0]["text"])
+        self.assertIn(path, warn[0]["advice"])
+        for _ in range(2000):
+            cam.bg_log(store, "测试", "x" * 60)
+        self.assertLess(os.path.getsize(path), cam.BG_LOG_MAX + 200)
+        with open(path, encoding="utf-8") as f:
+            self.assertTrue(all(re.match(r"\S+ (error|info) \[", l) for l in f.read().splitlines()))  # 截在整行上
+        os.remove(path)
+        os.makedirs(path)  # 写不进去（这里是个目录）：不报错
+        cam.bg_log(store, "测试", "写不进去")
+        self.assertEqual(cam.bg_log_recent(store), [])
 
     @unittest.skipIf(os.name == "nt", "TIME_WAIT 挡不挡 bind 是 macOS / Linux 的规矩")
     def test_port_left_by_a_stopped_serve_counts_as_free(self):

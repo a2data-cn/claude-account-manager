@@ -6494,7 +6494,7 @@ def serve(store, host, port, auto_refresh_min):
         told = False
         last_fp = None
         st = {}
-        last_err = None
+        last_err = last_exc = None
         beat, beat_key = 0.0, None
         while True:
             try:
@@ -6520,8 +6520,19 @@ def serve(store, host, port, auto_refresh_min):
                         print(f"[后台] {last_err}", file=sys.stderr)
             except Exception as e:
                 print("后台任务出错：", e, file=sys.stderr)
+                if str(e) != last_exc:  # 每几秒一轮，同样的错只记一笔
+                    last_exc = str(e)
+                    bg_log(store, "cam serve", "后台任务出错：" + exc_brief())
             time.sleep(30 if use_keychain() else 5)
 
+    def thread_died(a):
+        """后台线程没接住的错：记进后台日志（菜单栏、托盘起的 cam serve 没有终端，不记就没人知道）。"""
+        if not issubclass(a.exc_type, SystemExit):
+            bg_log(store, "cam serve", f"线程 {getattr(a.thread, 'name', '?')} 出错退出：{a.exc_type.__name__}: {a.exc_value}")
+        old_hook(a)
+
+    old_hook = threading.excepthook
+    threading.excepthook = thread_died
     threading.Thread(target=watch, daemon=True).start()
     restart = threading.Event()
     if code_watch_on():
@@ -6530,7 +6541,11 @@ def serve(store, host, port, auto_refresh_min):
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    except Exception:
+        bg_log(store, "cam serve", "面板服务出错退出：" + exc_brief())
+        raise
     if restart.is_set():
+        bg_log(store, "cam serve", "代码换了新版本，用新代码重启", level="info")
         SERVE_BUSY.close(RESTART_WAIT)  # 已经不收新请求了；后台那一轮也不再开始，等手上的做完
         srv.server_close()
         relaunch_serve()
@@ -6686,12 +6701,12 @@ def _panel_get(port, path, token=None, timeout=2):
         return 0, ""
 
 
-def cam_panel_at(port):
+def cam_panel_at(port, timeout=2):
     """本机 port 上听着的是不是 cam 的面板（cam serve 或桌面版）：不带令牌问一下，只有它会这样回 401。
 
     令牌只发给认出来的面板：端口被别的程序先占了，不能把令牌送上门。不走代理。
     """
-    code, txt = _panel_get(port, "/api/state")
+    code, txt = _panel_get(port, "/api/state", timeout=timeout)
     if code != 401:
         return False  # 不要令牌就给看（或者没连上）：不是我们的
     try:
@@ -6700,9 +6715,9 @@ def cam_panel_at(port):
         return False
 
 
-def panel_running(port, token):
+def panel_running(port, token, timeout=2):
     """本机 port 上是不是已经有一个用同一令牌的面板（cam serve 或桌面版开的）。不走代理。"""
-    return cam_panel_at(port) and _panel_get(port, "/api/state", token)[0] == 200
+    return cam_panel_at(port, timeout) and _panel_get(port, "/api/state", token, timeout)[0] == 200
 
 
 def port_free(port):
@@ -6731,7 +6746,14 @@ def ensure_panel(store, port=8787, need_mini=False):
     """
     token = server_token(store)
     for p in range(port, port + 10):
-        if panel_running(p, token):
+        running = panel_running(p, token)
+        if not running and not port_free(p):
+            # 端口有人在听却没在 2 秒内答上：可能就是我们的面板，只是电脑刚睡醒、正忙。多等一会儿再问一次，
+            # 不然会在旁边的端口再起一个 cam serve，两个一起跑
+            running = panel_running(p, token, timeout=10)
+            if not running:
+                continue
+        if running:
             if serve_outdated(p, token) and restart_stale_serve(store, p, token):
                 pass  # 跑的是旧代码的 cam serve（更新前开的，那时还不会自己换新代码）：结束了，下面在同一个端口起新的
             elif need_mini and not mini_available(p, token):
@@ -6750,7 +6772,9 @@ def ensure_panel(store, port=8787, need_mini=False):
         for _ in range(40):
             time.sleep(0.25)
             if panel_running(p, token):
+                bg_log(store, "面板", f"没有在跑的面板，在端口 {p} 起了一个 cam serve", level="info")
                 return p, token
+        bg_log(store, "面板", f"在端口 {p} 起 cam serve，10 秒还没起来")
         raise CamError("面板没能启动。在终端运行 cam serve 看看报错")
     raise CamError(f"{port}–{port + 9} 端口都被别的程序占用了，用 cam panel --port 换一个")
 
@@ -12498,6 +12522,67 @@ USAGE_STALE_SECS = 1800  # 有后台在跑时，用量多久没更新算“没�
 MENUBAR_STATE = ".menubar-state.json"  # 菜单栏插件每轮跑完存的状态（extras/swiftbar/cam_menu.py，Windows 托盘也用它）
 MENU_TOOL = "托盘小工具" if IS_WIN else "菜单栏插件"  # macOS 的菜单栏插件和 Windows 的托盘小工具跑的是同一份后台任务
 SERVE_STATE = ".serve-state.json"  # cam serve 后台每分钟记一次心跳
+BG_LOG = ".background.log"  # 后台进程（菜单栏插件、托盘、cam serve）没料到的出错和自己被重新拉起，见 bg_log
+BG_LOG_MAX = 64 * 1024  # 超过就只留后一半
+
+
+def _bg_scrub(text):
+    """写进日志前去掉像密钥的东西：面板令牌（?t=…、Bearer …）、sk-ant- 开头的。出错信息本来不带这些，这里是兜底。"""
+    text = re.sub(r"sk-ant-[A-Za-z0-9_\-]+", "sk-ant-…", text)
+    text = re.sub(r"([?&]t=)[A-Za-z0-9_\-]+", r"\1…", text)
+    return re.sub(r"(Bearer\s+)\S+", r"\1…", text)
+
+
+def bg_log(store, who, text, level="error"):
+    """后台进程记一笔：没料到的出错（level="error"）、发现另一个进程没了重新起了一个（level="info"）。
+
+    这些进程是菜单栏插件、托盘在后台起的，输出没人看；掉线了靠这个文件事后查原因，cam doctor 会提最近的出错。
+    只追加一行（多行的错误折成一行），超过 BG_LOG_MAX 只留后一半；不含密钥。写不进去就算了，不能因为记日志再出错。
+    """
+    root = getattr(store, "root", store)
+    path = os.path.join(root, BG_LOG)
+    line = f"{now_iso()} {level} [{who}] {_bg_scrub(' | '.join(l.strip() for l in str(text).strip().splitlines() if l.strip()))}\n"
+    try:
+        if os.path.getsize(path) > BG_LOG_MAX:
+            with open(path, "rb") as f:
+                f.seek(-BG_LOG_MAX // 2, os.SEEK_END)
+                keep = f.read().split(b"\n", 1)[-1]
+            with open(path, "wb") as f:
+                f.write(keep)
+    except OSError:
+        pass
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
+def bg_log_recent(store, secs=3 * 86400, level="error"):
+    """最近 secs 秒里记的 level 级别的条目：[(时间, 谁, 内容)]，旧的在前。"""
+    try:
+        with open(os.path.join(store.root, BG_LOG), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    now = dt.datetime.now(dt.timezone.utc)
+    out = []
+    for l in lines:
+        m = re.match(r"(\S+) (\w+) \[([^\]]*)\] (.*)", l)
+        t = parse_iso(m.group(1)) if m else None
+        if t and m.group(2) == level and (now - t).total_seconds() <= secs:
+            out.append((t, m.group(3), m.group(4)))
+    return out
+
+
+def exc_brief(limit=6):
+    """当前正在处理的异常：类型、信息，加最后几层调用的位置（文件名:行号 函数），给 bg_log 用。"""
+    import traceback  # noqa: PLC0415
+    et, ev, tb = sys.exc_info()
+    where = " < ".join(f"{os.path.basename(fr.filename)}:{fr.lineno} {fr.name}"
+                       for fr in reversed(traceback.extract_tb(tb)[-limit:]))
+    return f"{et.__name__ if et else '?'}: {ev}" + (f"（{where}）" if where else "")
 SESSION_SECRET_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")  # 只看有没有，不读值
 SESSION_INFO_ENV = ("TMUX", "FEISHU_SESSION", "DINGTALK_SESSION", "DISCORD_STATE_DIR", "CLAUDE_CONFIG_DIR")
 LOGIN_TEXT = {"machine": "本机登录，切号会跟着换", "own_token": "用自己的号（CLAUDE_CODE_OAUTH_TOKEN），切号不影响",
@@ -13218,6 +13303,13 @@ def background_status(store, data):
                       f"systemctl --user restart {SERVE_UNIT}；看报错：journalctl --user -u {SERVE_UNIT} -n 50"))
     if err:
         out.append(ck("warn", f"后台上一轮出错：{err}", "偶尔一次不要紧；一直出现的话按错误信息处理"))
+    crashes = bg_log_recent(store)
+    if crashes:
+        t, who, msg = crashes[-1]
+        age = (dt.datetime.now(dt.timezone.utc) - t).total_seconds()
+        out.append(ck("warn" if age < 86400 else "info",
+                      f"后台进程最近 3 天出过 {len(crashes)} 次没料到的错，最近一次 {fmt_span(age)}前（{who}）：{msg[:200]}",
+                      f"出错后会自己接着跑；完整记录在 {os.path.join(store.root, BG_LOG)}（不含密钥），一直出现的话把它发给维护的人"))
     return bool(held or (mb_age is not None and mb_age < 180)), refresh_min, out
 
 
