@@ -392,6 +392,8 @@ def menu(store, notes, px=16, full=True):
             st = cam_menu.background_work(store)
         except Exception as e:  # noqa: BLE001  和菜单栏小工具一样，后台出错不影响菜单
             st = {"last_error": str(e)}
+        for title, body in cam.claude_update_news(store):  # 面板上点了“关掉后自动升级”、cam serve 升完了：弹一条
+            notes(title, body)
     else:
         st = cam_menu.load_state(store)
     lines = []

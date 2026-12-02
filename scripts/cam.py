@@ -6130,9 +6130,10 @@ def make_handler(store, token):
                     return self._send(200, res)
                 if method == "GET" and parts == ["claude-version"]:  # 面板的 Claude Code 版本卡片。只有脚本版有：桌面版 404，面板不显示
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                    return self._send(200, claude_version_info(store, refresh=bool((q.get("refresh") or [""])[0])))
-                if method == "POST" and parts == ["claude-update"]:
-                    return self._send(200, claude_update_run(store))
+                    return self._send(200, cc_version_view(store, refresh=bool((q.get("refresh") or [""])[0])))
+                if method == "POST" and parts == ["claude-update"]:  # {"when_closed"?: 关掉后自动升级, "cancel"?: 取消}
+                    b = self._body()
+                    return self._send(200, claude_update_run(store, when_closed=b.get("when_closed") is True, cancel=b.get("cancel") is True))
                 if method == "GET" and parts == ["claude-uninstall"]:  # 卸载前给人看的：每一份在哪、怎么卸
                     return self._send(200, {"targets": [{k: (short_path(v) if k == "path" else v) for k, v in t.items() if k in ("path", "kind", "how", "auto")}
                                                         for t in uninstall_targets()]})
@@ -6142,14 +6143,14 @@ def make_handler(store, token):
                     if b.get("reinstall") is True and not res["failed"]:
                         ok, msg = env_native_install()
                         res["installed_ok"], res["install_message"] = ok, msg
-                    return self._send(200, {**res, "version": claude_version_info(store, refresh=True)})
+                    return self._send(200, {**res, "version": cc_version_view(store, refresh=True)})
                 if method == "POST" and parts == ["claude-install"]:  # 没装时用官方安装器装一份
                     if claude_installs():
                         raise CamError("已经装了 Claude Code；要重装用“重新安装”")
                     ok, msg = env_native_install()
                     if not ok:
                         raise CamError(f"安装没成功：{msg}")
-                    return self._send(200, {"message": msg or "安装完成", "version": claude_version_info(store, refresh=True)})
+                    return self._send(200, {"message": msg or "安装完成", "version": cc_version_view(store, refresh=True)})
                 if method == "GET" and parts == ["env-purge"]:  # 彻底清理要先给人看的：移走哪些、能不能恢复
                     return self._send(200, env_purge_view(store))
                 if method == "POST" and parts == ["env-purge"]:
@@ -6602,6 +6603,7 @@ def serve(store, host, port, auto_refresh_min):
     old_hook = threading.excepthook
     threading.excepthook = thread_died
     threading.Thread(target=watch, daemon=True).start()
+    threading.Thread(target=claude_update_waiter, args=(store,), daemon=True, name="claude-update-waiter").start()
     restart = threading.Event()
     if code_watch_on():
         threading.Thread(target=watch_code, args=(lambda: (restart.set(), srv.shutdown()),), daemon=True).start()
@@ -8408,10 +8410,10 @@ def install_findings(latest=None, auto=True):
     多份时只留一份：官方原生的 > 官方 npm / Homebrew 的 > 现在实际运行的那份；多出来的 npm 版用 npm uninstall --prefix 卸掉
     （前缀按那份 claude 放在哪推，见 npm_next_to），别的（Homebrew、第三方包装、看不出来的）只提醒。升级只对留下的那份、
     而且是官方的才做。auto=False（面板：服务进程看到的 PATH 可能和你的终端不一样）时卸载、升级都只提示，到终端里跑 cam env fix。"""
-    out = []
+    out = lost_exe_findings()
     found = claude_installs()
     if not found:
-        return [_finding("bad", "Claude Code 命令：没找到", "运行 cam env install 用官方安装器安装")], None, None
+        return out + [_finding("bad", "Claude Code 命令：没找到", "运行 cam env install 用官方安装器安装")], None, None
     p, real, kind = found[0]
     ver = claude_version(p)
     if ver and "claude code" not in ver.lower():
@@ -9727,25 +9729,222 @@ def claude_version_info(store, refresh=False):
             "outdated": outdated, "can_update": outdated and can, "advice": advice}
 
 
-def claude_update_run(store):
-    """面板的“升级”：对实际运行的那份跑 claude update（官方安装器和 npm 装的都认这个命令）。返回 {"message", **claude_version_info}。"""
+def update_locks_running_exe():
+    """升级换不了正在运行的程序文件：Windows 锁着在跑的 claude.exe，开着别的 Claude Code 时 claude update 会失败
+    （“claude.exe in use”），硬换（改名挪开再放新的）失败时还会把 claude.exe 弄丢。测试里换成 True 模拟 Windows。"""
+    return IS_WIN
+
+
+def running_session_names(procs):
+    """在跑的 Claude Code 按项目名列出来（升级前告诉用户要关哪几个）。列不出来就是空的。"""
+    try:
+        return [r.get("project") or f"pid {r['pid']}" for r in _session_rows(procs, None, detail=True)]
+    except Exception:  # noqa: BLE001  列不出名字不影响升级
+        return []
+
+
+def names_text(names, n=None):
+    """“（cam、shifen，另外 2 个）”：最多写 5 个名字，n 是一共几个；一个名字都没有时是空的。"""
+    if not names:
+        return ""
+    rest = max(len(names), n or 0) - min(len(names), 5)
+    return "（" + "、".join(names[:5]) + (f"，另外 {rest} 个" if rest > 0 else "") + "）"
+
+
+def lost_claude_exe():
+    """Windows 上升级换到一半失败：Claude Code 自己的升级先把 claude.exe 改名成 claude.exe.old.<时间> 挪开，新的没放进去，
+    目录里只剩 .old、没有 claude.exe，之后 claude 打不开。返回 [(目录, 最新的那个 .old)]。看官方安装器的 ~/.local/bin
+    和 npm 装的包里的 bin。"""
+    dirs = [os.path.join(home(), ".local", "bin")]
+    for p, _, kind in claude_installs():
+        if kind == "npm":
+            dirs.append(os.path.join(os.path.dirname(p), "node_modules", "@anthropic-ai", "claude-code", "bin"))
+    out = []
+    for d in dict.fromkeys(dirs):
+        try:
+            olds = [os.path.join(d, n) for n in os.listdir(d) if n.lower().startswith("claude.exe.old")]
+        except OSError:
+            continue
+        if olds and not os.path.exists(os.path.join(d, "claude.exe")):
+            out.append((d, max(olds, key=_mtime)))
+    return out
+
+
+def lost_exe_findings():
+    return [_finding("bad", f"上次升级没装完：{short_path(d)} 里的 claude.exe 不见了，只剩旧的 {os.path.basename(old)}，claude 打不开",
+                     f'先关掉所有 Claude Code，在 PowerShell 里运行 Copy-Item "{old}" "{os.path.join(d, "claude.exe")}" 把旧的放回去，'
+                     "再运行 claude update 升级")
+            for d, old in lost_claude_exe()]
+
+
+# ---- 面板的“升级”。Windows 上开着别的 Claude Code 时升不了（见 update_locks_running_exe）：先列出在跑的会话，
+# 用户点“关掉后自动升级”就记下来（CC_UPDATE_PENDING），cam serve 看到都关了马上升级（claude_update_waiter_step），
+# 只升这一次，CC_UPDATE_WAIT 秒没等到就作废；结果记在 CC_UPDATE_RESULT，面板显示，托盘弹一条通知（claude_update_news）
+CC_UPDATE_PENDING = "claude-update-pending.json"
+CC_UPDATE_RUNNING = "claude-update-running.json"
+CC_UPDATE_RESULT = "claude-update-result.json"
+CC_UPDATE_WAIT = 2 * 3600
+CC_UPDATE_POLL = 15
+CC_UPDATE_SHOW = 24 * 3600  # 自动升级的结果在面板上留多久
+
+
+def _claude_update_now(store, inst):
+    """对这份 claude 跑一次 claude update。返回 (成功没有, 说法)。退出码是 0 但版本没变也算没升上去。"""
+    before = inst.get("version")
+    try:
+        r = subprocess.run([inst["path"], "update"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=600, stdin=subprocess.DEVNULL, **NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return False, "claude update 十分钟还没完成，网络可能太慢，稍后再试"
+    except OSError as e:
+        return False, f"运行不了 {short_path(inst['path'])}：{e}"
+    msg = last_line_of(r.stdout, r.stderr)
+    lost = lost_claude_exe()
+    if lost:
+        return False, (f"claude update 没装完，{short_path(lost[0][0])} 里的 claude.exe 不见了（只剩 {os.path.basename(lost[0][1])}）："
+                       "运行 cam env fix 看怎么放回去")
+    if r.returncode != 0:
+        if update_locks_running_exe() and re.search(r"in use|EBUSY|EPERM|locked|being used", msg or "", re.I):
+            return False, "claude.exe 正被别的 Claude Code 用着，换不了：把它们都关掉再升级"
+        return False, f"claude update 没成功：{msg or f'退出码 {r.returncode}'}"
+    info = claude_version_info(store)
+    if info["outdated"] and before and (info["installed"] or {}).get("version") == before:
+        return False, f"claude update 跑完了，版本还是 {before}：{msg or '没有输出'}"
+    return True, msg or "升级完成"
+
+
+def claude_update_run(store, when_closed=False, cancel=False):
+    """面板的“升级”：对实际运行的那份跑 claude update（官方安装器和 npm 装的都认这个命令）。返回 {"message", **claude_version_info}。
+
+    Windows 上有别的 Claude Code 在跑时不硬升：返回 {"blocked": True, "sessions": [项目名], "count"}，面板列出来；
+    when_closed=True 记下“关掉后自动升级”，cancel=True 取消。别的系统直接升，开着的会话还是旧版本，说一声重开才用上新的。"""
+    pend = os.path.join(store.root, CC_UPDATE_PENDING)
+    if cancel:
+        with contextlib.suppress(OSError):
+            os.remove(pend)
+        return {"message": "已取消自动升级", **cc_version_view(store)}
     info = claude_version_info(store)
     inst = info["installed"]
     if not inst:
         raise CamError("没找到 Claude Code：运行 cam env install 用官方安装器安装")
     if inst["kind"] not in ("原生", "npm", "npm（本地）"):
         raise CamError(info["advice"] or "这份 claude 不是官方安装器或 npm 装的，没法自动升级")
+    procs = running_claude_processes()
+    if update_locks_running_exe() and claude_may_be_running(procs):
+        if when_closed:
+            write_json_atomic(pend, {"at": now_iso(), "ts": time.time(), "from": inst.get("version"),
+                                     "to": (info.get("latest") or {}).get("version")})
+            return {"message": "好的，把 Claude Code 都关掉后会自动升级（两个小时内有效）", **cc_version_view(store)}
+        names = running_session_names(procs) if procs else []
+        who = (f"有 {len(procs)} 个 Claude Code 在跑{names_text(names, len(procs))}" if procs
+               else "看不出有没有 Claude Code 在跑")
+        return {"blocked": True, "known": not isinstance(procs, ProcsUnknown), "count": len(procs), "sessions": names,
+                "message": who + "：Windows 上换不了正在用的 claude.exe，要先把它们都关掉（包括 VS Code 里的）", **info}
+    ok, msg = _claude_update_now(store, inst)
+    if not ok:
+        raise CamError(msg)
+    with contextlib.suppress(OSError):
+        os.remove(pend)
+    if procs:
+        msg += f"。开着的 {len(procs)} 个会话{names_text(running_session_names(procs), len(procs))}还是旧版本，重开后用新版本"
+    return {"message": msg, **cc_version_view(store)}
+
+
+def _cc_update_result(store, ok, message, version=None):
+    with contextlib.suppress(OSError):
+        write_json_atomic(os.path.join(store.root, CC_UPDATE_RESULT),
+                          {"at": now_iso(), "ok": ok, "message": message, "version": version, "told": False})
+
+
+def claude_update_waiter_step(store, now=None):
+    """cam serve 每 CC_UPDATE_POLL 秒调一次：用户点过“关掉后自动升级”、现在一个 Claude Code 都没在跑，就升级。
+    返回这一步做了什么（None 没在等、waiting、expired、done、failed、retry）。几个 cam serve 同时在等时，
+    把等待记录改名成“正在升级”的那个进程来升（改名只有一个能成）。升到一半又有人打开了 Claude Code 就放回去，下次都关了再试。"""
+    pend = os.path.join(store.root, CC_UPDATE_PENDING)
+    p = _read_json_quiet(pend)
+    if not p:
+        return None
+    now = time.time() if now is None else now
+    if now - float(p.get("ts") or 0) > CC_UPDATE_WAIT:
+        with contextlib.suppress(OSError):
+            os.remove(pend)
+        _cc_update_result(store, False, "两个小时里没等到 Claude Code 都关掉，自动升级取消了；要升级再点一次")
+        return "expired"
+    if claude_may_be_running(running_claude_processes()):
+        return "waiting"
+    run = os.path.join(store.root, CC_UPDATE_RUNNING)
     try:
-        r = subprocess.run([inst["path"], "update"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=600, stdin=subprocess.DEVNULL, **NO_WINDOW)
-    except subprocess.TimeoutExpired:
-        raise CamError("claude update 十分钟还没完成，网络可能太慢，稍后再试")
-    except OSError as e:
-        raise CamError(f"运行不了 {short_path(inst['path'])}：{e}")
-    msg = last_line_of(r.stdout, r.stderr)
-    if r.returncode != 0:
-        raise CamError(f"claude update 没成功：{msg or f'退出码 {r.returncode}'}")
-    return {"message": msg or "升级完成", **claude_version_info(store)}
+        os.replace(pend, run)
+    except OSError:
+        return None
+    try:
+        inst = claude_version_info(store)["installed"]
+        if not inst or inst["kind"] not in ("原生", "npm", "npm（本地）"):
+            ok, msg = False, "没找到官方装的 Claude Code，没法自动升级"
+        else:
+            with SERVE_BUSY.hold():  # 升级的半路上不让“代码换了”的重启把进程换掉
+                ok, msg = _claude_update_now(store, inst)
+        if not ok and claude_may_be_running(running_claude_processes()) and not lost_claude_exe():
+            with contextlib.suppress(OSError):
+                write_json_atomic(pend, p)
+            return "retry"
+        ver = (claude_version_info(store)["installed"] or {}).get("version")
+        _cc_update_result(store, ok, msg, ver if ok else None)
+        return "done" if ok else "failed"
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(run)
+
+
+def claude_update_waiter(store):
+    """cam serve 的后台线程：没在等的时候只看一眼文件在不在。"""
+    while True:
+        try:
+            claude_update_waiter_step(store)
+        except Exception:  # noqa: BLE001
+            bg_log(store, "cam serve", "关掉后自动升级出错：" + exc_brief())
+        time.sleep(CC_UPDATE_POLL)
+
+
+def claude_update_state(store, now=None):
+    """面板版本卡片上的自动升级状态：{"pending": {since, until, count, sessions} 或 None, "updating", "last_auto": 最近一天的结果或 None}。"""
+    now = time.time() if now is None else now
+    out = {"pending": None, "updating": False, "last_auto": None}
+    p = _read_json_quiet(os.path.join(store.root, CC_UPDATE_PENDING))
+    if p:
+        procs = running_claude_processes()
+        out["pending"] = {"since": p.get("at"), "until": dt.datetime.fromtimestamp(float(p.get("ts") or now) + CC_UPDATE_WAIT,
+                                                                                    dt.timezone.utc).replace(microsecond=0).isoformat(),
+                          "count": len(procs), "known": not isinstance(procs, ProcsUnknown),
+                          "sessions": running_session_names(procs) if procs else []}
+    run = os.path.join(store.root, CC_UPDATE_RUNNING)
+    out["updating"] = os.path.exists(run) and now - _mtime(run) < 900
+    r = _read_json_quiet(os.path.join(store.root, CC_UPDATE_RESULT))
+    t = parse_iso(r.get("at")) if r else None
+    if t and now - t.timestamp() < CC_UPDATE_SHOW:
+        out["last_auto"] = {k: r.get(k) for k in ("at", "ok", "message", "version")}
+    return out
+
+
+def cc_version_view(store, refresh=False):
+    """GET /api/claude-version：版本卡片（claude_version_info）加上自动升级的状态（claude_update_state）。"""
+    return {**claude_version_info(store, refresh=refresh), **claude_update_state(store)}
+
+
+def claude_update_news(store):
+    """自动升级的结果还没通知过的：[(标题, 正文)]，取了就记成通知过（Windows 托盘每分钟取一次弹出来）。"""
+    path = os.path.join(store.root, CC_UPDATE_RESULT)
+    r = _read_json_quiet(path)
+    if not r or r.get("told"):
+        return []
+    r["told"] = True
+    try:
+        write_json_atomic(path, r)
+    except OSError:
+        return []
+    if r.get("ok"):
+        return [(f"Claude Code 已升级到 {r.get('version') or '新版本'}", "重新打开 Claude Code 窗口就是新版本")]
+    return [("Claude Code 没升级成", str(r.get("message") or ""))]
 
 
 def print_env_plan(plan):

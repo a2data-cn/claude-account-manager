@@ -1862,7 +1862,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // 备份怎么处理（确认框里的两个勾选，默认都不勾）：purgeDrop 同时删掉以前留下的备份；purgeNoBackup 这次的也不留。删了恢复不了
   let purgeDrop = false, purgeNoBackup = false;
   // Claude Code 版本（GET /api/claude-version，只有脚本版有）：环境页一张卡片，有新版本时账号页顶上也提示一句
-  let ccVer = null, ccVerBusy = false, cmdsOpen = false;  // cmdsOpen：“常用命令”展开着没有（页面定时重画时保持）
+  let ccVer = null, ccVerBusy = false, cmdsOpen = false, ccBlocked = null, ccPoll = 0;  // ccBlocked：Windows 上点“升级”时有别的 Claude Code 在跑（列出来，给“关掉后自动升级”）  // cmdsOpen：“常用命令”展开着没有（页面定时重画时保持）
   document.addEventListener("toggle", (e) => { if (e.target.classList && e.target.classList.contains("cmds")) cmdsOpen = e.target.open; }, true);
   const ENV_FIX_TIP = "查本机 Claude Code 里第三方中转、API Key 这类设置（settings.json、托管设置、环境变量（Windows 的用户和系统的）、shell / PowerShell 配置文件）、多装的几份、旧版本和缓存，先列出来给你看，确认了才改。改之前都备份，能撤销。";
   const CHECKUP_TIP = "逐项检查每个账号的登录还能不能续（不在用的号快过期了会替它续一次，当前登录不碰）、到期日和用量，Claude 服务和官方状态页，本机 Claude Code 的版本和正在运行的会话，cam 的后台任务、更新和文件校验，装了的话还有聊天机器人。要等十几秒。";
@@ -1967,13 +1967,23 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const rows = i
       ? `<li class="${v.outdated ? "warn" : "ok"}"><span class="mark">${v.outdated ? "注意" : "正常"}</span><span class="v">现在是 <b>${esc(i.version || "版本未知")}</b>（${esc(i.kind)}，${esc(i.path)}）${l ? `；最新 <b>${esc(l.version)}</b>（${esc(l.channel)} 渠道，${esc(ago(l.checked_at))}查的）` : "；最新版本还没查到"}${v.advice ? `<span class="advice">→ ${esc(v.advice)}</span>` : ""}</span></li>`
       : `<li class="bad"><span class="mark">异常</span><span class="v">没找到 Claude Code（看的是面板服务的 PATH）<span class="advice">→ 终端里运行 cam env install 用官方安装器安装</span></span></li>`;
-    const up = v.can_update ? `<button class="btn primary" data-act="cc-update"${dis}>${ccVerBusy ? "正在处理，要一两分钟…" : `升级到 ${esc(l.version)}`}</button>` : "";
+    // 关掉后自动升级：等着 / 正在升 / 上一次的结果（一天内）
+    const who = (x) => x.count ? `还有 ${x.count} 个在跑${x.sessions && x.sessions.length ? "：" + esc(x.sessions.slice(0, 5).join("、")) + (x.count > 5 ? " 等" : "") : ""}` : x.known === false ? "看不出还有没有在跑的" : "都关了，马上开始升级";
+    const auto = v.updating ? `<li class="warn"><span class="mark">进行中</span><span class="v">Claude Code 都关了，正在自动升级，要一两分钟；升好前先别打开</span></li>`
+      : v.pending ? `<li class="warn"><span class="mark">等你关</span><span class="v">把 Claude Code 都关掉（包括 VS Code 里的）就自动升级，${esc(fmtTime(v.pending.until))} 前有效；${who(v.pending)}</span></li>`
+      : v.last_auto ? `<li class="${v.last_auto.ok ? "ok" : "bad"}"><span class="mark">${v.last_auto.ok ? "已升级" : "没升成"}</span><span class="v">${esc(ago(v.last_auto.at))}自动升级：${esc(v.last_auto.message || "")}${v.last_auto.ok ? "<span class=\"advice\">→ 重新打开 Claude Code 窗口就是新版本</span>" : ""}</span></li>` : "";
+    const blocked = ccBlocked && !v.pending && !v.updating && v.can_update
+      ? `<li class="warn"><span class="mark">先关掉</span><span class="v">${esc(ccBlocked.message)}<span class="advice">→ 点“关掉后自动升级”，然后把它们关掉，cam 看到都关了马上升级，升好了托盘会提醒你；硬升级可能把 claude.exe 弄丢，所以不这么做</span></span></li>` : "";
+    const up = v.pending || v.updating ? `<button class="btn quiet" data-act="cc-update-cancel"${dis}>取消自动升级</button>`
+      : !v.can_update ? ""
+      : blocked ? `<button class="btn primary" data-act="cc-update-wait"${dis}>关掉后自动升级</button>`
+      : `<button class="btn primary" data-act="cc-update"${dis}>${ccVerBusy ? "正在处理，要一两分钟…" : `升级到 ${esc(l.version)}`}</button>`;
     // 没装：官方安装器装一份；装了：卸载、重新安装（npm / Node 出问题时换成官方安装器装的，不依赖 Node）
     const more = !i ? `<button class="btn primary" data-act="cc-install"${dis}>${ccVerBusy ? "正在安装，要一两分钟…" : "安装（官方安装器）"}</button>`
       : `<button class="btn quiet danger" data-act="cc-uninstall"${dis} title="卸载本机的 Claude Code（每一份按各自的装法卸），配置不动">卸载…</button>`
         + `<button class="btn quiet" data-act="cc-reinstall"${dis} title="卸掉现在的，再用官方安装器装一份（不依赖 Node.js），配置不动">重新安装（官方）</button>`;
     return `<div class="cards"><div class="panel ecard wide" id="cc-ver"><h3><span class="eico"><svg><use href="#i-terminal"/></svg></span>Claude Code 版本 ${chip}</h3>
-      <ul class="checks">${rows}</ul><p class="hint">看的是实际运行的那份（PATH 里第一个）。最新版本几个小时查一次；升级就是运行 claude update，正在跑的 claude 重开后用新版本。</p>
+      <ul class="checks">${rows}${auto}${blocked}</ul><p class="hint">看的是实际运行的那份（PATH 里第一个）。最新版本几个小时查一次；升级就是运行 claude update，正在跑的 claude 重开后用新版本${state && state.platform === "Windows" ? "（Windows 上要先把它们都关掉才换得了文件，cam 可以等你关掉后自动升级）" : ""}。</p>
       <div class="sec-acts"><button class="btn quiet" data-act="cc-recheck"${dis}>重新检查</button>${more}${up}</div></div></div>${cmdsHtml()}`;
   }
   // 常用命令（折叠起来）：cam 和 Claude Code 的安装、升级、卸载、清理，按这台电脑的系统给；点一下命令就复制
@@ -2007,9 +2017,14 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   }
   async function loadCcVer(refresh) {
     if (ccVerBusy) return;
-    ccVerBusy = !!refresh; if (refresh) render();
+    ccVerBusy = !!refresh; if (refresh) { ccBlocked = null; render(); }
     try { ccVer = await api("GET", "/api/claude-version" + (refresh ? "?refresh=1" : "")); } catch (_) { if (!refresh) ccVer = null; }
-    finally { ccVerBusy = false; if (state) render(); }
+    finally { ccVerBusy = false; if (state) render(); ccWatch(); }
+  }
+  // 等着关掉后自动升级、或者正在升：每 10 秒看一次，卡片上的“还有几个在跑”和结果跟得上
+  function ccWatch() {
+    clearTimeout(ccPoll);
+    if (ccVer && (ccVer.pending || ccVer.updating)) ccPoll = setTimeout(() => loadCcVer(false), 10000);
   }
   async function runCcAction(path, body, done) {
     if (ccVerBusy) return;
@@ -2036,9 +2051,20 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   async function runCcUpdate() {
     if (ccVerBusy) return;
     ccVerBusy = true; render();
-    try { const r = await api("POST", "/api/claude-update", {}); ccVer = r; toast(`已升级：${r.message}`); }
+    try {
+      const r = await api("POST", "/api/claude-update", {});
+      if (r.blocked) ccBlocked = r;  // Windows 上有别的 Claude Code 在跑：卡片上列出来，换成“关掉后自动升级”
+      else { ccVer = r; ccBlocked = null; toast(`已升级：${r.message}`); }
+    }
     catch (err) { toast(err.message, true); }
     finally { ccVerBusy = false; render(); }
+  }
+  async function setCcAutoUpdate(on) {
+    if (ccVerBusy) return;
+    ccVerBusy = true; render();
+    try { ccVer = await api("POST", "/api/claude-update", on ? { when_closed: true } : { cancel: true }); ccBlocked = null; toast(ccVer.message); }
+    catch (err) { toast(err.message, true); }
+    finally { ccVerBusy = false; render(); ccWatch(); }
   }
   // 彻底清理：先列出会移走什么，再要人点一次“确认彻底清理”
   function purgeHtml() {
@@ -3625,6 +3651,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (e.target.closest("[data-act=purge-done]")) { purgeRes = null; render(); return; }
     if (e.target.closest("[data-act=cc-recheck]")) { loadCcVer(true); return; }
     if (e.target.closest("[data-act=cc-update]")) { runCcUpdate(); return; }
+    if (e.target.closest("[data-act=cc-update-wait]")) { setCcAutoUpdate(true); return; }
+    if (e.target.closest("[data-act=cc-update-cancel]")) { setCcAutoUpdate(false); return; }
     if (e.target.closest("[data-act=cc-uninstall]")) { askCcUninstall(false); return; }
     if (e.target.closest("[data-act=cc-reinstall]")) { askCcUninstall(true); return; }
     if (e.target.closest("[data-act=cc-install]")) {

@@ -6153,6 +6153,103 @@ foreach ($dark in @($false, $true)) {{
             with self.assertRaises(cam.CamError):
                 cam.claude_update_run(store)
 
+    @unittest.skipIf(os.name == "nt", "假的 claude 是 shell 脚本")
+    def test_claude_update_waits_until_sessions_are_closed(self):
+        """Windows 上开着别的 Claude Code 时不硬升（换不了正在用的 claude.exe，硬换会弄丢）：列出在跑的会话；点了“关掉后自动升级”，
+        cam serve 看到都关了马上升（只一次，两小时作废），托盘弹一次通知；升到一半又有人打开就放回去等下次。别的系统直接升、提醒重开。
+        升级半路失败把 claude.exe 弄丢（只剩 .old）时环境检查报出来、给放回去的命令。"""
+        cam = self.cam
+        vers = os.path.join(self.tmp, ".local", "share", "claude", "versions")
+        bindir = os.path.join(self.tmp, ".local", "bin")
+        os.makedirs(vers)
+        os.makedirs(bindir)
+        old, new = os.path.join(vers, "2.1.0"), os.path.join(vers, "2.1.5")
+        link = os.path.join(bindir, "claude")
+        good = ("#!/bin/sh\nif [ \"$1\" = update ]; then\n"
+                f"  printf '#!/bin/sh\\necho \"2.1.5 (Claude Code)\"\\n' > '{new}'; chmod +x '{new}'\n"
+                f"  ln -sf '{new}' '{link}'\n"
+                "  echo 'Successfully updated from 2.1.0 to version 2.1.5'\nelse echo '2.1.0 (Claude Code)'; fi\n")
+
+        def fresh(script=good):  # 回到 2.1.0
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(new)
+            with open(old, "w", encoding="utf-8") as f:
+                f.write(script)
+            os.chmod(old, 0o755)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(link)
+            os.symlink(old, link)
+
+        fresh()
+        proj = os.path.join(self.tmp, "work", "shifen")
+        os.makedirs(proj)
+        self._fake_proc(4242, ["claude"], {}, cwd=proj, age=600)
+        cam.running_claude_processes = self._real_procs  # 读上面那个假的 /proc（tearDown 换回去）
+        MockAnthropic.release_latest = "2.1.5"
+        store = cam.Store()
+        pend = os.path.join(store.root, cam.CC_UPDATE_PENDING)
+        ver = lambda: cam.cc_version_view(store)["installed"]["version"]  # noqa: E731
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([bindir, "/usr/bin", "/bin"])}), \
+                mock.patch.object(cam, "update_locks_running_exe", return_value=True):
+            r = cam.claude_update_run(store)
+            self.assertTrue(r["blocked"])
+            self.assertEqual((r["count"], r["sessions"], ver()), (1, ["shifen"], "2.1.0"))
+            self.assertIn("有 1 个 Claude Code 在跑（shifen）", r["message"])
+            self.assertIsNone(cam.claude_update_waiter_step(store))  # 没点“关掉后自动升级”就什么都不做
+            r = cam.claude_update_run(store, when_closed=True)
+            self.assertIn("自动升级", r["message"])
+            self.assertEqual((r["pending"]["count"], r["pending"]["sessions"], r["updating"]), (1, ["shifen"], False))
+            self.assertEqual(cam.claude_update_waiter_step(store), "waiting")
+            self.assertEqual(ver(), "2.1.0")
+            r = cam.claude_update_run(store, cancel=True)
+            self.assertIsNone(r["pending"])
+            # 两个小时没关完：作废，托盘弹一次“没升级成”
+            cam.claude_update_run(store, when_closed=True)
+            self.assertEqual(cam.claude_update_waiter_step(store, now=time.time() + cam.CC_UPDATE_WAIT + 5), "expired")
+            self.assertFalse(os.path.exists(pend))
+            self.assertEqual([t for t, _ in cam.claude_update_news(store)], ["Claude Code 没升级成"])
+            self.assertEqual(cam.claude_update_news(store), [])
+            # 都关了马上升；升的时候又有人打开了 Claude Code（升级报 claude.exe in use）：放回去，等下次都关了
+            cam.claude_update_run(store, when_closed=True)
+            shutil.rmtree(os.path.join(os.environ["CAM_TEST_PROC_ROOT"], "4242"))
+            busy = os.path.join(os.environ["CAM_TEST_PROC_ROOT"], "5555")
+            fresh("#!/bin/sh\nif [ \"$1\" = update ]; then\n"
+                  f"  mkdir -p '{busy}'; printf 'claude\\0' > '{busy}/cmdline'\n"
+                  "  echo 'Auto-update failed: claude.exe in use (close other Claude Code sessions, including VS Code)' >&2; exit 1\n"
+                  "else echo '2.1.0 (Claude Code)'; fi\n")
+            self.assertEqual(cam.claude_update_waiter_step(store), "retry")
+            self.assertTrue(os.path.exists(pend))
+            self.assertFalse(os.path.exists(os.path.join(store.root, cam.CC_UPDATE_RUNNING)))
+            shutil.rmtree(busy)
+            fresh()
+            self.assertEqual(cam.claude_update_waiter_step(store), "done")
+            v = cam.cc_version_view(store)
+            self.assertEqual((v["installed"]["version"], v["pending"], v["last_auto"]["ok"], v["last_auto"]["version"]),
+                             ("2.1.5", None, True, "2.1.5"))
+            self.assertEqual(cam.claude_update_news(store), [("Claude Code 已升级到 2.1.5", "重新打开 Claude Code 窗口就是新版本")])
+            # 没有别的在跑：点“升级”直接升
+            fresh()
+            MockAnthropic.release_latest = "2.1.5"
+            self.assertEqual(cam.claude_update_run(store)["installed"]["version"], "2.1.5")
+        # 别的系统：开着会话也直接升，说一声这几个要重开
+        fresh()
+        self._fake_proc(4243, ["claude"], {}, cwd=proj, age=600)
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([bindir, "/usr/bin", "/bin"])}), \
+                mock.patch.object(cam, "update_locks_running_exe", return_value=False):
+            r = cam.claude_update_run(store)
+            self.assertNotIn("blocked", r)
+            self.assertEqual(r["installed"]["version"], "2.1.5")
+            self.assertIn("开着的 1 个会话（shifen）还是旧版本，重开后用新版本", r["message"])
+            # 升级半路失败，claude.exe 不见了、只剩 .old：环境检查报出来，给放回去的命令
+            stale = os.path.join(bindir, "claude.exe.old.1764000000000")
+            write(stale, "old exe")
+            bad = [f for f in cam.install_findings(None)[0] if f["level"] == "bad"]
+            self.assertEqual(len(bad), 1)
+            self.assertIn("claude.exe 不见了", bad[0]["text"])
+            self.assertIn(f'Copy-Item "{stale}" "{os.path.join(bindir, "claude.exe")}"', bad[0]["advice"])
+            write(os.path.join(bindir, "claude.exe"), "new exe")
+            self.assertEqual(cam.lost_claude_exe(), [])
+
     def test_env_purge_never_leaves_half_moved_config(self):
         """彻底清理要么整个搬走、要么一点不动：改名失败（Windows 上目录里有文件开着）就先完整复制、再删原来的（只读的去掉只读再删）；
         删到一半碰到真被锁住的文件，就把删掉的补回去、原样恢复，报是哪个文件。恢复时现在那份挪不开，就把备份复制回去，不删东西。"""
