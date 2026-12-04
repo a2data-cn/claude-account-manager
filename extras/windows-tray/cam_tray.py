@@ -482,10 +482,11 @@ def do(store, kind, args, notes):
     cam_menu.notify = notes
     if kind == "menu":
         fn = {"switch": lambda: cam_menu.switch_from_menu(store, args[1]),
+              "diag": lambda: cam_menu.diag_from_menu(store, args[1]),
               "update-check": cam_menu.check_update_from_menu,
               "update": cam_menu.update_from_menu,
               "checkup": cam_menu.checkup_from_menu}.get(args[0] if args else "")
-        if fn is None or (args[0] == "switch" and len(args) < 2):
+        if fn is None or (args[0] in ("switch", "diag") and len(args) < 2):
             notes("没有完成", f"不认识的操作：{' '.join(args)}")
             return 2
         return fn()

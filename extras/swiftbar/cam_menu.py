@@ -121,6 +121,14 @@ def switch_action(acc_id):
     return action("switch", acc_id, script=MENU_PY)
 
 
+DIAG_ITEM = "导出诊断（存到桌面）"
+
+
+def diag_action(acc_id):
+    """出过事的号子菜单里的“导出诊断”：交给本插件的 diag 命令，存到桌面、弹通知、打开所在文件夹。"""
+    return action("diag", acc_id, script=MENU_PY, refresh=False)
+
+
 def pct(a, key):
     usage = a.get("usage") or {}
     w = usage.get(key)
@@ -704,6 +712,19 @@ def switch_from_menu(store, key):
     return 0
 
 
+def diag_from_menu(store, key):
+    """菜单里点了“导出诊断”：这个号的诊断报告（现在的问题、出事时的出口和环境、用过的出口，不含密钥）存到桌面，
+    弹通知说存在哪，再打开所在文件夹选中它，拖进聊天窗口就能发给别人。"""
+    try:
+        path = cam.export_diagnostic(store, key)
+    except Exception as e:  # noqa: BLE001  找不到号、桌面写不进去：都要让用户看到
+        notify("导出诊断没有完成", str(e) or type(e).__name__)
+        return 1
+    notify("诊断报告已导出", f"存在 {cam.short_path(path)}，不含密钥，可以直接发给别人看")
+    cam.reveal_file(path)
+    return 0
+
+
 def check_update_from_menu():
     """菜单里点了“检查更新”：联网查一次，用通知告诉结果。查到新改动后菜单里会出现“更新（N 个新改动）”。"""
     try:
@@ -1091,6 +1112,8 @@ def render(store, st, out=print, rich=None, phase=None):
                 # 不在用的号在旁边登录（cam login 认出是已保存的号），现在的登录和会话不动；当前号就是正常的重新登录
                 tip = "重新登录…" if a["id"] == act_id else "重新登录…（现在在用的号不受影响）"
                 out(f"--{tip} | sfimage=arrow.clockwise.circle {action('login', a['id'], terminal=True)}")
+            if h["level"] == "error" or a.get("incidents"):
+                out(f"--{DIAG_ITEM} | sfimage=doc.text {diag_action(a['id'])}")
             if a.get("email") and a.get("email") != a.get("label"):
                 out(f"--{esc(a['email'])} | color=gray")
             if rich and needs_number(a):  # 菜单栏显示的是序号：子菜单里提示起个短名（面板“编辑”里有昵称一键选）
@@ -1135,6 +1158,8 @@ def render(store, st, out=print, rich=None, phase=None):
                     + ("" if dl > 2 else f" | color={RED}"))
             if u.get("error"):
                 out(f"--⚠ {esc(u['error'])[:90]} | color={YELLOW}")
+            if u.get("error") or a.get("incidents"):
+                out(f"--{DIAG_ITEM} | sfimage=doc.text {diag_action(a['id'])}")
             elif not u:
                 out("--填入 sessionKey 可显示额度（见 README） | color=gray")
             out(f"--只刷新这个账号 | {action('usage', a['id'])}")
@@ -1493,6 +1518,8 @@ def main():
         sys.exit(set_mode_from_menu(sys.argv[2]))
     if sys.argv[1:2] == ["switch"] and len(sys.argv) > 2:  # 菜单里点了切换，见 switch_action
         sys.exit(switch_from_menu(store, sys.argv[2]))
+    if sys.argv[1:2] == ["diag"] and len(sys.argv) > 2:  # 出过事的号子菜单里的“导出诊断”，见 diag_action
+        sys.exit(diag_from_menu(store, sys.argv[2]))
     if sys.argv[1:2] == ["update-check"]:
         sys.exit(check_update_from_menu())
     if sys.argv[1:2] == ["update"]:

@@ -375,6 +375,11 @@ section.block .sec-head h2 { margin: 0; }
 .notice.pending { border-color: var(--ok); display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .notice.pending .n-text { flex: 1 1 200px; }
 .notice.bad { border-color: var(--hot); }
+/* 出事的号：红边一行，右边“导出诊断”“看详情” */
+.notice.acc-bad { border-color: var(--hot); display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.notice.acc-bad .n-text { flex: 1 1 220px; }
+.notice.acc-bad .muted { color: var(--muted); }
+.notice.acc-bad .n-acts { display: flex; gap: 8px; margin-left: auto; }
 /* 有风险时顶上的一行提醒：分数 + 第一条，详情在下面的环境卡里 */
 .notice.env-brief { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .notice.env-brief .n-text { flex: 1 1 200px; }
@@ -2634,7 +2639,15 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     // Anthropic 那边的严重状况（官方状态页的故障、服务端错误）不扣分，上面那一行看不出来：单独提醒一句
     const outage = (state.risks || []).find((r) => r.notice && r.level === "bad");
     const outageHtml = outage ? `<div class="notice env-brief medium" role="status"><span class="n-text">${esc(outage.text)} · 这是 Anthropic 那边的状况，不是本机环境的问题，不扣环境评分</span><a class="btn quiet" href="#env">查看详情</a></div>` : "";
-    const notice = oldServeHtml() + (state.warning ? `<div class="notice" role="alert">⚠ ${esc(state.warning)}</div>` : "")
+    // 出事的号顶上各一行：是什么问题，直接点“导出诊断”（不用先找到这个号、点开详情），“看详情”选中它
+    const badAccs = state.accounts.filter((a) => (a.health || {}).level === "error");
+    const badHtml = badAccs.slice(0, 3).map((a) => {
+      const i = ((a.health || {}).issues || []).find((x) => x.level === "error") || {};
+      return `<div class="notice acc-bad" role="alert"><span class="n-text">⚠ <b>${esc(nameOf(a))}</b>：${esc(i.text || a.health.label || "异常")}${a.last_incident ? `<span class="muted"> · 出事时的出口和环境已记下</span>` : ""}</span>`
+        + `<span class="n-acts">` + (state.backend === "python" ? `<button class="btn primary" data-act="diag" data-id="${esc(a.id)}" title="下载一份诊断报告：现在的问题、出问题时的现场（出口 IP、环境）、用过的出口、当前环境和风险项，不含密钥，可以直接发给别人看">导出诊断</button>` : "")
+        + `<button class="btn quiet" data-act="show" data-id="${esc(a.id)}">看详情</button></span></div>`;
+    }).join("") + (badAccs.length > 3 ? `<div class="notice acc-bad" role="status"><span class="n-text">还有 ${badAccs.length - 3} 个号异常，点下面标红的账号卡看</span></div>` : "");
+    const notice = oldServeHtml() + (state.warning ? `<div class="notice" role="alert">⚠ ${esc(state.warning)}</div>` : "") + badHtml
       + (p ? `<div class="notice pending" role="status"><span class="n-text">${esc(p.message)}</span><button class="btn" data-act="pending-rm">取消等待</button></div>` : "")
       + (ccVer && ccVer.outdated ? `<div class="notice" role="status"><span class="n-text">Claude Code 有新版本 ${esc(ccVer.latest.version)}（现在是 ${esc(ccVer.installed.version)}）</span><a class="btn quiet" href="#env">去升级</a></div>` : "")
       + brief + outageHtml;
@@ -3698,6 +3711,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       case "edit": if (a) openEdit(a); break;
       case "rename": if (a) { openEdit(a); setTimeout(() => { $("#f-label").focus(); $("#f-label").select(); }, 60); } break;
       case "select": select(id); break;
+      case "show":  // 顶上异常那一行的“看详情”：选中这个号，滑到它的详情
+        select(id);
+        { const d = document.querySelector("#list .detail"); if (d) d.scrollIntoView({ behavior: "smooth", block: "start" }); }
+        break;
       case "add": openAdd(); break;
       case "remove": if (a) openRemove(a); break;
       case "import": doAdd({ kind: "claude_code" }); break;

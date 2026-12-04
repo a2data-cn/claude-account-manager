@@ -2708,6 +2708,55 @@ class CamTest(unittest.TestCase):
         self.assertEqual(told[-1][0], "切换失败")
         self.assertIn("找不到账号", told[-1][1])
 
+    def test_export_diagnostic_from_menu_and_tray(self):
+        """出事的号：菜单栏 / 托盘子菜单里直接有“导出诊断（存到桌面）”，点了存到桌面、弹通知、打开所在文件夹；没事的号不出这一项。"""
+        a_id, b_id = self._two_accounts()  # 当前是 B
+        cam_menu = self._menu_plugin()
+        store = self.cam.Store()
+        with mock.patch.object(self.cam, "fetch_code_usage", side_effect=self.cam.CamError("HTTP 403：This organization has been disabled.")):
+            self.cam.refresh_usage(store, a_id)
+        lines = []
+        cam_menu.render(store, {}, out=lines.append)
+        diag = [l for l in lines if cam_menu.DIAG_ITEM in l]
+        self.assertEqual(len(diag), 1, diag)  # 只有出事的 A 有，B 没有
+        self.assertIn(f'param3="{a_id}"', diag[0])
+        self.assertIn('param2="diag"', diag[0])
+        self.assertIn(f'param1="{menu_arg(cam_menu.MENU_PY)}"', diag[0])
+        self.assertTrue(diag[0].startswith("--"))  # 在子菜单里
+        # 桌面：有桌面放桌面，没有放“下载”，再没有放主目录（Windows 按注册表找，这里不测）
+        if os.name != "nt":
+            os.makedirs(os.path.join(self.tmp, "Downloads"))
+            self.assertEqual(os.path.realpath(self.cam.export_dir()), os.path.realpath(os.path.join(self.tmp, "Downloads")))
+            os.makedirs(os.path.join(self.tmp, "Desktop"))
+            self.assertEqual(os.path.realpath(self.cam.export_dir()), os.path.realpath(os.path.join(self.tmp, "Desktop")))
+        out_dir = os.path.join(self.tmp, "out")
+        os.makedirs(out_dir)
+        told, shown = [], []
+        cam_menu.notify = lambda title, body: told.append((title, body))
+        with mock.patch.object(self.cam, "export_dir", lambda: out_dir), mock.patch.object(self.cam, "reveal_file", shown.append):
+            self.assertEqual(cam_menu.diag_from_menu(store, a_id), 0)
+            self.assertEqual(told[-1][0], "诊断报告已导出")
+            self.assertEqual(len(shown), 1)
+            self.assertEqual(os.path.dirname(shown[0]), out_dir)
+            self.assertTrue(os.path.basename(shown[0]).startswith("cam-诊断-A-"))
+            text = open(shown[0], encoding="utf-8").read()
+            self.assertIn("访问被拒绝（HTTP 403）", text)
+            for secret in ("rt-A1", "at-A1"):
+                self.assertNotIn(secret, text)
+            self.assertEqual(cam_menu.diag_from_menu(store, "nobody"), 1)
+            self.assertEqual(told[-1][0], "导出诊断没有完成")
+            self.assertEqual(len(shown), 1)
+            # Windows 托盘：同一项，点了走插件的 diag
+            tray = self._tray()
+            tray.cam_menu.notify = cam_menu.notify
+            items = tray.menu(store, tray.Notes())["items"]
+            runs = [c.get("run") for it in items for c in it.get("children", []) if c.get("text", "").startswith("导出诊断")]
+            self.assertEqual(runs, [["menu", "diag", a_id]])
+            notes = tray.Notes()
+            self.assertEqual(tray.do(store, "menu", ["diag", a_id], notes), 0)
+            self.assertEqual(len(shown), 2)
+            self.assertEqual(tray.do(store, "menu", ["diag"], notes), 2)
+
     # ---- Windows 托盘小工具（extras/windows-tray）：菜单和 macOS 菜单栏小工具是同一份
 
     def _tray(self):

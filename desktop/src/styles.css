@@ -362,6 +362,11 @@ section.block .sec-head h2 { margin: 0; }
 .notice.pending { border-color: var(--ok); display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .notice.pending .n-text { flex: 1 1 200px; }
 .notice.bad { border-color: var(--hot); }
+/* 出事的号：红边一行，右边“导出诊断”“看详情” */
+.notice.acc-bad { border-color: var(--hot); display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.notice.acc-bad .n-text { flex: 1 1 220px; }
+.notice.acc-bad .muted { color: var(--muted); }
+.notice.acc-bad .n-acts { display: flex; gap: 8px; margin-left: auto; }
 /* 有风险时顶上的一行提醒：分数 + 第一条，详情在下面的环境卡里 */
 .notice.env-brief { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .notice.env-brief .n-text { flex: 1 1 200px; }

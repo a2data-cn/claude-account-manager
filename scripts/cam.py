@@ -5585,6 +5585,52 @@ def diagnostic_filename(rep):
     return f"cam-诊断-{label}-{_when(rep['generated_at']).replace(' ', '-').replace(':', '')}.md"
 
 
+def export_dir():
+    """导出给人看的文件放哪：桌面（Windows 按系统设置找，桌面可能被 OneDrive 接管；Linux 按 xdg-user-dir，中文系统叫“桌面”），
+    没有桌面放“下载”，再没有放主目录。"""
+    home = os.path.expanduser("~")
+    cands = []
+    if IS_WIN:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+                cands.append(os.path.expandvars(winreg.QueryValueEx(k, "Desktop")[0]))
+        except (ImportError, OSError):
+            pass
+    elif not IS_MAC:
+        try:
+            r = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+            if r.returncode == 0 and r.stdout.strip() not in ("", home):
+                cands.append(r.stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    cands += [os.path.join(home, "Desktop"), os.path.join(home, "Downloads")]
+    return next((d for d in cands if d and os.path.isdir(d)), home)
+
+
+def export_diagnostic(store, key, folder=None):
+    """一个号的诊断报告（不含密钥）存成文件，返回路径。菜单栏 / 托盘里的“导出诊断”用，默认存到桌面。"""
+    rep = account_diagnostic(store, store.load(), key)
+    path = os.path.join(folder or export_dir(), diagnostic_filename(rep))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(diagnostic_text(rep))
+    return path
+
+
+def reveal_file(path):
+    """在访达 / 资源管理器里打开文件所在的文件夹并选中它（Linux 只打开文件夹）。打不开不算错：文件已经存好了。"""
+    try:
+        if IS_WIN:  # explorer 要 /select,"路径" 这样写，拆成列表交给 Popen 会被整个加引号，带空格的路径就选不中
+            subprocess.Popen(f'explorer /select,"{path}"', stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True)
+        else:
+            subprocess.Popen(["open", "-R", path] if IS_MAC else ["xdg-open", os.path.dirname(path)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+    except OSError:
+        return False
+    return True
+
+
 def dns_name(d):
     """DNS 条目（local_env 里是 {ip, name, country}）→ “8.8.8.8（Google）”。"""
     if not isinstance(d, dict):
