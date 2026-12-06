@@ -6,11 +6,12 @@ use cam_engine::api::{fill_incident_exits, incident_exit_view, INCIDENT_REGION_K
 use cam_engine::claude::{attention_merge, identify, identity_agrees};
 use cam_engine::desktop_app::{login_state, version_from_path};
 use cam_engine::health::{
-    addr_special, auth_item, der_issuer, exit_note, net_fingerprint_of, note_risk_in, parse_hosts,
-    parse_status_summary, plain_http_verdict, proxy_endpoints, proxy_vpn_items, region_check_fresh,
-    region_fail_item, region_retry_wait, risk_items, risk_log_view, risk_points, risk_rules,
-    risk_score, status_relevant, status_risk, strip_ago, stuck_stage, tls_issuer_item,
-    RISK_LOG_SHOWN,
+    addr_special, auth_item, der_issuer, exit_note, net_fingerprint_of, note_account_region,
+    note_risk_in, parse_hosts, parse_status_summary, plain_http_verdict, proxy_endpoints,
+    proxy_vpn_items, region_check_fresh, region_fail_item, region_retry_wait, risk_items,
+    risk_log_view, risk_points, risk_rules, risk_score, status_relevant, status_risk, strip_ago,
+    stuck_stage, tls_issuer_item, windows_zone_countries, REGION_MOVES_KEEP, RISK_LOG_SHOWN,
+    WINDOWS_ZONES,
 };
 use cam_engine::health::{
     parse_airport_json, parse_netsh_wlan, parse_nmcli_wifi, region_view, wifi_security_class,
@@ -380,6 +381,82 @@ fn health_cases() {
         for i in h["issues"].as_array().unwrap() {
             assert_eq!(i.as_object().unwrap().len(), 5, "{}", c["name"]);
         }
+    }
+}
+
+#[test]
+fn account_region_cases() {
+    let fx = fixture("account_regions.json");
+    let keys: Vec<&str> = fx["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|k| k.as_str())
+        .collect();
+    assert_eq!(json!(REGION_MOVES_KEEP), fx["moves_keep"]);
+    for c in cases(&fx, "cases") {
+        let mut data = json!({"accounts": [{"id": "a", "regions": c["regions"]}]});
+        if !c["moves"].is_null() {
+            data["accounts"][0]["region_moves"] = c["moves"].clone();
+        }
+        for call in c["calls"].as_array().unwrap() {
+            let reg = (!call["reg"].is_null()).then(|| call["reg"].clone());
+            note_account_region(&mut data, Some("a"), call["loc"].as_str(), reg.as_ref());
+        }
+        let got: Vec<Value> = data["accounts"][0]["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let mut o = serde_json::Map::new();
+                for k in &keys {
+                    if let Some(v) = r.get(*k) {
+                        o.insert(k.to_string(), v.clone());
+                    }
+                }
+                Value::Object(o)
+            })
+            .collect();
+        assert_eq!(json!(got), c["expect"], "{}", c["name"]);
+        // 换地区的记录：只比 from、to（新的在前），每笔都有时间
+        let moves = data["accounts"][0]["region_moves"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let got: Vec<Value> = moves
+            .iter()
+            .map(|m| json!({"from": m["from"], "to": m["to"]}))
+            .collect();
+        assert_eq!(json!(got), c["expect_moves"], "{}", c["name"]);
+        assert!(
+            moves
+                .iter()
+                .all(|m| m["at"].as_str().is_some_and(|t| !t.is_empty())),
+            "{}",
+            c["name"]
+        );
+        if !c["expect_last_at"].is_null() {
+            assert_eq!(moves[0]["last_at"], c["expect_last_at"], "{}", c["name"]);
+        }
+    }
+}
+
+#[test]
+fn windows_zone_cases() {
+    let fx = fixture("windows_zones.json");
+    // 表本身和 cam.py 的是同一张：每个时区对应的国家、顺序都一样
+    let mut table = serde_json::Map::new();
+    for (k, v) in WINDOWS_ZONES
+        .split([';', '\n'])
+        .filter_map(|e| e.split_once('='))
+    {
+        let cs: Vec<&str> = v.split(',').filter(|c| !c.is_empty()).collect();
+        table.insert(k.to_string(), json!(cs));
+    }
+    assert_eq!(Value::Object(table), fx["zones"]);
+    for c in cases(&fx, "cases") {
+        let zone = c["zone"].as_str().unwrap();
+        assert_eq!(json!(windows_zone_countries(zone)), c["expect"], "{zone}");
     }
 }
 

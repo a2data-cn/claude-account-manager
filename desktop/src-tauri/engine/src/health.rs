@@ -116,6 +116,10 @@ pub const REGION_CHANGE_HOURS: i64 = 24;
 pub const ACCOUNT_REGION_DAYS: i64 = 7;
 /// 每个账号最多记几个地区
 pub const ACCOUNT_REGION_KEEP: usize = 8;
+/// 每个地区记最近几个出口 IP（诊断里找“用过同一个 IP 的号”）
+pub const REGION_IPS_KEEP: usize = 6;
+/// 每个账号记最近几次“换地区”（诊断里看来回换了几次、最快多久换一次）
+pub const REGION_MOVES_KEEP: usize = 20;
 /// 本机时钟与服务器相差超过这么多秒就提醒
 pub const CLOCK_SKEW_WARN: i64 = 120;
 /// 切换账号时，多久以内的出口地区检测结果算有效（秒）
@@ -2712,7 +2716,7 @@ pub(crate) fn run_command(mut c: Command, timeout: std::time::Duration) -> (Opti
     (done, out)
 }
 
-/// 本机时区 (时区名, 国家代码列表) 或 None。国家代码来自 tzdata 的 zone1970.tab，查不到时为空列表。
+/// 本机时区 (时区名, 国家代码列表) 或 None。国家代码来自 tzdata 的 zone1970.tab，Windows 上来自 WINDOWS_ZONES，查不到时为空列表。
 /// 测试用 CAM_TEST_TZ="Asia/Hong_Kong=HK"（空字符串表示查不到）。
 pub fn system_timezone() -> Option<(String, Vec<String>)> {
     if let Ok(t) = std::env::var("CAM_TEST_TZ") {
@@ -2745,7 +2749,71 @@ pub fn system_timezone() -> Option<(String, Vec<String>)> {
     if zone.is_empty() {
         return None;
     }
-    let mut countries: Vec<String> = Vec::new();
+    let countries = timezone_countries(&zone);
+    Some((zone, countries))
+}
+
+/// Windows 的时区名（tzutil /g 给的）→ 用在哪些国家 / 地区，主要的那个在前。取自 Unicode CLDR 的 windowsZones.xml，
+/// 和 cam.py 的 WINDOWS_ZONES 是同一张表（tests/shared/windows_zones.json）。Windows 上没有 tzdata，时区对应的国家靠它认
+pub const WINDOWS_ZONES: &str = r"
+AUS Central Standard Time=AU;AUS Eastern Standard Time=AU;Afghanistan Standard Time=AF;Alaskan Standard Time=US;Alberta Standard Time=CA
+Aleutian Standard Time=US;Altai Standard Time=RU;Arab Standard Time=SA,BH,KW,QA,YE;Arabian Standard Time=AE,OM;Arabic Standard Time=IQ
+Argentina Standard Time=AR;Astrakhan Standard Time=RU;Atlantic Standard Time=CA,BM,GL;Aus Central W. Standard Time=AU
+Azerbaijan Standard Time=AZ;Azores Standard Time=PT,GL;Bahia Standard Time=BR;Bangladesh Standard Time=BD,BT;Belarus Standard Time=BY
+Bougainville Standard Time=PG;British Columbia Standard Time=CA;Canada Central Standard Time=CA;Cape Verde Standard Time=CV
+Caucasus Standard Time=AM;Cen. Australia Standard Time=AU;Central America Standard Time=GT,BZ,CR,EC,HN,NI,SV
+Central Asia Standard Time=KG,AQ,CN,IO;Central Brazilian Standard Time=BR;Central Europe Standard Time=HU,AL,CZ,ME,RS,SI,SK
+Central European Standard Time=PL,BA,HR,MK;Central Pacific Standard Time=SB,AQ,FM,NC,VU;Central Standard Time=US,CA,MX
+Central Standard Time (Mexico)=MX;Chatham Islands Standard Time=NZ;China Standard Time=CN,HK,MO;Cuba Standard Time=CU
+Dateline Standard Time=;E. Africa Standard Time=KE,AQ,DJ,ER,ET,KM,MG,SO,TZ,UG,YT;E. Australia Standard Time=AU;E. Europe Standard Time=MD
+E. South America Standard Time=BR;Easter Island Standard Time=CL;Eastern Standard Time=US,BS,CA;Eastern Standard Time (Mexico)=MX
+Egypt Standard Time=EG;Ekaterinburg Standard Time=RU;FLE Standard Time=UA,AX,BG,EE,FI,LT,LV;Fiji Standard Time=FJ
+GMT Standard Time=GB,ES,FO,GG,IE,IM,JE,PT;GTB Standard Time=RO,CY,GR;Georgian Standard Time=GE;Greenland Standard Time=GL
+Greenwich Standard Time=IS,BF,CI,GH,GL,GM,GN,GW,LR,ML,MR,SH,SL,SN,TG;Haiti Standard Time=HT;Hawaiian Standard Time=US,CK,PF
+India Standard Time=IN;Iran Standard Time=IR;Israel Standard Time=IL;Jordan Standard Time=JO;Kaliningrad Standard Time=RU
+Korea Standard Time=KR;Libya Standard Time=LY;Line Islands Standard Time=KI;Lord Howe Standard Time=AU;Magadan Standard Time=RU
+Magallanes Standard Time=CL;Manitoba Standard Time=CA;Marquesas Standard Time=PF;Mauritius Standard Time=MU,RE,SC
+Middle East Standard Time=LB;Montevideo Standard Time=UY;Morocco Standard Time=MA,EH;Mountain Standard Time=US,CA,MX
+Mountain Standard Time (Mexico)=MX;Myanmar Standard Time=MM,CC;N. Central Asia Standard Time=RU;Namibia Standard Time=NA
+Nepal Standard Time=NP;New Zealand Standard Time=NZ,AQ;Newfoundland Standard Time=CA;Norfolk Standard Time=NF
+North Asia East Standard Time=RU;North Asia Standard Time=RU;North Korea Standard Time=KP;Omsk Standard Time=RU;Pacific SA Standard Time=CL
+Pacific Standard Time=US,CA;Pacific Standard Time (Mexico)=MX;Pakistan Standard Time=PK;Paraguay Standard Time=PY;Qyzylorda Standard Time=KZ
+Romance Standard Time=FR,BE,DK,ES;Russia Time Zone 10=RU;Russia Time Zone 11=RU;Russia Time Zone 3=RU;Russian Standard Time=RU,UA
+SA Eastern Standard Time=GF,AQ,BR,FK,SR;SA Pacific Standard Time=CO,BR,CA,EC,JM,KY,PA,PE
+SA Western Standard Time=BO,AG,AI,AW,BB,BL,BQ,BR,CA,CW,DM,DO,GD,GP,GY,KN,LC,MF,MQ,MS,PR,SX,TT,VC,VG,VI
+SE Asia Standard Time=TH,AQ,CX,ID,KH,LA,VN;Saint Pierre Standard Time=PM;Sakhalin Standard Time=RU;Samoa Standard Time=WS
+Sao Tome Standard Time=ST;Saratov Standard Time=RU;Singapore Standard Time=SG,BN,ID,MY,PH
+South Africa Standard Time=ZA,BI,BW,CD,LS,MW,MZ,RW,SZ,ZM,ZW;South Sudan Standard Time=SS;Sri Lanka Standard Time=LK;Sudan Standard Time=SD
+Syria Standard Time=SY;Taipei Standard Time=TW;Tasmania Standard Time=AU;Tocantins Standard Time=BR;Tokyo Standard Time=JP,ID,PW,TL
+Tomsk Standard Time=RU;Tonga Standard Time=TO;Transbaikal Standard Time=RU;Turkey Standard Time=TR;Turks And Caicos Standard Time=TC
+US Eastern Standard Time=US;US Mountain Standard Time=US,CA,MX;UTC=;UTC+12=KI,MH,NR,TV,UM,WF;UTC+13=KI,TK;UTC-02=BR,GS;UTC-08=PN;UTC-09=PF
+UTC-11=AS,NU,UM;Ulaanbaatar Standard Time=MN;Venezuela Standard Time=VE;Vladivostok Standard Time=RU;Volgograd Standard Time=RU
+W. Australia Standard Time=AU;W. Central Africa Standard Time=NG,AO,BJ,CD,CF,CG,CM,DZ,GA,GQ,NE,TD,TN
+W. Europe Standard Time=DE,AD,AT,CH,GI,IT,LI,LU,MC,MT,NL,NO,SE,SJ,SM,VA;W. Mongolia Standard Time=MN
+West Asia Standard Time=UZ,AQ,KZ,MV,TF,TJ,TM;West Bank Standard Time=PS;West Pacific Standard Time=PG,AQ,FM,GU,MP;Yakutsk Standard Time=RU
+Yukon Standard Time=CA
+";
+
+/// Windows 的时区名用在哪些国家（主要的在前），不认识的为空列表。关了“自动调整夏令时”时名字后面带 _dstoff，照样认。
+pub fn windows_zone_countries(zone: &str) -> Vec<String> {
+    let zone = zone.trim();
+    let zone = zone.strip_suffix("_dstoff").unwrap_or(zone);
+    WINDOWS_ZONES
+        .split([';', '\n'])
+        .filter_map(|e| e.split_once('='))
+        .find(|(k, _)| *k == zone)
+        .map(|(_, v)| {
+            v.split(',')
+                .filter(|c| !c.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 时区名用在哪些国家：Asia/Singapore 这种查 tzdata 的 zone1970.tab，Windows 的时区名（China Standard Time 这种）查
+/// WINDOWS_ZONES；都查不到为空列表。
+pub fn timezone_countries(zone: &str) -> Vec<String> {
     for tab in [
         "/usr/share/zoneinfo/zone1970.tab",
         "/var/db/timezone/zoneinfo/zone1970.tab",
@@ -2758,19 +2826,19 @@ pub fn system_timezone() -> Option<(String, Vec<String>)> {
         for line in txt.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
             if !line.starts_with('#') && parts.len() >= 3 && parts[2] == zone {
-                countries = parts[0]
+                let countries: Vec<String> = parts[0]
                     .split(',')
                     .filter(|c| !c.is_empty())
                     .map(String::from)
                     .collect();
+                if !countries.is_empty() {
+                    return countries;
+                }
                 break;
             }
         }
-        if !countries.is_empty() {
-            break;
-        }
     }
-    Some((zone, countries))
+    windows_zone_countries(zone)
 }
 
 /// 系统级代理设置（不是环境变量）：["HTTPS 127.0.0.1:7890", "PAC http://…"] 之类，没有时为空。
@@ -2915,7 +2983,9 @@ pub fn default_route_tunnel() -> Option<(String, &'static str)> {
 /// 记一笔“这个账号在这个出口地区用过”，给风险提示和诊断导出用（每个账号只留最近几个地区）。
 ///
 /// reg 是当时的出口检测结果，有的话把 IP、运营商、城市、IP 类型一起记下；同一地区只留一条，次数累加、首次时间不变。
-/// 和 cam.py 的 note_account_region 一致（两个版本共用一份数据，不能互相覆盖掉对方记的）
+/// ips 是这个地区最近用过的几个 IP（新的在前、不重复）：同一个地区换过 IP，诊断里照样对得上“用过同一个 IP 的号”。
+/// 和上次用的地区不一样时另记一笔“换地区”（region_moves：at、from、to、last_at 上次在原地区的时间，新的在前）。
+/// 和 cam.py 的 note_account_region 一致（两个版本共用一份数据，不能互相覆盖掉对方记的；tests/shared/account_regions.json）
 pub fn note_account_region(
     data: &mut Value,
     acc_id: Option<&str>,
@@ -2943,6 +3013,23 @@ pub fn note_account_region(
             .find(|r| s(r, "loc") == Some(loc))
             .cloned()
             .unwrap_or_else(|| json!({}));
+        // 最前面那条是上次用的地区；换了地区另记一笔：从哪到哪、上次在原来那个地区是什么时候
+        let prev = all.first().cloned().unwrap_or_else(|| json!({}));
+        if let Some(from) = s(&prev, "loc").filter(|l| !l.is_empty() && *l != loc) {
+            let mut mv = json!({"at": now, "from": from, "to": loc});
+            if let Some(t) = s(&prev, "at").filter(|t| !t.is_empty()) {
+                mv["last_at"] = json!(t);
+            }
+            let mut moves = vec![mv];
+            moves.extend(
+                a.get("region_moves")
+                    .and_then(|m| m.as_array())
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            moves.truncate(REGION_MOVES_KEEP);
+            a["region_moves"] = Value::Array(moves);
+        }
         let mut regs: Vec<Value> = all
             .into_iter()
             .filter(|r| s(r, "loc") != Some(loc))
@@ -2957,6 +3044,26 @@ pub fn note_account_region(
             if let Some(v) = text(reg.and_then(|r| r.get(k))).or_else(|| text(old.get(k))) {
                 entry[k] = json!(v);
             }
+        }
+        // 老版本记的只有 ip
+        let old_ips: Vec<&Value> = match old.get("ips").and_then(|v| v.as_array()) {
+            Some(l) if !l.is_empty() => l.iter().collect(),
+            _ => old.get("ip").into_iter().collect(),
+        };
+        let mut ips: Vec<String> = Vec::new();
+        for ip in reg
+            .and_then(|r| r.get("ip"))
+            .into_iter()
+            .chain(old_ips)
+            .filter_map(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+        {
+            if !ips.iter().any(|x| x == ip) && ips.len() < REGION_IPS_KEEP {
+                ips.push(ip.to_string());
+            }
+        }
+        if !ips.is_empty() {
+            entry["ips"] = json!(ips);
         }
         regs.insert(0, entry);
         regs.truncate(ACCOUNT_REGION_KEEP);
@@ -6143,6 +6250,7 @@ pub fn clear_region_history(store: &Store) -> R<Value> {
         for a in accounts_mut(&mut data) {
             if let Some(o) = a.as_object_mut() {
                 o.remove("regions");
+                o.remove("region_moves");
             }
         }
         store.save(&mut data)?;

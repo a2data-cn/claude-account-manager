@@ -958,6 +958,155 @@ class CamTest(unittest.TestCase):
         self.assertIn("1.2.3.4", body["text"])
         self.assertTrue(body["filename"].endswith(".md"))
 
+    def test_diagnostic_usage_before_and_related(self):
+        """诊断里：出了什么事（Anthropic 回的原话）、出事前 7 天怎么用的（量、会话、入口、连着用了多久，不含对话内容）、
+        用过同一个出口 IP / 前后脚出事的号和最先出事的是谁。"""
+        import datetime as dt
+        a_id, b_id = self._two_accounts()
+        self.login("at-C1", "rt-C1", "uuid-C", "c@x.com")
+        self.run_cam("import", "--label", "C")
+        store = self.cam.Store()
+        d = self.data()
+        c_id = d["accounts"][2]["id"]
+        now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        iso = lambda delta: (now - delta).isoformat()  # noqa: E731
+        d["switch_log"] = [{"at": iso(dt.timedelta(days=3)), "id": a_id}]
+        accs = {a["id"]: a for a in d["accounts"]}
+        accs[a_id]["regions"] = [{"loc": "SG", "at": iso(dt.timedelta(hours=2)), "times": 5, "ip": "1.1.1.1", "ips": ["1.1.1.1", "2.2.2.2"]}]
+        accs[a_id]["incidents"] = [{"at": iso(dt.timedelta(hours=1)), "kind": "forbidden", "error": "HTTP 403：This organization has been disabled.",
+                                    "region": {"ip": "1.1.1.1", "loc": "SG"}, "env": {}, "sessions": 2}]
+        accs[b_id]["regions"] = [{"loc": "US", "at": iso(dt.timedelta(days=1)), "times": 2, "ip": "2.2.2.2"}]
+        accs[b_id]["incidents"] = [{"at": iso(dt.timedelta(hours=2)), "kind": "login_invalid", "error": "x", "region": {"ip": "2.2.2.2"}, "env": {}}]
+        accs[c_id]["regions"] = [{"loc": "JP", "at": iso(dt.timedelta(days=1)), "times": 1, "ip": "3.3.3.3"}]
+        accs[c_id]["incidents"] = [{"at": iso(dt.timedelta(minutes=30)), "kind": "forbidden", "error": "y", "region": {"ip": "3.3.3.3"}, "env": {}}]
+        store.save(d)
+        root = os.path.join(self.tmp, ".claude", "projects", "p1")
+        os.makedirs(root, exist_ok=True)
+
+        def ev(mid, ago, sid, out=10):
+            return json.dumps({"type": "assistant", "requestId": "r" + mid, "sessionId": sid,
+                               "timestamp": (now - ago).isoformat().replace("+00:00", "Z"),
+                               "message": {"id": mid, "model": "claude-opus-5-5", "usage": {"input_tokens": 100, "output_tokens": out}}})
+
+        def head(sid, entry):
+            return json.dumps({"type": "user", "sessionId": sid, "entrypoint": entry, "version": "2.1.0",
+                               "message": {"role": "user", "content": "TOPSECRET-PROMPT"}})
+        h = dt.timedelta(hours=1)
+        with open(os.path.join(root, "s-cli.jsonl"), "w") as f:  # 人在终端里用：连着 3 个小时，出事后那条不算，10 天前的不算
+            f.write("\n".join([head("s-cli", "cli"), ev("m1", 5 * h, "s-cli"), ev("m2", 4 * h, "s-cli"), ev("m3", 3 * h, "s-cli"),
+                               ev("m4", h / 2, "s-cli"), ev("m0", 240 * h, "s-cli")]) + "\n")
+        with open(os.path.join(root, "s-bot.jsonl"), "w") as f:  # 脚本自动跑，和上面同一个小时
+            f.write("\n".join([head("s-bot", "sdk-cli"), ev("b1", 4 * h, "s-bot", 50)]) + "\n")
+        rep = self.cam.account_diagnostic(store, store.load(), "A")
+        ub = rep["usage_before"]
+        self.assertEqual((ub["messages"], ub["sessions"], ub["output"], ub["peak_sessions"], ub["longest_hours"], ub["after_incident"]),
+                         (4, 2, 80, 2, 3, True))
+        self.assertEqual({e["entrypoint"]: e["sessions"] for e in ub["entrypoints"]}, {"cli": 1, "sdk-cli": 1})
+        self.assertEqual((ub["versions"], ub["last_at"]), (["2.1.0"], (now - 3 * h).isoformat()))
+        rel = rep["related"]
+        self.assertEqual(rel["ips"], ["1.1.1.1", "2.2.2.2"])
+        self.assertEqual([(r["label"], r["shared_ips"], r["near"]) for r in rel["accounts"]], [("B", ["2.2.2.2"], True), ("C", [], True)])
+        self.assertEqual((rel["first"]["label"], [e["label"] for e in rel["events"]]), ("B", ["B", "A", "C"]))
+        text = self.cam.diagnostic_text(rep)
+        for want in ("## 出了什么事", "Anthropic 回的原话：HTTP 403：This organization has been disabled.",
+                     "前后 24 小时内这台电脑上还有 2 个号也出了事，其中 1 个和这个号用过同一个出口 IP；最先出事的是“B”",
+                     "## 出事前 7 天怎么用的", "共 4 条回复、2 个会话", "命令行（人在终端里用） 1 个会话", "脚本自动跑（claude -p） 1 个会话",
+                     "Claude Code 2.1.0", "同一个小时里最多 2 个会话一起用", "最长连着 3 个小时都在用", "出事前 2 小时",
+                     "## 用过同一个出口 IP 的号", "这个号用过的出口 IP：1.1.1.1、2.2.2.2", "B：共用过 2.2.2.2", "· 最先出事",
+                     "C：没共用过出口", "最先出事的是“B”", "这个地区用过的 IP：1.1.1.1、2.2.2.2",
+                     "## 疑点", "**同一个出口 IP 上用过 2 个号，另外有 1 个也出过事**：和“B”共用过 2.2.2.2",
+                     "共记到 5 次；cam 没开的时候出口变了记不到",
+                     "**有脚本 / 程序在自动跑**：脚本自动跑（claude -p） 1 个会话", "具体因为哪一条被处理的只有 Anthropic 知道"):
+            self.assertIn(want, text)
+        self.assertEqual([f["key"] for f in rep["red_flags"]], ["shared_ip", "scripted"])
+        self.assertLess(text.index("## 出了什么事"), text.index("## 疑点"))
+        self.assertLess(text.index("## 疑点"), text.index("## 现在的问题"))
+        for secret in ("TOPSECRET-PROMPT", "rt-A1", "at-A1"):
+            self.assertNotIn(secret, text)
+            self.assertNotIn(secret, json.dumps(rep, ensure_ascii=False))
+        # 没出过事、也没有别的号相关：照样生成，说清楚
+        d = self.data()
+        for a in d["accounts"]:
+            a.pop("incidents", None)
+            a["regions"] = []
+        d["switch_log"] = []
+        store.save(d)
+        text = self.cam.diagnostic_text(self.cam.account_diagnostic(store, store.load(), "B"))
+        self.assertNotIn("## 出了什么事", text)
+        self.assertIn("## 最近 7 天怎么用的", text)
+        self.assertIn("这段时间本机没有这个号的记录", text)
+        self.assertIn("这台电脑上没有别的号用过同样的出口 IP", text)
+        self.assertIn("## 疑点\n- cam 记到的东西里没有明显不对劲的地方", text)
+
+    def test_diagnostic_red_flags(self):
+        """诊断里的“疑点”：只用已经记下的东西，把不对劲的地方直接点出来：到过不支持的地区、几个地区来回换（换了几次、最快隔多久）、
+        出事前刚换过地区、出事时的出口不是平时用的、出事前后出口换了地区、机房 IP、同一个出口 IP 上的号、用法反常、时区和出口对不上。"""
+        import datetime as dt
+        now = dt.datetime(2026, 12, 5, 12, 0, tzinfo=dt.timezone.utc)
+        iso = lambda **kw: (now - dt.timedelta(**kw)).isoformat()  # noqa: E731
+        rep = {
+            "regions": [
+                {"loc": "US", "at": iso(hours=1), "first_at": iso(days=6), "times": 4, "ip": "5.5.5.5", "org": "Vultr", "ip_type": "hosting"},
+                {"loc": "SG", "at": iso(hours=3), "first_at": iso(days=20), "times": 30, "ip": "1.1.1.1", "org": "Singtel", "ip_type": "residential"},
+                {"loc": "HK", "at": iso(days=2), "first_at": iso(days=2), "times": 1}],
+            "region_moves": [{"at": iso(hours=1), "from": "SG", "to": "US", "last_at": iso(hours=3)},
+                             {"at": iso(days=1), "from": "US", "to": "SG", "last_at": iso(days=1, hours=5)},
+                             {"at": iso(days=2), "from": "SG", "to": "HK", "last_at": iso(days=3)}],
+            "incidents": [{"at": iso(minutes=30), "kind": "forbidden", "env": {"tz": "Asia/Shanghai"},
+                           "region": {"loc": "US", "ip": "5.5.5.5", "org": "Vultr", "ip_type": "hosting"},
+                           "region_after": {"loc": "JP", "ip": "7.7.7.7"}}],
+            "related": {"accounts": [{"id": "b", "label": "B", "shared_ips": ["5.5.5.5"], "incidents": [], "near": False},
+                                     {"id": "c", "label": "C", "shared_ips": ["5.5.5.5", "1.1.1.1"], "incidents": [], "near": False},
+                                     {"id": "d", "label": "D", "shared_ips": [], "incidents": [{"at": iso(hours=2), "kind": "forbidden"}], "near": True}]},
+            "usage_before": {"supported": True, "messages": 900, "peak_sessions": 4, "peak_at": iso(hours=5), "longest_hours": 14,
+                             "longest_from": iso(hours=20), "night_days": 3, "night_messages": 120,
+                             "entrypoints": [{"entrypoint": "cli", "name": "命令行（人在终端里用）", "sessions": 3},
+                                             {"entrypoint": "sdk-cli", "name": "脚本自动跑（claude -p）", "sessions": 5}]},
+            "env": {"tz": "Asia/Shanghai", "tz_cc": ["CN"]}, "region": {"loc": "US"}}
+        flags = {f["key"]: f for f in self.cam.red_flags(rep)}
+        self.assertEqual(list(flags), ["unsupported_region", "multi_region", "moved_before_incident", "incident_exit", "exit_changed",
+                                       "ip_type", "shared_ip", "parallel", "nonstop", "night", "scripted", "timezone"])
+        self.assertEqual(flags["unsupported_region"]["flag"], "出口到过不在支持名单里的地区：HK（香港）")
+        self.assertEqual(flags["multi_region"]["flag"], "这个号在 3 个国家 / 地区用过：US（美国）、SG（新加坡）、HK（香港）")
+        for want in ("最近记下 3 次换地区，来回换的有 新加坡 ⇄ 美国", "已经在美国，隔了 2 小时"):
+            self.assertIn(want, flags["multi_region"]["detail"])
+        self.assertEqual(flags["moved_before_incident"]["flag"], "出事前 24 小时内换过 2 次地区")
+        self.assertEqual(flags["incident_exit"]["flag"], "出事时出口在美国，这个号平时主要在新加坡用")
+        self.assertEqual(flags["exit_changed"]["flag"], "出事前后出口换了地区：美国 → 日本")
+        self.assertEqual(flags["ip_type"]["flag"], "出事时的出口是机房 / 云服务器")
+        self.assertIn("出事时：US（美国） 5.5.5.5（Vultr，机房 / 云服务器）", flags["ip_type"]["detail"])
+        self.assertEqual(flags["shared_ip"]["flag"], "同一个出口 IP 上用过 3 个号")  # D 没共用过出口，不算
+        self.assertIn("和“B”、“C”共用过 1.1.1.1、5.5.5.5", flags["shared_ip"]["detail"])
+        self.assertEqual([flags[k]["flag"] for k in ("parallel", "nonstop", "night", "scripted")],
+                         ["同一个小时里 4 个会话一起在用", "连着 14 个小时没停过", "3 天半夜（0–6 点）都在用", "有脚本 / 程序在自动跑"])
+        self.assertEqual(flags["timezone"]["flag"], "出事时系统时区 Asia/Shanghai 指向中国大陆，出口在美国")  # 现场没记国家：时区没变就用现在的
+        self.assertIn("Anthropic 按人实际所在地判断", flags["timezone"]["detail"])
+        # 老记录没有逐次的换地区：两个地区用的时间段有交叉，也看得出来回换过
+        old = dict(rep, region_moves=[], incidents=[], related={}, usage_before={}, env={},
+                   regions=[{"loc": "TW", "at": iso(hours=1), "first_at": iso(days=9), "times": 6},
+                            {"loc": "SG", "at": iso(days=2), "first_at": iso(days=5), "times": 3}])
+        flags = self.cam.red_flags(old)
+        self.assertEqual([f["key"] for f in flags], ["multi_region"])
+        self.assertIn("台湾和新加坡的时间段有交叉，中间来回换过", flags[0]["detail"])
+        # 先后用的（时间段不交叉）不说来回换；没出过事看现在的时区和出口
+        seq = dict(old, env={"tz": "Asia/Taipei", "tz_cc": ["TW"]}, region={"loc": "SG"},
+                   regions=[{"loc": "SG", "at": iso(hours=1), "first_at": iso(days=2), "times": 6},
+                            {"loc": "TW", "at": iso(days=3), "first_at": iso(days=9), "times": 3}])
+        flags = self.cam.red_flags(seq)
+        self.assertEqual([f["key"] for f in flags], ["multi_region", "timezone"])
+        self.assertNotIn("来回换", flags[0]["detail"])
+        self.assertEqual((flags[1]["flag"], flags[1]["detail"]), ("系统时区 Asia/Taipei 指向台湾，出口在新加坡", "出差或者经过代理都会这样"))
+        # 一个地区、家庭宽带、两个号共用出口但都没出过事、用得不多：没有疑点
+        calm = {"regions": [{"loc": "SG", "at": iso(hours=1), "times": 9, "ip": "1.1.1.1", "ip_type": "residential"}],
+                "incidents": [{"at": iso(hours=1), "kind": "login_invalid", "region": {"loc": "SG", "ip": "1.1.1.1", "ip_type": "residential"},
+                               "env": {"tz": "Asia/Singapore"}}],
+                "related": {"accounts": [{"id": "b", "label": "B", "shared_ips": ["1.1.1.1"], "incidents": [], "near": False}]},
+                "usage_before": {"supported": True, "messages": 20, "peak_sessions": 2, "peak_at": iso(hours=5), "longest_hours": 3,
+                                 "longest_from": iso(hours=6), "night_days": 1, "night_messages": 2,
+                                 "entrypoints": [{"entrypoint": "cli", "name": "命令行（人在终端里用）", "sessions": 2}]},
+                "env": {"tz": "Asia/Singapore", "tz_cc": ["SG"]}, "region": {"loc": "SG"}}
+        self.assertEqual(self.cam.red_flags(calm), [])
+
     def test_incident_forbidden_switch_and_fresh_exit(self):
         """403 被拒、切换时才发现登录失效，都记现场；出事时手里的出口是旧的，出事后测到出口补一份，面板、诊断、体检都说出来。"""
         import datetime as dt
@@ -4614,8 +4763,12 @@ foreach ($dark in @($false, $true)) {{
         # 清除地区记录
         self.cam.check_region(store, max_age=0)
         self.assertTrue(any(a.get("regions") for a in self.data()["accounts"]))
+        d = store.load()
+        d["accounts"][0]["region_moves"] = [{"at": "2026-12-01T00:00:00+00:00", "from": "SG", "to": "US"}]
+        store.save(d)
         pv = self.cam.clear_region_history(store)
         self.assertEqual(pv["history"], {"accounts": 0, "checked_at": None})
+        self.assertFalse(any(a.get("regions") or a.get("region_moves") for a in self.data()["accounts"]))  # 换地区的记录一起清
         self.assertNotIn("region", self.data())
         # 命令行
         self.assertEqual(self.run_cam("risk", "--ip-lookup", "off"), 0)
@@ -8125,6 +8278,42 @@ class SharedFixtureTest(unittest.TestCase):
             got = {"level": h["level"], "label": h["label"], "kinds": [i["kind"] for i in h["issues"]]}
             self.assertEqual(got, c["expect"], c["name"])
             self.assertTrue(all(set(i) == {"kind", "level", "text", "advice", "detail"} for i in h["issues"]), c["name"])
+
+    def test_account_regions(self):
+        """账号用过的出口地区：同一地区一条、次数累加，ips 记这个地区最近用过的几个 IP（诊断里找“用过同一个 IP 的号”）；
+        和上次用的地区不一样就记一笔换地区（诊断的“疑点”看来回换了几次、最快多久换一次）。"""
+        fx = shared("account_regions.json")
+        self.assertEqual(self.cam.REGION_MOVES_KEEP, fx["moves_keep"])
+        for c in fx["cases"]:
+            acc = {"id": "a", "regions": json.loads(json.dumps(c["regions"]))}
+            if "moves" in c:
+                acc["region_moves"] = json.loads(json.dumps(c["moves"]))
+            data = {"accounts": [acc]}
+            for call in c["calls"]:
+                self.cam.note_account_region(data, "a", call["loc"], call["reg"])
+            got = [{k: r[k] for k in fx["keys"] if k in r} for r in acc["regions"]]
+            self.assertEqual(got, c["expect"], c["name"])
+            moves = acc.get("region_moves") or []
+            self.assertEqual([{k: m[k] for k in ("from", "to")} for m in moves], c["expect_moves"], c["name"])
+            self.assertTrue(all(m.get("at") for m in moves), c["name"])
+            if "expect_last_at" in c:
+                self.assertEqual(moves[0].get("last_at"), c["expect_last_at"], c["name"])
+
+    def test_windows_zones(self):
+        """Windows 的时区名对应哪些国家（Windows 上“系统时区和出口不一致”靠它）：表和 Rust 版是同一张。"""
+        fx = shared("windows_zones.json")
+        self.assertEqual(self.cam.WINDOWS_ZONES, fx["zones"])
+        for c in fx["cases"]:
+            self.assertEqual(self.cam.windows_zone_countries(c["zone"]), c["expect"], c["zone"])
+        # 查不到 tzdata 的名字（Windows 的时区名）落到这张表上
+        self.assertEqual(self.cam.timezone_countries("Russian Standard Time"), ["RU", "UA"])
+        self.assertEqual(self.cam.timezone_countries("No Such Zone"), [])
+        # Windows 上问 tzutil 拿到的就是这种名字：国家认得出来，“时区和出口不一致”才提醒得了
+        import types
+        env = {k: v for k, v in os.environ.items() if k not in ("CAM_TEST_TZ", "TZ")}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(self.cam, "IS_WIN", True), \
+                mock.patch.object(self.cam.subprocess, "run", return_value=types.SimpleNamespace(stdout="Russian Standard Time\r\n")):
+            self.assertEqual(self.cam.system_timezone(), ("Russian Standard Time", ["RU", "UA"]))
 
     def test_incident_exits(self):
         """出事时记下的出口是旧的：出事后半小时内测到出口就补一份（region_after）；面板 / 诊断看的新旧（incident_exit_view）。"""

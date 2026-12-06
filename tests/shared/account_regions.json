@@ -1,0 +1,583 @@
+{
+  "_说明": "note_account_region：账号用过的出口地区。每条 case 从 regions（和 moves：已有的换地区记录，没写就是没有）开始，按 calls 依次记（loc 地区、reg 当时的出口检测结果，可以是 null），expect 是记完以后每个地区的 loc、times、ip、ips、org（没有的字段不写；at / first_at 是当时的时间，不比）。同一地区只留一条、次数累加；ips 是这个地区最近用过的 IP，新的在前、不重复，最多 6 个；老版本只记了 ip 的，当成 ips 的第一个。expect_moves 是记完以后的换地区记录（region_moves，只比 from、to，新的在前）：和上次用的地区（regions 最前面那条）不一样才记一笔，最多留 moves_keep 次；expect_last_at 有的话，是最新那笔的 last_at（上次在原地区的时间）。Python 与 Rust 两边按同一份数据跑。",
+  "keys": [
+    "loc",
+    "times",
+    "ip",
+    "ips",
+    "org"
+  ],
+  "cases": [
+    {
+      "name": "第一次记：有 IP 就记进 ips",
+      "regions": [],
+      "calls": [
+        {
+          "loc": "SG",
+          "reg": {
+            "ip": "1.1.1.1",
+            "org": "Singtel"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "loc": "SG",
+          "times": 1,
+          "ip": "1.1.1.1",
+          "ips": [
+            "1.1.1.1"
+          ],
+          "org": "Singtel"
+        }
+      ],
+      "expect_moves": []
+    },
+    {
+      "name": "没测到 IP：不写 ips",
+      "regions": [],
+      "calls": [
+        {
+          "loc": "US",
+          "reg": null
+        }
+      ],
+      "expect": [
+        {
+          "loc": "US",
+          "times": 1
+        }
+      ],
+      "expect_moves": []
+    },
+    {
+      "name": "同一地区换了 IP：新的在前，旧的留着",
+      "regions": [],
+      "calls": [
+        {
+          "loc": "SG",
+          "reg": {
+            "ip": "1.1.1.1"
+          }
+        },
+        {
+          "loc": "SG",
+          "reg": {
+            "ip": "2.2.2.2"
+          }
+        },
+        {
+          "loc": "SG",
+          "reg": {
+            "ip": "1.1.1.1"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "loc": "SG",
+          "times": 3,
+          "ip": "1.1.1.1",
+          "ips": [
+            "1.1.1.1",
+            "2.2.2.2"
+          ]
+        }
+      ],
+      "expect_moves": []
+    },
+    {
+      "name": "老版本只记了 ip：当成 ips 的第一个",
+      "regions": [
+        {
+          "loc": "US",
+          "at": "2026-01-01T00:00:00Z",
+          "times": 4,
+          "ip": "9.9.9.9",
+          "org": "Old"
+        }
+      ],
+      "calls": [
+        {
+          "loc": "US",
+          "reg": {
+            "ip": "8.8.8.8"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "loc": "US",
+          "times": 5,
+          "ip": "8.8.8.8",
+          "ips": [
+            "8.8.8.8",
+            "9.9.9.9"
+          ],
+          "org": "Old"
+        }
+      ],
+      "expect_moves": []
+    },
+    {
+      "name": "这次没测到 IP：ips 不变",
+      "regions": [
+        {
+          "loc": "US",
+          "at": "2026-01-01T00:00:00Z",
+          "times": 1,
+          "ip": "9.9.9.9",
+          "ips": [
+            "9.9.9.9",
+            "7.7.7.7"
+          ]
+        }
+      ],
+      "calls": [
+        {
+          "loc": "US",
+          "reg": {
+            "org": "New ISP"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "loc": "US",
+          "times": 2,
+          "ip": "9.9.9.9",
+          "ips": [
+            "9.9.9.9",
+            "7.7.7.7"
+          ],
+          "org": "New ISP"
+        }
+      ],
+      "expect_moves": []
+    },
+    {
+      "name": "最多留 6 个",
+      "regions": [],
+      "calls": [
+        {
+          "loc": "JP",
+          "reg": {
+            "ip": "10.0.0.1"
+          }
+        },
+        {
+          "loc": "JP",
+          "reg": {
+            "ip": "10.0.0.2"
+          }
+        },
+        {
+          "loc": "JP",
+          "reg": {
+            "ip": "10.0.0.3"
+          }
+        },
+        {
+          "loc": "JP",
+          "reg": {
+            "ip": "10.0.0.4"
+          }
+        },
+        {
+          "loc": "JP",
+          "reg": {
+            "ip": "10.0.0.5"
+          }
+        },
+        {
+          "loc": "JP",
+          "reg": {
+            "ip": "10.0.0.6"
+          }
+        },
+        {
+          "loc": "JP",
+          "reg": {
+            "ip": "10.0.0.7"
+          }
+        },
+        {
+          "loc": "JP",
+          "reg": {
+            "ip": "10.0.0.8"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "loc": "JP",
+          "times": 8,
+          "ip": "10.0.0.8",
+          "ips": [
+            "10.0.0.8",
+            "10.0.0.7",
+            "10.0.0.6",
+            "10.0.0.5",
+            "10.0.0.4",
+            "10.0.0.3"
+          ]
+        }
+      ],
+      "expect_moves": []
+    },
+    {
+      "name": "换了地区：新地区在前，各记各的",
+      "regions": [],
+      "calls": [
+        {
+          "loc": "SG",
+          "reg": {
+            "ip": "1.1.1.1"
+          }
+        },
+        {
+          "loc": "US",
+          "reg": {
+            "ip": "2.2.2.2"
+          }
+        }
+      ],
+      "expect": [
+        {
+          "loc": "US",
+          "times": 1,
+          "ip": "2.2.2.2",
+          "ips": [
+            "2.2.2.2"
+          ]
+        },
+        {
+          "loc": "SG",
+          "times": 1,
+          "ip": "1.1.1.1",
+          "ips": [
+            "1.1.1.1"
+          ]
+        }
+      ],
+      "expect_moves": [
+        {
+          "from": "SG",
+          "to": "US"
+        }
+      ]
+    },
+    {
+      "name": "同一个地区再记：不算换",
+      "regions": [],
+      "calls": [
+        {
+          "loc": "SG",
+          "reg": null
+        },
+        {
+          "loc": "SG",
+          "reg": null
+        }
+      ],
+      "expect": [
+        {
+          "loc": "SG",
+          "times": 2
+        }
+      ],
+      "expect_moves": []
+    },
+    {
+      "name": "来回换：每次都记，新的在前",
+      "regions": [],
+      "calls": [
+        {
+          "loc": "SG",
+          "reg": null
+        },
+        {
+          "loc": "US",
+          "reg": null
+        },
+        {
+          "loc": "SG",
+          "reg": null
+        }
+      ],
+      "expect": [
+        {
+          "loc": "SG",
+          "times": 2
+        },
+        {
+          "loc": "US",
+          "times": 1
+        }
+      ],
+      "expect_moves": [
+        {
+          "from": "US",
+          "to": "SG"
+        },
+        {
+          "from": "SG",
+          "to": "US"
+        }
+      ]
+    },
+    {
+      "name": "接着老记录记：最前面那条是上次用的地区，它的时间记成 last_at",
+      "regions": [
+        {
+          "loc": "JP",
+          "at": "2026-12-01T00:00:00+00:00",
+          "times": 3
+        },
+        {
+          "loc": "SG",
+          "at": "2026-11-20T00:00:00+00:00",
+          "times": 1
+        }
+      ],
+      "calls": [
+        {
+          "loc": "US",
+          "reg": null
+        }
+      ],
+      "expect_last_at": "2026-12-01T00:00:00+00:00",
+      "expect": [
+        {
+          "loc": "US",
+          "times": 1
+        },
+        {
+          "loc": "JP",
+          "times": 3
+        },
+        {
+          "loc": "SG",
+          "times": 1
+        }
+      ],
+      "expect_moves": [
+        {
+          "from": "JP",
+          "to": "US"
+        }
+      ]
+    },
+    {
+      "name": "换地区最多留 20 次：旧的挤掉",
+      "regions": [
+        {
+          "loc": "SG",
+          "at": "2026-12-01T00:00:00+00:00",
+          "times": 1
+        }
+      ],
+      "moves": [
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "TW",
+          "to": "SG"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "at": "2026-12-01T00:00:00+00:00",
+          "from": "JP",
+          "to": "TW"
+        }
+      ],
+      "calls": [
+        {
+          "loc": "US",
+          "reg": null
+        }
+      ],
+      "expect": [
+        {
+          "loc": "US",
+          "times": 1
+        },
+        {
+          "loc": "SG",
+          "times": 1
+        }
+      ],
+      "expect_moves": [
+        {
+          "from": "SG",
+          "to": "US"
+        },
+        {
+          "from": "TW",
+          "to": "SG"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        },
+        {
+          "from": "JP",
+          "to": "TW"
+        }
+      ]
+    }
+  ],
+  "moves_keep": 20
+}

@@ -1,0 +1,697 @@
+{
+  "_说明": "Windows 的时区名（tzutil /g 给的，比如 China Standard Time）用在哪些国家 / 地区：Windows 上没有 tzdata 的 zone1970.tab，“系统时区和出口地区不一致”靠这张表认国家。zones 取自 Unicode CLDR 的 windowsZones.xml（version 是它对应的 tzdata 版本）：每个时区主要对应的那个国家在前（判断“指向哪”用它），其余按字母排；Pacific Standard Time 另外补了 CA（温哥华 2026 年才分出去）。cam.py 的 WINDOWS_ZONES 和 Rust 的 health::WINDOWS_ZONES 是同一张表，两边都要和 zones 完全一样；cases 是 windows_zone_countries 的输入和结果（不认识的名字、IANA 名字给空列表；_dstoff 后缀是关了夏令时调整，照样认）。",
+  "version": "2021a",
+  "zones": {
+    "AUS Central Standard Time": [
+      "AU"
+    ],
+    "AUS Eastern Standard Time": [
+      "AU"
+    ],
+    "Afghanistan Standard Time": [
+      "AF"
+    ],
+    "Alaskan Standard Time": [
+      "US"
+    ],
+    "Alberta Standard Time": [
+      "CA"
+    ],
+    "Aleutian Standard Time": [
+      "US"
+    ],
+    "Altai Standard Time": [
+      "RU"
+    ],
+    "Arab Standard Time": [
+      "SA",
+      "BH",
+      "KW",
+      "QA",
+      "YE"
+    ],
+    "Arabian Standard Time": [
+      "AE",
+      "OM"
+    ],
+    "Arabic Standard Time": [
+      "IQ"
+    ],
+    "Argentina Standard Time": [
+      "AR"
+    ],
+    "Astrakhan Standard Time": [
+      "RU"
+    ],
+    "Atlantic Standard Time": [
+      "CA",
+      "BM",
+      "GL"
+    ],
+    "Aus Central W. Standard Time": [
+      "AU"
+    ],
+    "Azerbaijan Standard Time": [
+      "AZ"
+    ],
+    "Azores Standard Time": [
+      "PT",
+      "GL"
+    ],
+    "Bahia Standard Time": [
+      "BR"
+    ],
+    "Bangladesh Standard Time": [
+      "BD",
+      "BT"
+    ],
+    "Belarus Standard Time": [
+      "BY"
+    ],
+    "Bougainville Standard Time": [
+      "PG"
+    ],
+    "British Columbia Standard Time": [
+      "CA"
+    ],
+    "Canada Central Standard Time": [
+      "CA"
+    ],
+    "Cape Verde Standard Time": [
+      "CV"
+    ],
+    "Caucasus Standard Time": [
+      "AM"
+    ],
+    "Cen. Australia Standard Time": [
+      "AU"
+    ],
+    "Central America Standard Time": [
+      "GT",
+      "BZ",
+      "CR",
+      "EC",
+      "HN",
+      "NI",
+      "SV"
+    ],
+    "Central Asia Standard Time": [
+      "KG",
+      "AQ",
+      "CN",
+      "IO"
+    ],
+    "Central Brazilian Standard Time": [
+      "BR"
+    ],
+    "Central Europe Standard Time": [
+      "HU",
+      "AL",
+      "CZ",
+      "ME",
+      "RS",
+      "SI",
+      "SK"
+    ],
+    "Central European Standard Time": [
+      "PL",
+      "BA",
+      "HR",
+      "MK"
+    ],
+    "Central Pacific Standard Time": [
+      "SB",
+      "AQ",
+      "FM",
+      "NC",
+      "VU"
+    ],
+    "Central Standard Time": [
+      "US",
+      "CA",
+      "MX"
+    ],
+    "Central Standard Time (Mexico)": [
+      "MX"
+    ],
+    "Chatham Islands Standard Time": [
+      "NZ"
+    ],
+    "China Standard Time": [
+      "CN",
+      "HK",
+      "MO"
+    ],
+    "Cuba Standard Time": [
+      "CU"
+    ],
+    "Dateline Standard Time": [],
+    "E. Africa Standard Time": [
+      "KE",
+      "AQ",
+      "DJ",
+      "ER",
+      "ET",
+      "KM",
+      "MG",
+      "SO",
+      "TZ",
+      "UG",
+      "YT"
+    ],
+    "E. Australia Standard Time": [
+      "AU"
+    ],
+    "E. Europe Standard Time": [
+      "MD"
+    ],
+    "E. South America Standard Time": [
+      "BR"
+    ],
+    "Easter Island Standard Time": [
+      "CL"
+    ],
+    "Eastern Standard Time": [
+      "US",
+      "BS",
+      "CA"
+    ],
+    "Eastern Standard Time (Mexico)": [
+      "MX"
+    ],
+    "Egypt Standard Time": [
+      "EG"
+    ],
+    "Ekaterinburg Standard Time": [
+      "RU"
+    ],
+    "FLE Standard Time": [
+      "UA",
+      "AX",
+      "BG",
+      "EE",
+      "FI",
+      "LT",
+      "LV"
+    ],
+    "Fiji Standard Time": [
+      "FJ"
+    ],
+    "GMT Standard Time": [
+      "GB",
+      "ES",
+      "FO",
+      "GG",
+      "IE",
+      "IM",
+      "JE",
+      "PT"
+    ],
+    "GTB Standard Time": [
+      "RO",
+      "CY",
+      "GR"
+    ],
+    "Georgian Standard Time": [
+      "GE"
+    ],
+    "Greenland Standard Time": [
+      "GL"
+    ],
+    "Greenwich Standard Time": [
+      "IS",
+      "BF",
+      "CI",
+      "GH",
+      "GL",
+      "GM",
+      "GN",
+      "GW",
+      "LR",
+      "ML",
+      "MR",
+      "SH",
+      "SL",
+      "SN",
+      "TG"
+    ],
+    "Haiti Standard Time": [
+      "HT"
+    ],
+    "Hawaiian Standard Time": [
+      "US",
+      "CK",
+      "PF"
+    ],
+    "India Standard Time": [
+      "IN"
+    ],
+    "Iran Standard Time": [
+      "IR"
+    ],
+    "Israel Standard Time": [
+      "IL"
+    ],
+    "Jordan Standard Time": [
+      "JO"
+    ],
+    "Kaliningrad Standard Time": [
+      "RU"
+    ],
+    "Korea Standard Time": [
+      "KR"
+    ],
+    "Libya Standard Time": [
+      "LY"
+    ],
+    "Line Islands Standard Time": [
+      "KI"
+    ],
+    "Lord Howe Standard Time": [
+      "AU"
+    ],
+    "Magadan Standard Time": [
+      "RU"
+    ],
+    "Magallanes Standard Time": [
+      "CL"
+    ],
+    "Manitoba Standard Time": [
+      "CA"
+    ],
+    "Marquesas Standard Time": [
+      "PF"
+    ],
+    "Mauritius Standard Time": [
+      "MU",
+      "RE",
+      "SC"
+    ],
+    "Middle East Standard Time": [
+      "LB"
+    ],
+    "Montevideo Standard Time": [
+      "UY"
+    ],
+    "Morocco Standard Time": [
+      "MA",
+      "EH"
+    ],
+    "Mountain Standard Time": [
+      "US",
+      "CA",
+      "MX"
+    ],
+    "Mountain Standard Time (Mexico)": [
+      "MX"
+    ],
+    "Myanmar Standard Time": [
+      "MM",
+      "CC"
+    ],
+    "N. Central Asia Standard Time": [
+      "RU"
+    ],
+    "Namibia Standard Time": [
+      "NA"
+    ],
+    "Nepal Standard Time": [
+      "NP"
+    ],
+    "New Zealand Standard Time": [
+      "NZ",
+      "AQ"
+    ],
+    "Newfoundland Standard Time": [
+      "CA"
+    ],
+    "Norfolk Standard Time": [
+      "NF"
+    ],
+    "North Asia East Standard Time": [
+      "RU"
+    ],
+    "North Asia Standard Time": [
+      "RU"
+    ],
+    "North Korea Standard Time": [
+      "KP"
+    ],
+    "Omsk Standard Time": [
+      "RU"
+    ],
+    "Pacific SA Standard Time": [
+      "CL"
+    ],
+    "Pacific Standard Time": [
+      "US",
+      "CA"
+    ],
+    "Pacific Standard Time (Mexico)": [
+      "MX"
+    ],
+    "Pakistan Standard Time": [
+      "PK"
+    ],
+    "Paraguay Standard Time": [
+      "PY"
+    ],
+    "Qyzylorda Standard Time": [
+      "KZ"
+    ],
+    "Romance Standard Time": [
+      "FR",
+      "BE",
+      "DK",
+      "ES"
+    ],
+    "Russia Time Zone 10": [
+      "RU"
+    ],
+    "Russia Time Zone 11": [
+      "RU"
+    ],
+    "Russia Time Zone 3": [
+      "RU"
+    ],
+    "Russian Standard Time": [
+      "RU",
+      "UA"
+    ],
+    "SA Eastern Standard Time": [
+      "GF",
+      "AQ",
+      "BR",
+      "FK",
+      "SR"
+    ],
+    "SA Pacific Standard Time": [
+      "CO",
+      "BR",
+      "CA",
+      "EC",
+      "JM",
+      "KY",
+      "PA",
+      "PE"
+    ],
+    "SA Western Standard Time": [
+      "BO",
+      "AG",
+      "AI",
+      "AW",
+      "BB",
+      "BL",
+      "BQ",
+      "BR",
+      "CA",
+      "CW",
+      "DM",
+      "DO",
+      "GD",
+      "GP",
+      "GY",
+      "KN",
+      "LC",
+      "MF",
+      "MQ",
+      "MS",
+      "PR",
+      "SX",
+      "TT",
+      "VC",
+      "VG",
+      "VI"
+    ],
+    "SE Asia Standard Time": [
+      "TH",
+      "AQ",
+      "CX",
+      "ID",
+      "KH",
+      "LA",
+      "VN"
+    ],
+    "Saint Pierre Standard Time": [
+      "PM"
+    ],
+    "Sakhalin Standard Time": [
+      "RU"
+    ],
+    "Samoa Standard Time": [
+      "WS"
+    ],
+    "Sao Tome Standard Time": [
+      "ST"
+    ],
+    "Saratov Standard Time": [
+      "RU"
+    ],
+    "Singapore Standard Time": [
+      "SG",
+      "BN",
+      "ID",
+      "MY",
+      "PH"
+    ],
+    "South Africa Standard Time": [
+      "ZA",
+      "BI",
+      "BW",
+      "CD",
+      "LS",
+      "MW",
+      "MZ",
+      "RW",
+      "SZ",
+      "ZM",
+      "ZW"
+    ],
+    "South Sudan Standard Time": [
+      "SS"
+    ],
+    "Sri Lanka Standard Time": [
+      "LK"
+    ],
+    "Sudan Standard Time": [
+      "SD"
+    ],
+    "Syria Standard Time": [
+      "SY"
+    ],
+    "Taipei Standard Time": [
+      "TW"
+    ],
+    "Tasmania Standard Time": [
+      "AU"
+    ],
+    "Tocantins Standard Time": [
+      "BR"
+    ],
+    "Tokyo Standard Time": [
+      "JP",
+      "ID",
+      "PW",
+      "TL"
+    ],
+    "Tomsk Standard Time": [
+      "RU"
+    ],
+    "Tonga Standard Time": [
+      "TO"
+    ],
+    "Transbaikal Standard Time": [
+      "RU"
+    ],
+    "Turkey Standard Time": [
+      "TR"
+    ],
+    "Turks And Caicos Standard Time": [
+      "TC"
+    ],
+    "US Eastern Standard Time": [
+      "US"
+    ],
+    "US Mountain Standard Time": [
+      "US",
+      "CA",
+      "MX"
+    ],
+    "UTC": [],
+    "UTC+12": [
+      "KI",
+      "MH",
+      "NR",
+      "TV",
+      "UM",
+      "WF"
+    ],
+    "UTC+13": [
+      "KI",
+      "TK"
+    ],
+    "UTC-02": [
+      "BR",
+      "GS"
+    ],
+    "UTC-08": [
+      "PN"
+    ],
+    "UTC-09": [
+      "PF"
+    ],
+    "UTC-11": [
+      "AS",
+      "NU",
+      "UM"
+    ],
+    "Ulaanbaatar Standard Time": [
+      "MN"
+    ],
+    "Venezuela Standard Time": [
+      "VE"
+    ],
+    "Vladivostok Standard Time": [
+      "RU"
+    ],
+    "Volgograd Standard Time": [
+      "RU"
+    ],
+    "W. Australia Standard Time": [
+      "AU"
+    ],
+    "W. Central Africa Standard Time": [
+      "NG",
+      "AO",
+      "BJ",
+      "CD",
+      "CF",
+      "CG",
+      "CM",
+      "DZ",
+      "GA",
+      "GQ",
+      "NE",
+      "TD",
+      "TN"
+    ],
+    "W. Europe Standard Time": [
+      "DE",
+      "AD",
+      "AT",
+      "CH",
+      "GI",
+      "IT",
+      "LI",
+      "LU",
+      "MC",
+      "MT",
+      "NL",
+      "NO",
+      "SE",
+      "SJ",
+      "SM",
+      "VA"
+    ],
+    "W. Mongolia Standard Time": [
+      "MN"
+    ],
+    "West Asia Standard Time": [
+      "UZ",
+      "AQ",
+      "KZ",
+      "MV",
+      "TF",
+      "TJ",
+      "TM"
+    ],
+    "West Bank Standard Time": [
+      "PS"
+    ],
+    "West Pacific Standard Time": [
+      "PG",
+      "AQ",
+      "FM",
+      "GU",
+      "MP"
+    ],
+    "Yakutsk Standard Time": [
+      "RU"
+    ],
+    "Yukon Standard Time": [
+      "CA"
+    ]
+  },
+  "cases": [
+    {
+      "zone": "China Standard Time",
+      "expect": [
+        "CN",
+        "HK",
+        "MO"
+      ]
+    },
+    {
+      "zone": "Russian Standard Time",
+      "expect": [
+        "RU",
+        "UA"
+      ]
+    },
+    {
+      "zone": "Taipei Standard Time",
+      "expect": [
+        "TW"
+      ]
+    },
+    {
+      "zone": "Singapore Standard Time",
+      "expect": [
+        "SG",
+        "BN",
+        "ID",
+        "MY",
+        "PH"
+      ]
+    },
+    {
+      "zone": "Pacific Standard Time",
+      "expect": [
+        "US",
+        "CA"
+      ]
+    },
+    {
+      "zone": "Pacific Standard Time_dstoff",
+      "expect": [
+        "US",
+        "CA"
+      ]
+    },
+    {
+      "zone": " Tokyo Standard Time ",
+      "expect": [
+        "JP",
+        "ID",
+        "PW",
+        "TL"
+      ]
+    },
+    {
+      "zone": "UTC",
+      "expect": []
+    },
+    {
+      "zone": "Asia/Shanghai",
+      "expect": []
+    },
+    {
+      "zone": "No Such Standard Time",
+      "expect": []
+    },
+    {
+      "zone": "",
+      "expect": []
+    }
+  ]
+}

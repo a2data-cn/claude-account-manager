@@ -264,6 +264,7 @@ import getpass
 import glob
 import hashlib
 import io
+import itertools
 import shlex
 import math
 import platform
@@ -3087,6 +3088,7 @@ def clear_region_history(store):
         data.pop("risk_log", None)  # 分数变化的说明里带着出口地区，一起清
         for a in data["accounts"]:
             a.pop("regions", None)
+            a.pop("region_moves", None)
         store.save(data)
     return privacy_view(store)
 
@@ -5564,20 +5566,310 @@ def _when(iso):
     return t.astimezone().strftime("%Y-%m-%d %H:%M") if t else "–"
 
 
+DIAG_USAGE_DAYS = 7   # 诊断里“出事前怎么用的”往前看几天
+DIAG_NEAR_HOURS = 24  # 别的号在这个号出事前后多少小时内也出了事，算“同一段时间出事”
+DIAG_HEAD_LINES = 40  # 找会话入口（entrypoint）时每份记录最多读开头几行
+ENTRYPOINT_NAMES = {  # Claude Code 记录里的 entrypoint：这个会话是从哪儿开的
+    "cli": "命令行（人在终端里用）", "sdk-cli": "脚本自动跑（claude -p）", "sdk-ts": "程序调用（TypeScript Agent SDK）",
+    "sdk-py": "程序调用（Python Agent SDK）", "claude-vscode": "VS Code 插件", "claude-jetbrains": "JetBrains 插件",
+    "claude-desktop": "Claude 桌面版", "mcp": "被别的程序当 MCP 服务调用"}
+
+
+def entrypoint_name(e):
+    return ENTRYPOINT_NAMES.get(e) or (f"其他（{e}）" if e else "看不出来（老版本 Claude Code 没记）")
+
+
+def _session_heads(since, want):
+    """这些会话是从哪儿开的（entrypoint：命令行、claude -p、SDK、IDE 插件）、用的哪个版本的 Claude Code。
+    每份记录只读开头几行里的这两个字段，不碰对话内容。返回 {会话 id: (entrypoint, version)}。"""
+    out = {}
+    root = os.path.join(claude_config_dir(), "projects")
+    for path in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
+        try:
+            if dt.datetime.fromtimestamp(os.path.getmtime(path), dt.timezone.utc) < since:
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in itertools.islice(f, DIAG_HEAD_LINES):
+                    if '"entrypoint"' not in line and '"version"' not in line:
+                        continue
+                    try:
+                        j = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(j, dict) or not (j.get("entrypoint") or j.get("version")):
+                        continue
+                    sid = j.get("sessionId") or os.path.splitext(os.path.basename(path))[0]
+                    if sid in want and sid not in out:
+                        out[sid] = (j.get("entrypoint"), j.get("version"))
+                    break
+        except OSError:
+            continue
+    return out
+
+
+def usage_before(data, acc, end, days=DIAG_USAGE_DAYS):
+    """出事前（没出过事就是现在之前）days 天，这个号在这台电脑的 Claude Code 里是怎么用的：每天多少、几个会话、
+    同一个小时里最多几个会话一起用、最长连着用了几个小时、半夜用没用、从哪儿用的（命令行 / 脚本 / SDK / IDE 插件）、
+    最后一次用是什么时候。只看本机记录里的时间、模型、用量和入口，不看对话内容；按 cam 的切换记录把记录归到号上。"""
+    if acc.get("kind") != "claude_code":
+        return {"supported": False}
+    start = end - dt.timedelta(days=days)
+    owner_of = owner_finder(data)
+    days_, hours, sess, last = {}, {}, set(), None
+    night = {"messages": 0, "days": set()}
+    total = _usage_rec()
+    for ts, model, u, sid in local_events(start, sessions=True):
+        if ts > end or owner_of(ts) != acc["id"]:
+            continue
+        lt = ts.astimezone()
+        cost = message_cost(model, u) or 0.0
+        day = days_.setdefault(lt.date().isoformat(), {"rec": _usage_rec(), "sessions": set(), "models": {}})
+        _usage_add(day["rec"], u, cost)
+        _usage_add(total, u, cost)
+        day["sessions"].add(sid)
+        day["models"][model or "unknown"] = day["models"].get(model or "unknown", 0) + 1
+        hours.setdefault(lt.replace(minute=0, second=0, microsecond=0), set()).add(sid)
+        sess.add(sid)
+        if lt.hour < 6:
+            night["messages"] += 1
+            night["days"].add(lt.date())
+        if last is None or ts > last[0]:
+            last = (ts, model)
+    tok = lambda r: r["input"] + r["output"] + r["cache_write"] + r["cache_read"]  # noqa: E731
+    peak = max(hours.items(), key=lambda kv: (len(kv[1]), kv[0]), default=None)
+    run, best = None, None  # 最长连着几个小时都有用量：[起点, 小时数]
+    for h in sorted(hours):
+        run = [run[0], run[1] + 1] if run and h - run[0] == dt.timedelta(hours=run[1]) else [h, 1]
+        if best is None or run[1] > best[1]:
+            best = list(run)
+    heads = _session_heads(start, sess) if sess else {}
+    entry, versions = {}, set()
+    for sid in sess:
+        e, v = heads.get(sid, (None, None))
+        entry[e] = entry.get(e, 0) + 1
+        if v:
+            versions.add(v)
+    return {
+        "supported": True, "start": start.isoformat(), "end": end.isoformat(), "days": days,
+        "messages": total["messages"], "tokens": tok(total), "output": total["output"], "cost_usd": round(total["cost_usd"], 2),
+        "sessions": len(sess),
+        "per_day": [{"date": d, "messages": v["rec"]["messages"], "tokens": tok(v["rec"]), "output": v["rec"]["output"],
+                     "cost_usd": round(v["rec"]["cost_usd"], 2), "sessions": len(v["sessions"]),
+                     "models": sorted(v["models"], key=lambda m: -v["models"][m])} for d, v in sorted(days_.items())],
+        "peak_sessions": len(peak[1]) if peak else 0, "peak_at": peak[0].isoformat() if peak else None,
+        "longest_hours": best[1] if best else 0, "longest_from": best[0].isoformat() if best else None,
+        "night_messages": night["messages"], "night_days": len(night["days"]),
+        "last_at": last[0].isoformat() if last else None, "last_model": last[1] if last else None,
+        "entrypoints": [{"entrypoint": e, "name": entrypoint_name(e), "sessions": n}
+                        for e, n in sorted(entry.items(), key=lambda kv: (-kv[1], kv[0] or "~"))],
+        "versions": sorted(versions, key=lambda v: _version_key(v) or (0, 0, 0)),
+    }
+
+
+def account_ips(acc):
+    """这个号用过的出口 IP：用过的出口（每个地区最近几个）、出事时的出口、出事后重测的出口。"""
+    ips = set()
+    for r in acc.get("regions") or []:
+        ips.update(x for x in [r.get("ip")] + list(r.get("ips") or []) if isinstance(x, str) and x)
+    for inc in acc.get("incidents") or []:
+        for reg in (inc.get("region"), inc.get("region_after")):
+            if isinstance(reg, dict) and isinstance(reg.get("ip"), str) and reg["ip"]:
+                ips.add(reg["ip"])
+    return ips
+
+
+def _ip_sort(ip):
+    try:
+        import ipaddress
+        a = ipaddress.ip_address(ip)
+        return (a.version, int(a))
+    except ValueError:
+        return (9, 0)
+
+
+def related_accounts(data, acc, pubs=None):
+    """和这个号用过同一个出口 IP、或者在它出事前后 DIAG_NEAR_HOURS 小时内也出了事的别的号。
+    给诊断看是不是几个号一起被关联了：events 是这几个号（含它自己）出过的事按时间排，first 是最先出事的那条。
+    只用本机记下的，不联网。pubs 是 public_state 里的账号（看现在的状态），没给就不写。"""
+    mine = account_ips(acc)
+    incs = acc.get("incidents") or []
+    t0 = parse_iso(incs[0].get("at")) if incs else None
+    near = dt.timedelta(hours=DIAG_NEAR_HOURS)
+    state = {p["id"]: p.get("health") or {} for p in pubs or []}
+    rows = []
+    events = [{"id": acc["id"], "label": acc.get("label"), "at": i["at"], "kind": i.get("kind"), "this": True}
+              for i in incs if parse_iso(i.get("at"))]
+    for a in data.get("accounts") or []:
+        if a["id"] == acc["id"]:
+            continue
+        shared = sorted(mine & account_ips(a), key=_ip_sort)
+        theirs = [i for i in a.get("incidents") or [] if parse_iso(i.get("at"))]
+        close = [i for i in theirs if t0 and abs(parse_iso(i["at"]) - t0) <= near]
+        if not shared and not close:
+            continue
+        h = state.get(a["id"])
+        rows.append({"id": a["id"], "label": a.get("label"), "shared_ips": shared, "near": bool(close),
+                     "incidents": [{"at": i["at"], "kind": i.get("kind"), "near": i in close} for i in theirs[:3]],
+                     "health": {"level": h.get("level"), "issues": [i["text"] for i in h.get("issues") or []
+                                                                    if i.get("level") == "error"]} if h else None})
+        events += [{"id": a["id"], "label": a.get("label"), "at": i["at"], "kind": i.get("kind"), "this": False} for i in theirs]
+    if t0:  # 只看这个号出事前后一周里的：太早的事和这次多半没关系
+        events = [e for e in events if abs(parse_iso(e["at"]) - t0) <= dt.timedelta(days=7)]
+    events.sort(key=lambda e: parse_iso(e["at"]))
+    multi = len({e["id"] for e in events}) > 1
+    rows.sort(key=lambda r: (not r["shared_ips"] and not r["near"], min((parse_iso(i["at"]) for i in r["incidents"]),
+                                                                         default=dt.datetime.max.replace(tzinfo=dt.timezone.utc))))
+    return {"ips": sorted(mine, key=_ip_sort), "accounts": rows, "events": events, "first": events[0] if multi else None}
+
+
+DIAG_PEAK_SESSIONS = 3    # 同一个小时里这么多个会话一起用，诊断里算疑点
+DIAG_NONSTOP_HOURS = 12   # 连着这么多个小时都在用，算疑点
+DIAG_NIGHT_DAYS = 3       # 这么多天半夜（0–6 点）都在用，算疑点
+DIAG_SHARED_ACCOUNTS = 3  # 同一个出口 IP 上用过这么多个号（含自己），算疑点；共用的号里有也出过事的，两个就算
+RISKY_IP_TYPES = ("hosting", "proxy", "tor")
+SCRIPT_ENTRYPOINTS = ("sdk-cli", "sdk-ts", "sdk-py")
+
+
+def red_flags(rep):
+    """诊断报告里的“疑点”：把 cam 已经记下的东西里不对劲的地方直接点出来，每条 {"key", "flag": 一句话, "detail": 细节}。
+    只用报告里已有的记录（用过的出口、换地区的记录、出事现场、同出口的号、本机用量），不联网、不另外探测；
+    只说看到了什么：具体因为哪一条被处理的只有 Anthropic 知道。"""
+    out = []
+
+    def add(key, flag, detail):
+        out.append({"key": key, "flag": flag, "detail": detail})
+
+    regs = [r for r in rep.get("regions") or [] if isinstance(r, dict) and r.get("loc")]
+    moves = [m for m in rep.get("region_moves") or [] if isinstance(m, dict) and m.get("from") and m.get("to")]
+    inc = (rep.get("incidents") or [None])[0] or {}
+    inc_reg, inc_after = inc.get("region") or {}, inc.get("region_after") or {}
+    t0 = parse_iso(inc.get("at"))
+    name = lambda loc: region_name(loc) or loc  # noqa: E731
+    day = lambda iso: _when(iso)[:10]  # noqa: E731
+
+    # 1. 出口到过不支持的地区
+    bad = [r for r in regs if region_status(r["loc"]) == "unsupported"]
+    if bad:
+        add("unsupported_region", "出口到过不在支持名单里的地区：" + "、".join(region_label(r["loc"]) for r in bad),
+            "；".join(f"{name(r['loc'])} {r.get('times') or 1} 次，最近 {_when(r.get('at'))}" for r in bad)
+            + "。Anthropic 只在公布的支持国家和地区提供服务")
+
+    # 2. 在几个国家 / 地区用过，来回换没换、最快多久换一次
+    locs = list(dict.fromkeys(r["loc"] for r in regs))
+    if len(locs) > 1:
+        detail = "；".join(f"{name(r['loc'])} {day(r.get('first_at') or r.get('at'))} 到 {day(r.get('at'))}、{r.get('times') or 1} 次" for r in regs)
+        if moves:
+            pairs = {(m["from"], m["to"]) for m in moves}
+            back = sorted({tuple(sorted(p)) for p in pairs if (p[1], p[0]) in pairs})
+            detail += f"。最近记下 {len(moves)} 次换地区"
+            if back:
+                detail += "，来回换的有 " + "、".join(f"{name(a)} ⇄ {name(b)}" for a, b in back)
+            gaps = [(parse_iso(m["at"]) - parse_iso(m["last_at"]), m) for m in moves if parse_iso(m.get("at")) and parse_iso(m.get("last_at"))]
+            if gaps:
+                gap, m = min(gaps, key=lambda g: g[0])
+                detail += (f"；最快的一次：{_when(m['last_at'])} 还在{name(m['from'])}，{_when(m['at'])} 已经在{name(m['to'])}，"
+                           f"隔了 {fmt_span(gap.total_seconds())}")
+        else:  # 老记录没有逐次记：两个地区用的时间段有交叉，说明中间来回换过
+            def span(r):
+                return parse_iso(r.get("first_at") or r.get("at")), parse_iso(r.get("at"))
+            crossed = [(a, b) for i, a in enumerate(regs) for b in regs[i + 1:]
+                       if all(span(a)) and all(span(b)) and span(a)[0] < span(b)[1] and span(b)[0] < span(a)[1]]
+            if crossed:
+                detail += "。" + "、".join(f"{name(a['loc'])}和{name(b['loc'])}" for a, b in crossed) + "的时间段有交叉，中间来回换过"
+        add("multi_region", f"这个号在 {len(locs)} 个国家 / 地区用过：" + "、".join(region_label(x) for x in locs),
+            detail + "。同一个账号在几个地区之间换（出差、VPN、多人共用）是常见的风控触发点")
+
+    # 3. 出事前刚换过地区、出事时的出口不是平时用的、出事前后出口换了地区
+    if t0:
+        recent = [m for m in moves if parse_iso(m.get("at")) and dt.timedelta(0) <= t0 - parse_iso(m["at"]) <= dt.timedelta(hours=DIAG_NEAR_HOURS)]
+        if recent:
+            add("moved_before_incident", f"出事前 {DIAG_NEAR_HOURS} 小时内换过 {len(recent)} 次地区",
+                "；".join(f"{_when(m['at'])} {name(m['from'])} → {name(m['to'])}" for m in recent))
+    usual = max(regs, key=lambda r: r.get("times") or 0, default=None)
+    if inc_reg.get("loc") and usual and usual["loc"] != inc_reg["loc"]:
+        add("incident_exit", f"出事时出口在{name(inc_reg['loc'])}，这个号平时主要在{name(usual['loc'])}用",
+            f"用过的出口里{name(usual['loc'])}次数最多（{usual.get('times') or 1} 次），出事时记下的出口是 "
+            + " ".join(x for x in (region_label(inc_reg["loc"]), inc_reg.get("ip")) if x))
+    if inc_reg.get("loc") and inc_after.get("loc") and inc_after["loc"] != inc_reg["loc"]:
+        add("exit_changed", f"出事前后出口换了地区：{name(inc_reg['loc'])} → {name(inc_after['loc'])}",
+            "出事时记下的出口是 " + " ".join(x for x in (region_label(inc_reg["loc"]), inc_reg.get("ip")) if x)
+            + "，出事后重测是 " + " ".join(x for x in (region_label(inc_after["loc"]), inc_after.get("ip")) if x))
+
+    # 4. 机房 / 代理一类的出口
+    seen, rows = set(), []
+    for where, r in [("出事时", inc_reg), ("出事后重测", inc_after)] + [("", r) for r in regs]:
+        if r.get("ip_type") in RISKY_IP_TYPES:
+            k = r.get("ip") or (r.get("loc"), r["ip_type"])
+            if k not in seen:
+                seen.add(k)
+                rows.append((where, r))
+    if rows:
+        kinds = list(dict.fromkeys(IP_TYPE_NAMES[r["ip_type"]] for _, r in rows))
+        add("ip_type", f"出事时的出口是{IP_TYPE_NAMES[inc_reg['ip_type']]}" if inc_reg.get("ip_type") in RISKY_IP_TYPES
+            else "用过的出口里有：" + "、".join(kinds),
+            "；".join((where + "：" if where else "") + " ".join(x for x in (region_label(r.get("loc")), r.get("ip")) if x)
+                      + f"（{r.get('org') or '运营商未知'}，{IP_TYPE_NAMES[r['ip_type']]}）" for where, r in rows)
+            + "。这类出口通常被当作 VPN / 代理流量看待")
+
+    # 5. 同一个出口 IP 上的号
+    shared = [r for r in (rep.get("related") or {}).get("accounts") or [] if r.get("shared_ips")]
+    hit = [r for r in shared if r.get("incidents")]
+    if hit or len(shared) + 1 >= DIAG_SHARED_ACCOUNTS:
+        ips = sorted({ip for r in shared for ip in r["shared_ips"]}, key=_ip_sort)
+        add("shared_ip", f"同一个出口 IP 上用过 {len(shared) + 1} 个号" + (f"，另外有 {len(hit)} 个也出过事" if hit else ""),
+            f"和{'、'.join('“' + str(r.get('label')) + '”' for r in shared)}共用过 {'、'.join(ips)}"
+            + ("；也出过事的：" + "、".join(f"“{r.get('label')}”" for r in hit) if hit else "")
+            + "。见下面“用过同一个出口 IP 的号”")
+
+    # 6. 用法：会话太多、不停、半夜、脚本
+    ub = rep.get("usage_before") or {}
+    if ub.get("supported") and ub.get("messages"):
+        if ub["peak_sessions"] >= DIAG_PEAK_SESSIONS:
+            add("parallel", f"同一个小时里 {ub['peak_sessions']} 个会话一起在用", f"{_when(ub['peak_at'])} 那个小时")
+        if ub["longest_hours"] >= DIAG_NONSTOP_HOURS:
+            add("nonstop", f"连着 {ub['longest_hours']} 个小时没停过", f"从 {_when(ub['longest_from'])} 起，每个小时都有用量")
+        if ub["night_days"] >= DIAG_NIGHT_DAYS:
+            add("night", f"{ub['night_days']} 天半夜（0–6 点）都在用", f"共 {ub['night_messages']} 条回复")
+        auto = [e for e in ub.get("entrypoints") or [] if e.get("entrypoint") in SCRIPT_ENTRYPOINTS]
+        if auto:
+            add("scripted", "有脚本 / 程序在自动跑", "、".join(f"{e['name']} {e['sessions']} 个会话" for e in auto))
+
+    # 7. 系统时区和出口对不上（出过事看出事那一刻的，没出过事看现在的）
+    cur = rep.get("env") or {}
+    env, loc = (inc.get("env") or {}, inc_reg.get("loc")) if inc else (cur, (rep.get("region") or {}).get("loc"))
+    tz = env.get("tz")
+    ccs = (env.get("tz_cc") or (cur.get("tz_cc") if cur.get("tz") == tz else None) or timezone_countries(tz)) if tz else []
+    if loc and ccs and loc not in ccs:
+        add("timezone", ("出事时" if inc else "") + f"系统时区 {tz} 指向{name(ccs[0])}，出口在{name(loc)}",
+            "时区指向不支持的地区。Anthropic 按人实际所在地判断，不按出口 IP" if region_status(ccs[0]) == "unsupported"
+            else "出差或者经过代理都会这样")
+    return out
+
+
 def account_diagnostic(store, data, key):
-    """一个账号的诊断报告（不含任何密钥）：资料和现在的问题、出问题时的现场、用过的出口、当前环境和全部风险项、最近切换、本机。"""
+    """一个账号的诊断报告（不含任何密钥）：资料和现在的问题、出了什么事（Anthropic 回的原话）、疑点（red_flags）、
+    出事前怎么用的、用过同一个出口 IP / 同一段时间出事的号、出问题时的现场、用过的出口和换地区的记录、
+    当前环境和全部风险项、最近切换、本机。"""
     acc = find_account(data, key)
-    pub = next(a for a in public_state(store, data)["accounts"] if a["id"] == acc["id"])
+    pubs = public_state(store, data)["accounts"]
+    pub = next(a for a in pubs if a["id"] == acc["id"])
     names = {a["id"]: a["label"] for a in data["accounts"]}
     risks = risk_items(data)
-    return {"generated_at": now_iso(), "cam_version": VERSION, "host": socket.gethostname(), "platform": platform.platform(),
-            "account": pub, "incidents": acc.get("incidents") or [], "regions": acc.get("regions") or [],
-            "region": region_view(data), "env": (data.get("region") or {}).get("env") or {},
-            "risks": [dict(r, points=risk_points(r)) for r in risks if r.get("kind") != "summary"], "risk_score": risk_score(risks),
-            "risk_log": risk_log_view(data, RISK_LOG_KEEP),
-            "status_page": data.get("status_page"), "sessions": session_count(), "pending_switch": pending_switch_view(data),
-            "switches": [{"at": e["at"], "to": names.get(e["id"], e["id"]), "this": e["id"] == acc["id"]}
-                         for e in data.get("switch_log", [])[-30:] if e.get("at")]}
+    incs = acc.get("incidents") or []
+    end = parse_iso(incs[0].get("at")) if incs else None
+    rep = {"generated_at": now_iso(), "cam_version": VERSION, "host": socket.gethostname(), "platform": platform.platform(),
+           "account": pub, "incidents": incs, "regions": acc.get("regions") or [],
+           "region_moves": acc.get("region_moves") or [],
+           "usage_before": dict(usage_before(data, acc, end or dt.datetime.now(dt.timezone.utc)), after_incident=bool(end)),
+           "related": related_accounts(data, acc, pubs),
+           "region": region_view(data), "env": (data.get("region") or {}).get("env") or {},
+           "risks": [dict(r, points=risk_points(r)) for r in risks if r.get("kind") != "summary"], "risk_score": risk_score(risks),
+           "risk_log": risk_log_view(data, RISK_LOG_KEEP),
+           "status_page": data.get("status_page"), "sessions": session_count(), "pending_switch": pending_switch_view(data),
+           "switches": [{"at": e["at"], "to": names.get(e["id"], e["id"]), "this": e["id"] == acc["id"]}
+                        for e in data.get("switch_log", [])[-30:] if e.get("at")]}
+    rep["red_flags"] = red_flags(rep)
+    return rep
 
 
 def diagnostic_filename(rep):
@@ -5677,11 +5969,71 @@ def diagnostic_text(rep):
         L.append(f"- 用量更新于 {_when(u['fetched_at'])}" + (f"，之后没取到：{u['error']}" if u.get("error") else ""))
     elif u.get("error"):
         L.append(f"- 用量没取到：{u['error']}")
+    rel = rep.get("related") or {}
+    kind_text = lambda k: HEALTH_TEXT.get(k, ("", k or "出了问题", ""))[1]  # noqa: E731
+    if rep["incidents"]:
+        inc = rep["incidents"][0]
+        L += ["", "## 出了什么事", f"- {_when(inc['at'])} {kind_text(inc.get('kind'))}"
+              + (f"（之前还出过 {len(rep['incidents']) - 1} 次，见下面“出问题时的现场”）" if len(rep["incidents"]) > 1 else ""),
+              f"- Anthropic 回的原话：{inc.get('error') or '没记下'}"]
+        n_ip = sum(1 for r in rel.get("accounts") or [] if r["shared_ips"] and r["near"])
+        n_near = sum(1 for r in rel.get("accounts") or [] if r["near"])
+        if n_near:
+            first = rel.get("first") or {}
+            same = ("，而且和这个号用过同一个出口 IP" if n_ip == n_near == 1 else "，都和这个号用过同一个出口 IP" if n_ip == n_near
+                    else f"，其中 {n_ip} 个和这个号用过同一个出口 IP" if n_ip else "")
+            L.append(f"- 前后 {DIAG_NEAR_HOURS} 小时内这台电脑上还有 {n_near} 个号也出了事{same}"
+                     + (f"；最先出事的是“{first.get('label')}”（{_when(first.get('at'))}）" if first else "") + "。见下面“用过同一个出口 IP 的号”")
+    flags = rep.get("red_flags") or []
+    L += ["", "## 疑点"]
+    L += [f"- **{f['flag']}**：{f['detail']}" for f in flags]
+    L.append("- 这些是 cam 在这台电脑上记到的不对劲的地方；具体因为哪一条被处理的只有 Anthropic 知道，以它发的邮件为准" if flags
+             else "- cam 记到的东西里没有明显不对劲的地方（只代表这台电脑上记到的）")
     L += ["", "## 现在的问题"]
     issues = (a.get("health") or {}).get("issues") or []
     L += [f"- [{ {'error': '异常', 'warn': '注意', 'info': '提示'}.get(i['level'], i['level'])}] {i['text']}"
           + (f"：{i['detail']}" if i.get("detail") and not str(i["detail"]).startswith(i["text"]) else "")
           + (f"\n  怎么办：{i['advice']}" if i.get("advice") else "") for i in issues] or ["- 没有发现问题"]
+    ub = rep.get("usage_before") or {}
+    if ub.get("supported"):
+        head = (f"出事前 {ub['days']} 天怎么用的（{_when(ub['start'])} 到出事）" if ub.get("after_incident")
+                else f"最近 {ub['days']} 天怎么用的")
+        L += ["", f"## {head}",
+              "- 只算这台电脑上的 Claude Code，按 cam 的切换记录归到这个号；只看时间、模型、用量和入口，不看对话内容"]
+        if not ub["messages"]:
+            L.append("- 这段时间本机没有这个号的记录：可能是在别的电脑上用的，或者记录已经被 Claude Code 清掉了（默认只留 30 天）")
+        else:
+            L.append(f"- 共 {ub['messages']} 条回复、{ub['sessions']} 个会话，{fmt_count(ub['tokens'])} token（含缓存读写；其中输出 {fmt_count(ub['output'])}），"
+                     f"按 API 价约 ${ub['cost_usd']:.2f}")
+            L.append("- 从哪儿用的：" + " · ".join(f"{e['name']} {e['sessions']} 个会话" for e in ub["entrypoints"])
+                     + (f" · Claude Code {'、'.join(ub['versions'])}" if ub.get("versions") else ""))
+            L.append(f"- 同一个小时里最多 {ub['peak_sessions']} 个会话一起用（{_when(ub['peak_at'])} 那个小时）")
+            L.append(f"- 最长连着 {ub['longest_hours']} 个小时都在用（从 {_when(ub['longest_from'])} 起）")
+            L.append(f"- 半夜 0–6 点：{ub['night_days']} 天有用，共 {ub['night_messages']} 条" if ub["night_messages"] else "- 半夜 0–6 点没用过")
+            t_last, t_end = parse_iso(ub["last_at"]), parse_iso(ub["end"])
+            L.append(f"- 最后一次用：{_when(ub['last_at'])}" + (f"，出事前 {fmt_span((t_end - t_last).total_seconds())}" if ub.get("after_incident") and t_last and t_end else "")
+                     + (f"（{ub['last_model']}）" if ub.get("last_model") else ""))
+            L.append("- 每天：")
+            L += [f"  - {d['date']}：{d['messages']} 条 · {d['sessions']} 个会话 · {fmt_count(d['tokens'])} token · ${d['cost_usd']:.2f}"
+                  + (f" · {'、'.join(d['models'][:3])}" if d["models"] else "") for d in ub["per_day"]]
+    L += ["", "## 用过同一个出口 IP 的号"]
+    L.append(f"- 这个号用过的出口 IP：{'、'.join(rel.get('ips') or []) or '还没有记录'}")
+    for r in rel.get("accounts") or []:
+        what = "；".join(f"{_when(i['at'])} {kind_text(i['kind'])}" + ("（前后脚）" if i["near"] else "") for i in r["incidents"]) or "没出过事"
+        first = rel.get("first") or {}
+        h = r.get("health")
+        now = ("" if not h else " · 现在：" + ("异常（" + "、".join(h["issues"]) + "）" if h.get("issues") else "正常"))
+        L.append(f"- {r['label']}：" + (f"共用过 {'、'.join(r['shared_ips'])}" if r["shared_ips"] else "没共用过出口")
+                 + f" · {what}" + (" · 最先出事" if first.get("id") == r["id"] else "") + now)
+    if not rel.get("accounts"):
+        L.append(f"- 这台电脑上没有别的号用过同样的出口 IP，前后 {DIAG_NEAR_HOURS} 小时内也没有别的号出事")
+    elif rel.get("first"):
+        f0 = rel["first"]
+        L.append("- 时间线：" + " → ".join(f"{_when(e['at'])} {e['label']} {kind_text(e['kind'])}" for e in rel["events"][:8]))
+        who = "就是这个号" if f0.get("this") else f"是“{f0.get('label')}”"
+        L.append(f"- 几个号前后脚出事，多半是被关联了（同一个出口 IP、同一台设备或同一种付款方式）。最先出事的{who}，"
+                 "先查它是因为什么：看它邮箱里 Anthropic 发的邮件")
+    L.append("- IP 是 cam 在号正在用、检测出口时记下的，没记到的对不上")
     L += ["", f"## 出问题时的现场（最近 {len(rep['incidents'])} 次）"]
     for inc in rep["incidents"]:
         L.append(f"- {_when(inc['at'])} {HEALTH_TEXT.get(inc['kind'], ('', inc['kind'], ''))[1]}：{inc.get('error') or ''}")
@@ -5700,7 +6052,21 @@ def diagnostic_text(rep):
         L.append("- 还没有记录（账号出问题那一刻才会记）")
     L += ["", "## 这个账号用过的出口"]
     L += [f"- {exit_line(r)} · 最近 {_when(r.get('at'))} · 首次 {_when(r.get('first_at') or r.get('at'))} · {r.get('times') or 1} 次"
+          + (f" · 这个地区用过的 IP：{'、'.join(r['ips'])}" if len(r.get("ips") or []) > 1 else "")
           for r in rep["regions"]] or ["- 还没有记录"]
+    seen = [r for r in rep["regions"] if parse_iso(r.get("at"))]
+    if seen:  # 记到多少次、隔多久一次：次数少的话，“一直在同一个地区”就没那么可靠
+        total = sum(int(r.get("times") or 1) for r in seen)
+        t_first = min(parse_iso(r.get("first_at")) or parse_iso(r["at"]) for r in seen)
+        t_last = max(parse_iso(r["at"]) for r in seen)
+        span = (t_last - t_first).total_seconds()
+        L.append(f"- 出口是这个号正在用、cam 在后台开着时测的：{_when(t_first.isoformat())} 到 {_when(t_last.isoformat())} 共记到 {total} 次"
+                 + (f"（平均约 {fmt_span(span / (total - 1))}一次）" if total > 1 and span > 0 else "")
+                 + "；cam 没开的时候出口变了记不到")
+    mv = rep.get("region_moves") or []
+    if mv:
+        L.append(f"- 换地区的记录（最近 {len(mv[:10])} 次）：" + "；".join(
+            f"{_when(m.get('at'))} {region_label(m.get('from'))} → {region_label(m.get('to'))}" for m in mv[:10]))
     L += ["", "## 当前环境"]
     if reg.get("checked_at"):
         L.append(f"- 出口 {exit_line(reg)} · WARP {'是' if reg.get('warp') else '否'} · 查询方式 {reg.get('lookup_mode') or '自动'} · 检测于 {_when(reg['checked_at'])}"
@@ -10335,6 +10701,8 @@ HOSTING_WORDS = ("hosting", "cloud", "data center", "datacenter", "server", "vps
 REGION_CHANGE_HOURS = 24      # 出口地区变了以后，提醒保留多久
 ACCOUNT_REGION_DAYS = 7       # 同一账号几天内从多个地区使用过就提醒
 ACCOUNT_REGION_KEEP = 8       # 每个账号最多记几个地区
+REGION_IPS_KEEP = 6           # 每个地区记最近几个出口 IP（诊断里找“用过同一个 IP 的号”）
+REGION_MOVES_KEEP = 20        # 每个账号记最近几次“换地区”（诊断里看来回换了几次、最快多久换一次）
 CLOCK_SKEW_WARN = 120         # 本机时钟与服务器相差超过这么多秒就提醒
 REGION_FRESH_SECS = 3600      # 切换账号时，多久以内的出口地区检测结果算有效
 TRACE_HEDGE_SECS = 2          # claude.ai 的 trace 这么久没回音，就同时问 Cloudflare 自己的，谁先答用谁的
@@ -11549,7 +11917,7 @@ def fetch_status_page(timeout=6):
 
 
 def system_timezone():
-    """本机时区 (时区名, [国家代码]) 或 None。国家代码来自 tzdata 的 zone1970.tab，查不到时为空列表。
+    """本机时区 (时区名, [国家代码]) 或 None。国家代码来自 tzdata 的 zone1970.tab，Windows 上来自 WINDOWS_ZONES，查不到时为空列表。
 
     测试用 CAM_TEST_TZ="Asia/Hong_Kong=HK"（空字符串表示查不到）。
     """
@@ -11573,7 +11941,60 @@ def system_timezone():
             zone = ""
     if not zone:
         return None
-    countries = []
+    return zone, timezone_countries(zone)
+
+
+# Windows 的时区名（tzutil /g 给的）→ 用在哪些国家 / 地区，主要的那个在前。取自 Unicode CLDR 的 windowsZones.xml，
+# 和 Rust 版 health::WINDOWS_ZONES 是同一张表（tests/shared/windows_zones.json）。Windows 上没有 tzdata，时区对应的国家靠它认
+WINDOWS_ZONES = {k: [c for c in v.split(",") if c] for k, _, v in (e.partition("=") for e in """
+AUS Central Standard Time=AU;AUS Eastern Standard Time=AU;Afghanistan Standard Time=AF;Alaskan Standard Time=US;Alberta Standard Time=CA
+Aleutian Standard Time=US;Altai Standard Time=RU;Arab Standard Time=SA,BH,KW,QA,YE;Arabian Standard Time=AE,OM;Arabic Standard Time=IQ
+Argentina Standard Time=AR;Astrakhan Standard Time=RU;Atlantic Standard Time=CA,BM,GL;Aus Central W. Standard Time=AU
+Azerbaijan Standard Time=AZ;Azores Standard Time=PT,GL;Bahia Standard Time=BR;Bangladesh Standard Time=BD,BT;Belarus Standard Time=BY
+Bougainville Standard Time=PG;British Columbia Standard Time=CA;Canada Central Standard Time=CA;Cape Verde Standard Time=CV
+Caucasus Standard Time=AM;Cen. Australia Standard Time=AU;Central America Standard Time=GT,BZ,CR,EC,HN,NI,SV
+Central Asia Standard Time=KG,AQ,CN,IO;Central Brazilian Standard Time=BR;Central Europe Standard Time=HU,AL,CZ,ME,RS,SI,SK
+Central European Standard Time=PL,BA,HR,MK;Central Pacific Standard Time=SB,AQ,FM,NC,VU;Central Standard Time=US,CA,MX
+Central Standard Time (Mexico)=MX;Chatham Islands Standard Time=NZ;China Standard Time=CN,HK,MO;Cuba Standard Time=CU
+Dateline Standard Time=;E. Africa Standard Time=KE,AQ,DJ,ER,ET,KM,MG,SO,TZ,UG,YT;E. Australia Standard Time=AU;E. Europe Standard Time=MD
+E. South America Standard Time=BR;Easter Island Standard Time=CL;Eastern Standard Time=US,BS,CA;Eastern Standard Time (Mexico)=MX
+Egypt Standard Time=EG;Ekaterinburg Standard Time=RU;FLE Standard Time=UA,AX,BG,EE,FI,LT,LV;Fiji Standard Time=FJ
+GMT Standard Time=GB,ES,FO,GG,IE,IM,JE,PT;GTB Standard Time=RO,CY,GR;Georgian Standard Time=GE;Greenland Standard Time=GL
+Greenwich Standard Time=IS,BF,CI,GH,GL,GM,GN,GW,LR,ML,MR,SH,SL,SN,TG;Haiti Standard Time=HT;Hawaiian Standard Time=US,CK,PF
+India Standard Time=IN;Iran Standard Time=IR;Israel Standard Time=IL;Jordan Standard Time=JO;Kaliningrad Standard Time=RU
+Korea Standard Time=KR;Libya Standard Time=LY;Line Islands Standard Time=KI;Lord Howe Standard Time=AU;Magadan Standard Time=RU
+Magallanes Standard Time=CL;Manitoba Standard Time=CA;Marquesas Standard Time=PF;Mauritius Standard Time=MU,RE,SC
+Middle East Standard Time=LB;Montevideo Standard Time=UY;Morocco Standard Time=MA,EH;Mountain Standard Time=US,CA,MX
+Mountain Standard Time (Mexico)=MX;Myanmar Standard Time=MM,CC;N. Central Asia Standard Time=RU;Namibia Standard Time=NA
+Nepal Standard Time=NP;New Zealand Standard Time=NZ,AQ;Newfoundland Standard Time=CA;Norfolk Standard Time=NF
+North Asia East Standard Time=RU;North Asia Standard Time=RU;North Korea Standard Time=KP;Omsk Standard Time=RU;Pacific SA Standard Time=CL
+Pacific Standard Time=US,CA;Pacific Standard Time (Mexico)=MX;Pakistan Standard Time=PK;Paraguay Standard Time=PY;Qyzylorda Standard Time=KZ
+Romance Standard Time=FR,BE,DK,ES;Russia Time Zone 10=RU;Russia Time Zone 11=RU;Russia Time Zone 3=RU;Russian Standard Time=RU,UA
+SA Eastern Standard Time=GF,AQ,BR,FK,SR;SA Pacific Standard Time=CO,BR,CA,EC,JM,KY,PA,PE
+SA Western Standard Time=BO,AG,AI,AW,BB,BL,BQ,BR,CA,CW,DM,DO,GD,GP,GY,KN,LC,MF,MQ,MS,PR,SX,TT,VC,VG,VI
+SE Asia Standard Time=TH,AQ,CX,ID,KH,LA,VN;Saint Pierre Standard Time=PM;Sakhalin Standard Time=RU;Samoa Standard Time=WS
+Sao Tome Standard Time=ST;Saratov Standard Time=RU;Singapore Standard Time=SG,BN,ID,MY,PH
+South Africa Standard Time=ZA,BI,BW,CD,LS,MW,MZ,RW,SZ,ZM,ZW;South Sudan Standard Time=SS;Sri Lanka Standard Time=LK;Sudan Standard Time=SD
+Syria Standard Time=SY;Taipei Standard Time=TW;Tasmania Standard Time=AU;Tocantins Standard Time=BR;Tokyo Standard Time=JP,ID,PW,TL
+Tomsk Standard Time=RU;Tonga Standard Time=TO;Transbaikal Standard Time=RU;Turkey Standard Time=TR;Turks And Caicos Standard Time=TC
+US Eastern Standard Time=US;US Mountain Standard Time=US,CA,MX;UTC=;UTC+12=KI,MH,NR,TV,UM,WF;UTC+13=KI,TK;UTC-02=BR,GS;UTC-08=PN;UTC-09=PF
+UTC-11=AS,NU,UM;Ulaanbaatar Standard Time=MN;Venezuela Standard Time=VE;Vladivostok Standard Time=RU;Volgograd Standard Time=RU
+W. Australia Standard Time=AU;W. Central Africa Standard Time=NG,AO,BJ,CD,CF,CG,CM,DZ,GA,GQ,NE,TD,TN
+W. Europe Standard Time=DE,AD,AT,CH,GI,IT,LI,LU,MC,MT,NL,NO,SE,SJ,SM,VA;W. Mongolia Standard Time=MN
+West Asia Standard Time=UZ,AQ,KZ,MV,TF,TJ,TM;West Bank Standard Time=PS;West Pacific Standard Time=PG,AQ,FM,GU,MP;Yakutsk Standard Time=RU
+Yukon Standard Time=CA
+""".replace("\n", ";").split(";") if e)}
+
+
+def windows_zone_countries(zone):
+    """Windows 的时区名用在哪些国家（主要的在前），不认识的为空列表。关了“自动调整夏令时”时名字后面带 _dstoff，照样认。"""
+    zone = (zone or "").strip()
+    return list(WINDOWS_ZONES.get(zone[:-7] if zone.endswith("_dstoff") else zone, []))
+
+
+def timezone_countries(zone):
+    """时区名用在哪些国家：Asia/Singapore 这种查 tzdata 的 zone1970.tab，Windows 的时区名（China Standard Time 这种）查
+    WINDOWS_ZONES；都查不到为空列表。"""
     for tab in ("/usr/share/zoneinfo/zone1970.tab", "/var/db/timezone/zoneinfo/zone1970.tab",
                 "/usr/share/zoneinfo/zone.tab", "/var/db/timezone/zoneinfo/zone.tab"):
         try:
@@ -11582,12 +12003,12 @@ def system_timezone():
                     parts = line.rstrip("\n").split("\t")
                     if not line.startswith("#") and len(parts) >= 3 and parts[2] == zone:
                         countries = [c for c in parts[0].split(",") if c]
+                        if countries:
+                            return countries
                         break
         except OSError:
             continue
-        if countries:
-            break
-    return zone, countries
+    return windows_zone_countries(zone)
 
 
 def decode_output(b):
@@ -11689,6 +12110,10 @@ def note_account_region(data, acc_id, loc, reg=None):
     """记一笔“这个账号在这个出口地区用过”，给风险提示和诊断导出用（每个账号只留最近几个地区）。
 
     reg 是当时的出口检测结果，有的话把 IP、运营商、城市、IP 类型一起记下；同一地区只留一条，次数累加、首次时间不变。
+    ips 是这个地区最近用过的几个 IP（新的在前、不重复）：同一个地区换过 IP，诊断里照样对得上“用过同一个 IP 的号”。
+    和上次用的地区不一样时另记一笔“换地区”（region_moves：at、from、to、last_at 上次在原地区的时间，新的在前）：
+    诊断的“疑点”靠它看来回换了几次、最快多久换一次。
+    规则和 Rust 版 health::note_account_region 一致（tests/shared/account_regions.json）。
     """
     if not acc_id or not loc:
         return
@@ -11696,12 +12121,23 @@ def note_account_region(data, acc_id, loc, reg=None):
         if a["id"] == acc_id:
             old = next((r for r in (a.get("regions") or []) if r.get("loc") == loc), None) or {}
             regs = [r for r in (a.get("regions") or []) if r.get("loc") != loc]
-            entry = {"loc": loc, "at": now_iso(), "first_at": old.get("first_at") or old.get("at") or now_iso(),
+            now = now_iso()
+            prev = (a.get("regions") or [None])[0] or {}  # 最前面那条是上次用的地区
+            if prev.get("loc") and prev["loc"] != loc:  # 换了地区：从哪到哪、上次在原来那个地区是什么时候
+                move = {"at": now, "from": prev["loc"], "to": loc}
+                if prev.get("at"):
+                    move["last_at"] = prev["at"]
+                a["region_moves"] = ([move] + list(a.get("region_moves") or []))[:REGION_MOVES_KEEP]
+            entry = {"loc": loc, "at": now, "first_at": old.get("first_at") or old.get("at") or now,
                      "times": int(old.get("times") or 0) + 1}
             for k in ("ip", "org", "city", "ip_type"):
                 v = (reg or {}).get(k) or old.get(k)
                 if v:
                     entry[k] = v
+            seen = [(reg or {}).get("ip")] + list(old.get("ips") or [old.get("ip")])  # 老版本记的只有 ip
+            ips = list(dict.fromkeys(x for x in seen if isinstance(x, str) and x))[:REGION_IPS_KEEP]
+            if ips:
+                entry["ips"] = ips
             regs.insert(0, entry)
             a["regions"] = regs[:ACCOUNT_REGION_KEEP]
 
