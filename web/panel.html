@@ -2338,7 +2338,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       if (hasIssue) flagged.push(html); else passed.push(html);
     }
     const passedHtml = passed.length ? `<details class="env-passed"><summary>已通过 ${passed.length} 项检查</summary><dl class="kv">${passed.join("")}</dl></details>` : "";
-    return flagged.join("") + passedHtml;
+    return { flagged: flagged.join(""), passed: passedHtml };
   }
   function exitCard(reg) {
     const h3 = (extra) => `<h3><span class="eico"><svg><use href="#i-globe"/></svg></span>出口 IP${extra || ""}</h3>`;
@@ -2374,7 +2374,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <circle class="rf" cx="46" cy="46" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - pct / 100)).toFixed(2)}"/>
       <text x="46" y="41" text-anchor="middle" dominant-baseline="central">${has ? esc(sc.score) : "–"}</text>
       <text class="lab" x="46" y="61" text-anchor="middle" dominant-baseline="central">${has ? esc(sc.label.split("，")[0]) : "还没检测"}</text></svg></div>`;
-    const rows = has ? `<dl class="kv">${envRows(st)}</dl>`
+    const rows = has ? (() => { const er = envRows(st); return `<dl class="kv">${er.flagged}</dl>${er.passed}`; })()
       : `<p class="hint" style="margin:0">检测过一次后这里按项列出：出口地区、IP 深度分析、泄漏探测（UDP / DNS / DoH）、网络诊断（延迟 / MTU / TTL / TLS / 代理头）、代理 / VPN、本机环境（时区 / 语言 / 键盘 / 会话）、安全、Claude 服务。有问题的列在上面，已通过的收起来。</p>`;
     // 圆环下面一句合计：共扣几分、几项（旧版后台不带 points 和 risk_log，不写）
     const lost = (st.risks || []).filter((x) => x.points > 0), total = lost.reduce((n, x) => n + x.points, 0);
