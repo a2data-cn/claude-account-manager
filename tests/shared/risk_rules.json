@@ -31,22 +31,10 @@
       "text": "出口地区查不到（连不上 claude.ai 和 Cloudflare）"
     },
     {
-      "kind": "proxy_ip",
-      "level": "warn",
-      "points": 25,
-      "text": "出口 IP 被数据库标记为代理 / VPN 出口"
-    },
-    {
       "kind": "timezone",
       "level": "warn",
       "points": 25,
       "text": "系统时区指向不支持的地区，出口却在支持地区"
-    },
-    {
-      "kind": "isp",
-      "level": "warn",
-      "points": 20,
-      "text": "出口 IP 是机房 / 云服务器"
     },
     {
       "kind": "account_regions",
@@ -85,6 +73,12 @@
       "text": "出口 IP 在 AbuseIPDB 的滥用指数较高（被多人举报过）"
     },
     {
+      "kind": "proxy_ip",
+      "level": "warn",
+      "points": 15,
+      "text": "出口 IP 被数据库标记为代理 / VPN 出口"
+    },
+    {
       "kind": "creds_perm",
       "level": "warn",
       "points": 15,
@@ -113,12 +107,6 @@
       "level": "warn",
       "points": 15,
       "text": "当前 IP 所在 /24 网段有账号出过事"
-    },
-    {
-      "kind": "port_scan",
-      "level": "warn",
-      "points": 15,
-      "text": "出口 IP 上有常见代理端口开着，这个 IP 在运行代理服务"
     },
     {
       "kind": "rtt_mismatch",
@@ -151,6 +139,18 @@
       "text": "DNS-over-HTTPS 出口与 HTTP 出口不一致，DoH 查询绕过了代理"
     },
     {
+      "kind": "isp",
+      "level": "warn",
+      "points": 10,
+      "text": "出口 IP 是机房 / 云服务器"
+    },
+    {
+      "kind": "port_scan",
+      "level": "warn",
+      "points": 10,
+      "text": "出口 IP 上有常见代理端口开着，这个 IP 在运行代理服务"
+    },
+    {
       "kind": "clock",
       "level": "warn",
       "points": 10,
@@ -169,18 +169,6 @@
       "text": "到 Cloudflare 延迟过高，连接质量差"
     },
     {
-      "kind": "proxy_header",
-      "level": "warn",
-      "points": 10,
-      "text": "HTTP 响应里有代理头（Via、X-Forwarded-For 等），经过了透明代理"
-    },
-    {
-      "kind": "asn_proxy",
-      "level": "warn",
-      "points": 10,
-      "text": "出口 IP 的 ASN 属于已知的代理 / VPN 托管商"
-    },
-    {
       "kind": "tls_version",
       "level": "warn",
       "points": 10,
@@ -197,12 +185,6 @@
       "level": "warn",
       "points": 10,
       "text": "本机保存的 Claude Code 账号数量较多"
-    },
-    {
-      "kind": "vpn",
-      "level": "info",
-      "points": 10,
-      "text": "默认路由走 VPN / 隧道"
     },
     {
       "kind": "web",
@@ -235,16 +217,22 @@
       "text": "cam 面板开着局域网访问，连着的 Wi-Fi 又没加密"
     },
     {
-      "kind": "proxy",
-      "level": "info",
+      "kind": "proxy_header",
+      "level": "warn",
       "points": 5,
-      "text": "设了代理（环境变量或系统代理）"
+      "text": "HTTP 响应里有代理头（Via、X-Forwarded-For 等），经过了透明代理"
     },
     {
-      "kind": "warp",
+      "kind": "asn_proxy",
+      "level": "warn",
+      "points": 5,
+      "text": "出口 IP 的 ASN 属于已知的代理 / VPN 托管商"
+    },
+    {
+      "kind": "vpn",
       "level": "info",
       "points": 5,
-      "text": "出口经过 Cloudflare WARP / Zero Trust"
+      "text": "默认路由走 VPN / 隧道"
     },
     {
       "kind": "timezone",
@@ -450,6 +438,14 @@
     },
     {
       "kind": "vpn_process",
+      "level": "info"
+    },
+    {
+      "kind": "proxy",
+      "level": "info"
+    },
+    {
+      "kind": "warp",
       "level": "info"
     }
   ]

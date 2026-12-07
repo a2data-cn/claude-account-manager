@@ -1509,7 +1509,7 @@ fn stale_environment_results_are_labelled() {
     assert_eq!(labelled(&fresh), 0);
     assert_eq!(
         risk_score(&fresh)["score"],
-        100 - 5 - 20 - 10 /* 官方故障只提醒，不扣分 */
+        100 - 0 - 10 - 10 /* proxy=0, isp=10, clock=10; 官方故障只提醒，不扣分 */
     );
     // 两天前测的：每条标出来，两天前的故障不算，多一条 env_stale；分数只少了故障那一项
     let d = put(&ago(2 * 86400), Some("same"));
@@ -1530,7 +1530,7 @@ fn stale_environment_results_are_labelled() {
         "环境检测结果是 2 天前的，出口、代理、时区这些可能已经变了"
     );
     assert!(stale["advice"].as_str().unwrap().contains("cam doctor"));
-    assert_eq!(risk_score(&old)["score"], 100 - 5 - 20 - 10);
+    assert_eq!(risk_score(&old)["score"], 100 - 0 - 10 - 10);
     // 调用方自己说了是多久前的：不标、不加 env_stale，旧故障同样不提
     let plain = risk_items(&d, true, false);
     assert_eq!(kinds(&plain), vec!["proxy", "isp", "clock", "accounts"]);
@@ -2355,31 +2355,19 @@ fn risk_log_records_score_changes() {
     );
     check_region(&store, 0).unwrap();
     assert_eq!(scores(&e.data()), vec![100]);
-    // 出口走了 WARP：扣 5 分，记一笔
+    // 出口走了 WARP：0 分（正规企业工具），只提示不扣分，不影响评分日志
     mock().lock().unwrap().trace_warp = true;
     check_region(&store, 0).unwrap();
     let d = e.data();
-    assert_eq!(scores(&d), vec![95, 100]);
+    assert_eq!(scores(&d), vec![100]);
     let st = public_state(&store, &d);
-    let ch = &st["risk_log"]["changes"];
-    assert_eq!(ch.as_array().unwrap().len(), 1);
-    assert_eq!(
-        (
-            &ch[0]["prev"],
-            &ch[0]["score"],
-            &ch[0]["added"][0]["kind"],
-            &ch[0]["exit_note"]
-        ),
-        (&json!(100), &json!(95), &json!("warp"), &json!(""))
-    );
-    assert_eq!(ch[0]["removed"], json!([]));
     let warp = st["risks"]
         .as_array()
         .unwrap()
         .iter()
         .find(|r| r["kind"] == "warp")
         .unwrap();
-    assert_eq!(warp["points"], 5);
+    assert_eq!(warp["points"], 0);
     // 没到重测时间、直接用缓存的那条路也记：分数不重测也会变（出口变化的观察期过了、切了账号）
     {
         let _g = store.lock().unwrap();
@@ -2388,7 +2376,7 @@ fn risk_log_records_score_changes() {
         store.save(&mut d).unwrap();
     }
     check_region(&store, 3600).unwrap();
-    assert_eq!(scores(&e.data()), vec![100, 95, 100]);
+    assert_eq!(scores(&e.data()), vec![100]);
     // 后台还没来得及记：界面最前面补一条没有时间的
     let mut d = e.data();
     d["region"]["skew"] = json!(900);
@@ -2398,25 +2386,16 @@ fn risk_log_records_score_changes() {
         (&first["prev"], &first["score"], &first["added"][0]["kind"]),
         (&json!(100), &json!(90), &json!("clock"))
     );
-    // “重新检测”（service_check）：出口和服务都测完才记，一次检测只记一笔。出口走了 WARP −5；
-    // 官方限流（429）、登录过期这类是关注项 / 说明，不扣分
+    // “重新检测”（service_check）：warp 0 分不影响评分，429 是关注项也不扣分，分数不变
     mock().lock().unwrap().usage_code = 429;
     service_check(&store);
-    let d = e.data();
-    assert_eq!(scores(&d), vec![95, 100, 95, 100]);
-    let kinds: Vec<&str> = d["risk_log"][0]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| i["kind"].as_str().unwrap())
-        .collect();
-    assert_eq!(kinds, vec!["warp"]);
+    assert_eq!(scores(&e.data()), vec![100]);
     mock().lock().unwrap().usage_code = 0;
     // 最多留 30 笔，界面上列最近 RISK_LOG_SHOWN 次
     let mut d = e.data();
     for _ in 0..35 {
-        let on = d["region"]["warp"].as_bool().unwrap_or(false);
-        d["region"]["warp"] = json!(!on);
+        let skew = d["region"]["skew"].as_i64().unwrap_or(0);
+        d["region"]["skew"] = json!(if skew > 0 { 0 } else { 500 });
         assert!(note_risk_in(&mut d, None));
     }
     assert_eq!(d["risk_log"].as_array().unwrap().len(), 30);
@@ -2742,7 +2721,7 @@ fn risk_items_and_reminders() {
     ]);
     assert_eq!(
         (sc["score"].as_i64(), sc["grade"].as_str()),
-        (Some(80), Some("medium"))
+        (Some(85), Some("medium"))
     );
     assert_eq!(
         risk_score(&[json!({"kind": "new_kind", "level": "warn"})])["score"],

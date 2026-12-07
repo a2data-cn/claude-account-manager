@@ -4467,22 +4467,18 @@ foreach ($dark in @($false, $true)) {{
         self.assertEqual(os.stat(store.accounts_path).st_mtime_ns, before)
         self.cam.check_region(store, max_age=0)
         self.assertEqual(len(self.data()["risk_log"]), 1)
-        # 出口走了 WARP：扣 5 分，记一笔
+        # 出口走了 WARP：0 分（正规企业工具），只提示不扣分，不影响评分日志
         MockAnthropic.trace_warp = True
         self.cam.check_region(store, max_age=0)
         d = self.data()
-        self.assertEqual([e["score"] for e in d["risk_log"]], [95, 100])
+        self.assertEqual([e["score"] for e in d["risk_log"]], [100])
         st = self.cam.public_state(store, d)
-        self.assertEqual([(c["prev"], c["score"], [i["kind"] for i in c["added"]], c["removed"], c["exit_note"])
-                          for c in st["risk_log"]["changes"]], [(100, 95, ["warp"], [], "")])
-        self.assertEqual({r["kind"]: r["points"] for r in st["risks"]}["warp"], 5)
+        self.assertEqual({r["kind"]: r["points"] for r in st["risks"]}["warp"], 0)
         code, out = self.run_cam_out("risk")
-        self.assertIn("−5   出口经过 Cloudflare WARP / Zero Trust", out)
-        self.assertIn("100 → 95：多了 出口经过 Cloudflare WARP / Zero Trust（−5）", out)
-        # 诊断报告里也有
+        self.assertNotIn("−0", out)  # warp 是 0 分，不会出现在扣分列表里
+        # 诊断报告里也有（warp 0 分不影响评分，所以没有变化记录）
         rep = self.cam.account_diagnostic(store, d, d["accounts"][0]["id"])
-        self.assertEqual(len(rep["risk_log"]["changes"]), 1)
-        self.assertIn("## 环境评分的变化", self.cam.diagnostic_text(rep))
+        self.assertEqual(len(rep["risk_log"]["changes"]), 0)
         # 没到重测时间、直接用缓存的那条路也记：分数不重测也会变（出口变化的观察期过了、切了账号）
         with store.lock():
             d = store.load()
@@ -4491,7 +4487,7 @@ foreach ($dark in @($false, $true)) {{
         MockAnthropic.calls = []
         self.cam.check_region(store, max_age=3600)
         self.assertFalse([c for c in MockAnthropic.calls if c[1] == "/cdn-cgi/trace"])
-        self.assertEqual([e["score"] for e in self.data()["risk_log"]], [100, 95, 100])
+        self.assertEqual([e["score"] for e in self.data()["risk_log"]], [100])
         # 后台还没来得及记：界面最前面补一条没有时间的
         d = self.data()
         d["region"]["skew"] = 900
@@ -4501,13 +4497,13 @@ foreach ($dark in @($false, $true)) {{
         MockAnthropic.cloudflare = True
         self.cam.service_check(store)
         log = self.data()["risk_log"]
-        self.assertEqual([e["score"] for e in log], [90, 100, 95, 100])
-        self.assertEqual([i["kind"] for i in log[0]["items"]], ["web", "warp"])
+        self.assertEqual([e["score"] for e in log], [95, 100])
+        self.assertIn("web", [i["kind"] for i in log[0]["items"]])
         MockAnthropic.cloudflare = False
         # 最多留 RISK_LOG_KEEP 笔，界面上列最近 RISK_LOG_SHOWN 次
         d = self.data()
         for n in range(self.cam.RISK_LOG_KEEP + 5):
-            d["region"]["warp"] = not d["region"].get("warp")
+            d["region"]["skew"] = 0 if d["region"].get("skew") else 500
             self.assertTrue(self.cam.note_risk_in(d))
         self.assertEqual(len(d["risk_log"]), self.cam.RISK_LOG_KEEP)
         self.assertEqual(len(self.cam.risk_log_view(d)["changes"]), self.cam.RISK_LOG_SHOWN)
@@ -4650,7 +4646,7 @@ foreach ($dark in @($false, $true)) {{
         sc = self.cam.risk_score([{"kind": "timezone", "level": "warn"}, {"kind": "clock", "level": "warn"}])
         self.assertEqual((sc["score"], sc["grade"]), (65, "high"))
         sc = self.cam.risk_score([{"kind": "region_change", "level": "warn"}, {"kind": "warp", "level": "info"}])
-        self.assertEqual((sc["score"], sc["grade"]), (80, "medium"))
+        self.assertEqual((sc["score"], sc["grade"]), (85, "medium"))
         self.assertEqual(self.cam.risk_score([{"kind": "new_kind", "level": "warn"}])["score"], 90)
         kinds = [i["kind"] for i in items]
         self.assertEqual(kinds.count("region"), 1)
@@ -4831,7 +4827,7 @@ foreach ($dark in @($false, $true)) {{
         fresh = self.cam.risk_items(put(self.cam.now_iso()))
         self.assertEqual(kinds(fresh), ["proxy", "isp", "clock", "status", "accounts"])
         self.assertFalse([r for r in fresh if "检测的）" in r["text"]])
-        self.assertEqual(self.cam.risk_score(fresh)["score"], 100 - 5 - 20 - 10)  # 官方故障只提醒，不扣分
+        self.assertEqual(self.cam.risk_score(fresh)["score"], 100 - 0 - 10 - 10)  # proxy 0分、isp 10分、clock 10分；官方故障只提醒不扣分
         status = next(r for r in fresh if r["kind"] == "status")
         self.assertEqual((status["level"], self.cam.risk_points(status)), ("bad", 0))
         self.assertIn("不扣环境评分", status["advice"])
@@ -4845,7 +4841,7 @@ foreach ($dark in @($false, $true)) {{
         self.assertEqual((by["env_stale"]["level"], by["env_stale"]["text"]),
                          ("info", "环境检测结果是 2 天前的，出口、代理、时区这些可能已经变了"))
         self.assertIn("cam doctor", by["env_stale"]["advice"])
-        self.assertEqual(self.cam.risk_score(old)["score"], 100 - 5 - 20 - 10)
+        self.assertEqual(self.cam.risk_score(old)["score"], 100 - 0 - 10 - 10)
         # 调用方自己说了是多久前的（离线体检）：不标、不加 env_stale，旧故障同样不提
         plain = self.cam.risk_items(self.data(), note_age=False)
         self.assertEqual(kinds(plain), ["proxy", "isp", "clock", "accounts"])

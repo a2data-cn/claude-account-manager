@@ -4221,15 +4221,15 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("tls", "bad", 0),
     ("account_regions", "warn", 20),
     ("region_change", "warn", 15),
-    ("isp", "warn", 20),
+    ("isp", "warn", 10),
     ("region_mismatch", "warn", 15),
     ("timezone", "warn", 25),
     ("timezone", "info", 5),
     ("locale", "info", 5),
     ("clock", "warn", 10),
-    ("warp", "info", 5),
-    ("vpn", "info", 10),
-    ("proxy", "info", 5),
+    ("warp", "info", 0),
+    ("vpn", "info", 5),
+    ("proxy", "info", 0),
     // 官方状态页的公告不扣分：那是 Anthropic 那边的事，不是这台电脑环境的风险，只当关注项列出来
     ("status", "bad", 0),
     ("status", "warn", 0),
@@ -4242,7 +4242,7 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("device", "info", 0),
     ("scope", "info", 0),
     ("tor_exit", "warn", 40),
-    ("proxy_ip", "warn", 25),
+    ("proxy_ip", "warn", 15),
     ("ipv6_mismatch", "warn", 15),
     ("dns_resolver", "info", 0),
     ("ip_origin", "info", 5),
@@ -4263,13 +4263,13 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("rtt_mismatch", "info", 0),
     ("conn_quality", "warn", 10),
     ("conn_quality", "info", 0),
-    ("proxy_header", "warn", 10),
+    ("proxy_header", "warn", 5),
     ("proxy_header", "info", 0),
-    ("asn_proxy", "warn", 10),
+    ("asn_proxy", "warn", 5),
     ("asn_proxy", "info", 0),
     ("mtu_low", "info", 0),
     ("ttl_hops", "info", 0),
-    ("port_scan", "warn", 15),
+    ("port_scan", "warn", 10),
     ("port_scan", "ok", 0),
     ("port_scan", "info", 0),
     ("tls_version", "warn", 10),
@@ -4481,6 +4481,11 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "hosts 文件把 Claude / Anthropic 的域名指到了别处",
     ),
     (
+        "creds_perm",
+        "warn",
+        "Claude Code 的登录凭据文件别的用户也读得到",
+    ),
+    (
         "dns_leak",
         "warn",
         "DNS 出口与 HTTP 出口不一致，DNS 查询可能绕过了代理",
@@ -4489,11 +4494,6 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "ip_abuse",
         "warn",
         "出口 IP 在 AbuseIPDB 的滥用指数较高（被多人举报过）",
-    ),
-    (
-        "creds_perm",
-        "warn",
-        "Claude Code 的登录凭据文件别的用户也读得到",
     ),
     (
         "udp_exit",
@@ -4521,6 +4521,26 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "Anthropic 几处地址（claude.ai、API、续登录）看到的出口地区不一样",
     ),
     ("clock", "warn", "本机时钟和服务器相差 2 分钟以上"),
+    (
+        "wifi",
+        "warn",
+        "连着的 Wi-Fi 没有加密（开放网络，包括要在网页里登录的），或者用的是 WEP",
+    ),
+    (
+        "history_key",
+        "warn",
+        "命令历史里留着 Claude 的密钥（sk-ant- 开头）",
+    ),
+    (
+        "perm_bypass",
+        "warn",
+        "Claude Code 设成了不问就执行（bypassPermissions）",
+    ),
+    (
+        "panel_lan",
+        "warn",
+        "cam 面板开着局域网访问，连着的 Wi-Fi 又没加密",
+    ),
     (
         "http_tamper",
         "warn",
@@ -4553,26 +4573,6 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "同时运行的 Claude Code 会话数量异常多",
     ),
     ("accounts", "warn", "本机保存的 Claude Code 账号数量较多"),
-    (
-        "wifi",
-        "warn",
-        "连着的 Wi-Fi 没有加密（开放网络，包括要在网页里登录的），或者用的是 WEP",
-    ),
-    (
-        "history_key",
-        "warn",
-        "命令历史里留着 Claude 的密钥（sk-ant- 开头）",
-    ),
-    (
-        "perm_bypass",
-        "warn",
-        "Claude Code 设成了不问就执行（bypassPermissions）",
-    ),
-    (
-        "panel_lan",
-        "warn",
-        "cam 面板开着局域网访问，连着的 Wi-Fi 又没加密",
-    ),
     ("vpn", "info", "默认路由走 VPN / 隧道"),
     ("web", "bad", "claude.ai 连不上，或者拒绝访问"),
     ("proxy", "info", "设了代理（环境变量或系统代理）"),
@@ -4611,6 +4611,7 @@ pub fn risk_rules() -> Value {
     let mut rules: Vec<(i64, &str)> = RISK_RULES
         .iter()
         .map(|(k, l, t)| (risk_points(&json!({"kind": k, "level": l})), *t))
+        .filter(|(p, _)| *p > 0)
         .collect();
     rules.sort_by_key(|r| -r.0); // 稳定排序
     let rules: Vec<Value> = rules

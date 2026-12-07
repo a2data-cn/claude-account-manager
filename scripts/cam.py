@@ -13398,12 +13398,12 @@ def risk_items(data, include_region=True, note_age=True):
 # 环境风险评分：满分 100，按 (kind, level) 扣分；没列出的 warn 扣 10、bad 扣 30。只是把提醒汇总成一个数，不拦任何操作。
 # 官方状态页的公告（status）不扣分：那是 Anthropic 那边的事，不是这台电脑环境的风险，只当关注项列出来。
 RISK_WEIGHTS = {
-    ("region", "warn"): 60, ("region_unknown", "warn"): 30, ("tls", "bad"): 0, ("account_regions", "warn"): 20, ("region_change", "warn"): 15, ("isp", "warn"): 20,
+    ("region", "warn"): 60, ("region_unknown", "warn"): 30, ("tls", "bad"): 0, ("account_regions", "warn"): 20, ("region_change", "warn"): 15, ("isp", "warn"): 10,
     ("region_mismatch", "warn"): 15, ("timezone", "warn"): 25, ("timezone", "info"): 5,
-    ("locale", "info"): 5, ("clock", "warn"): 10, ("warp", "info"): 5, ("vpn", "info"): 10, ("proxy", "info"): 5,
+    ("locale", "info"): 5, ("clock", "warn"): 10, ("warp", "info"): 0, ("vpn", "info"): 5, ("proxy", "info"): 0,
     ("status", "bad"): 0, ("status", "warn"): 0, ("api", "bad"): 40, ("api", "warn"): 5, ("web", "bad"): 10,
     ("web", "warn"): 5, ("dns", "bad"): 20, ("accounts", "info"): 0, ("device", "info"): 0, ("scope", "info"): 0,
-    ("tor_exit", "warn"): 40, ("proxy_ip", "warn"): 25, ("ipv6_mismatch", "warn"): 15,
+    ("tor_exit", "warn"): 40, ("proxy_ip", "warn"): 15, ("ipv6_mismatch", "warn"): 15,
     ("dns_resolver", "info"): 0, ("ip_origin", "info"): 5, ("dns_servers", "info"): 0,
     ("auth", "bad"): 20, ("auth", "warn"): 5, ("proxy_down", "bad"): 0, ("tls_intercept", "warn"): 0,
     ("hosts", "warn"): 20, ("creds_perm", "warn"): 15, ("http_tamper", "warn"): 10, ("wifi", "warn"): 5,
@@ -13417,10 +13417,10 @@ RISK_WEIGHTS = {
     ("ip_segment", "warn"): 15, ("ip_segment", "info"): 0,
     ("rtt_mismatch", "warn"): 15, ("rtt_mismatch", "info"): 0,
     ("conn_quality", "warn"): 10, ("conn_quality", "info"): 0,
-    ("proxy_header", "warn"): 10, ("proxy_header", "info"): 0,
-    ("asn_proxy", "warn"): 10, ("asn_proxy", "info"): 0,
+    ("proxy_header", "warn"): 5, ("proxy_header", "info"): 0,
+    ("asn_proxy", "warn"): 5, ("asn_proxy", "info"): 0,
     ("mtu_low", "info"): 0, ("ttl_hops", "info"): 0,
-    ("port_scan", "warn"): 15, ("port_scan", "ok"): 0, ("port_scan", "info"): 0,
+    ("port_scan", "warn"): 10, ("port_scan", "ok"): 0, ("port_scan", "info"): 0,
     ("tls_version", "warn"): 10, ("tls_version", "info"): 0, ("tls_version", "ok"): 0,
     ("doh_leak", "warn"): 15, ("doh_leak", "ok"): 0, ("doh_leak", "info"): 0,
     ("usage_time", "info"): 0, ("sessions_many", "warn"): 10, ("sessions_many", "info"): 0,
@@ -13495,7 +13495,7 @@ RISK_NOTICES = (
 
 def risk_rules():
     """给人看的扣分规则：{"rules": [{"points", "text"}]（扣得多的在前，同分按表里的顺序）, "notices": [只提醒不扣分的]}。"""
-    rules = [{"points": RISK_WEIGHTS[(k, level)], "text": text} for k, level, text in RISK_RULES]
+    rules = [{"points": RISK_WEIGHTS[(k, level)], "text": text} for k, level, text in RISK_RULES if RISK_WEIGHTS[(k, level)] > 0]
     return {"rules": sorted(rules, key=lambda r: -r["points"]), "notices": list(RISK_NOTICES)}
 
 
