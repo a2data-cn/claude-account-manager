@@ -2334,7 +2334,9 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       const level = r.hits.reduce((m, x) => LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m, "ok");
       const hasIssue = r.hits.some((x) => x.level === "bad" || x.level === "warn" || (x.level === "info" && x.points));
       const body = r.hits.length ? r.hits.map((x) => `<div>${esc(x.text)}${ptsChip(x)}${x.advice ? `<span class="advice">${esc(x.advice)}</span>` : ""}</div>`).join("") : r.ok;
-      const html = `<dt>${r.title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}</span></dd>`;
+      const svcNote = r.key === "service" && r.hits.length && r.hits.every((x) => x.notice)
+        ? `<div class="hint" style="margin-top:4px">Claude 服务的状况是 Anthropic 那边的，不是本机环境的问题，所以不影响上面的环境评分</div>` : "";
+      const html = `<dt>${r.title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}${svcNote}</span></dd>`;
       if (hasIssue) flagged.push(html); else passed.push(html);
     }
     const passedHtml = passed.length ? `<details class="env-passed"><summary>已通过 ${passed.length} 项检查</summary><dl class="kv">${passed.join("")}</dl></details>` : "";
