@@ -34,6 +34,18 @@
      "没加密的网页有没有被改动"
     ],
     [
+     "stun",
+     "STUN / UDP 出口"
+    ],
+    [
+     "dns_leak",
+     "DNS 出口"
+    ],
+    [
+     "network",
+     "网络指纹：延迟、MTU、TTL、代理头"
+    ],
+    [
      "api",
      "连接 api.anthropic.com"
     ],
@@ -90,6 +102,18 @@
     [
      "plain",
      "没加密的网页有没有被改动"
+    ],
+    [
+     "stun",
+     "STUN / UDP 出口"
+    ],
+    [
+     "dns_leak",
+     "DNS 出口"
+    ],
+    [
+     "network",
+     "网络指纹：延迟、MTU、TTL、代理头"
     ],
     [
      "api",

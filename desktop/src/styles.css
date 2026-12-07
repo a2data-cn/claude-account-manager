@@ -380,6 +380,13 @@ section.block .sec-head h2 { margin: 0; }
 .host .risk.low { color: var(--live); background: var(--live-soft); }
 .host .risk.medium { color: var(--warn); background: var(--warn-soft); }
 .host .risk.high { color: var(--hot); background: var(--hot-soft); }
+/* 切换拦截开关 */
+.toggle { position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0; }
+.toggle input { opacity: 0; width: 0; height: 0; }
+.toggle .slider { position: absolute; inset: 0; background: var(--border); border-radius: 12px; cursor: pointer; transition: .2s; }
+.toggle .slider::before { content: ""; position: absolute; left: 3px; bottom: 3px; width: 18px; height: 18px; background: #fff; border-radius: 50%; transition: .2s; }
+.toggle input:checked + .slider { background: var(--accent, #3b82f6); }
+.toggle input:checked + .slider::before { transform: translateX(20px); }
 /* 隐私与数据源 */
 .pv-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
 .seg-opt { display: grid; gap: 2px; align-content: start; text-align: left; cursor: pointer; color: var(--ink);

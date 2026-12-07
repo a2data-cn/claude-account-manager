@@ -2924,7 +2924,13 @@ def save_rules(store, body):
         return rules_view(data)
 
 
-RISK_PROMPT_DEFAULTS = {"risk_prompt": True, "risk_confirm_below": 60, "risk_strong_below": 30}
+RISK_PROMPT_DEFAULTS = {"risk_prompt": True, "risk_confirm_below": 60, "risk_strong_below": 30,
+                        "guard_on": False, "guard_min_score": 70}
+
+GUARD_BLOCK_KINDS = frozenset(("region", "dns_leak", "udp_exit", "tor_exit", "tls_intercept", "domain_region"))
+GUARD_WARN_KINDS = frozenset(("proxy_ip", "timezone", "region_change", "ipv6_mismatch", "http_tamper", "wifi",
+                              "ip_abuse", "ip_unstable", "ip_segment",
+                              "rtt_mismatch", "proxy_header", "asn_proxy", "port_scan", "doh_leak", "sessions_many"))
 
 
 def risk_prefs(data):
@@ -2950,6 +2956,55 @@ def save_risk_prefs(store, prompt=None, confirm=None, strong=None):
             prefs["risk_prompt"] = bool(prompt)
         store.save(data)
         return risk_prefs(data)
+
+
+def save_guard_prefs(store, on=None, min_score=None):
+    with store.lock():
+        data = store.load()
+        prefs = data.setdefault("prefs", {})
+        cur = risk_prefs(data)
+        if on is not None:
+            prefs["guard_on"] = bool(on)
+        if min_score is not None:
+            if not isinstance(min_score, int) or not 0 <= min_score <= 100:
+                raise CamError("guard_min_score should be 0-100")
+            prefs["guard_min_score"] = min_score
+        store.save(data)
+        return risk_prefs(data)
+
+
+def switch_guard_check(data):
+    """Check environment before switching accounts. Returns:
+    {"ok": True} if guard is off or environment is clean,
+    {"ok": False, "blocked": [...], "warned": [...], "score": int, "min_score": int} if issues found.
+    blocked items are hard-block (switch denied), warned items are soft-block (need confirmation).
+    """
+    prefs = risk_prefs(data)
+    if not prefs["guard_on"]:
+        return {"ok": True}
+    items = (data.get("region") or {}).get("risk_items") or []
+    score_data = data.get("region") or {}
+    score = score_data.get("score")
+    if score is None:
+        score = 100
+    blocked, warned = [], []
+    for item in items:
+        kind, level = item.get("kind"), item.get("level")
+        if level not in ("warn", "bad"):
+            continue
+        if kind in GUARD_BLOCK_KINDS:
+            blocked.append(item)
+        elif kind in GUARD_WARN_KINDS:
+            warned.append(item)
+    min_score = prefs["guard_min_score"]
+    if score < min_score:
+        if not blocked:
+            warned.insert(0, {"kind": "low_score", "level": "warn",
+                              "text": f"环境评分 {score} 低于阈值 {min_score}"})
+    if blocked or warned:
+        return {"ok": False, "blocked": blocked, "warned": warned,
+                "score": score, "min_score": min_score}
+    return {"ok": True}
 
 
 def launch_tier(score, region_status_, prefs):
@@ -3024,6 +3079,8 @@ def privacy_sources(cfg):
             src("1.1.1.1 / Cloudflare IPv6", "分别测 IPv4、IPv6 出口"),
             src("www.cloudflare.com", "claude.ai 连不上或两秒没回音时，代替它看出口国家"),
             src("cp.cloudflare.com（http）", "看没加密的网页有没有被中途改动：只取一个空白页，不带任何本机信息")]
+    if cfg.get("abuseipdb_key"):
+        out.append(src("api.abuseipdb.com", "出口 IP 的滥用举报记录（需要 key，免费每天 1000 次）"))
     return out
 
 
@@ -3035,6 +3092,7 @@ def privacy_view(store):
                       for k, v in IP_LOOKUP_MODES.items()],
             "env_override": bool(os.environ.get("CAM_IP_LOOKUP")),
             "has_ipapi_key": bool(cfg["ipapi_key"]), "has_ipinfo_token": bool(cfg["ipinfo_token"]),
+            "has_abuseipdb_key": bool(cfg["abuseipdb_key"]),
             "meta_ttl_hours": round(META_TTL / 3600, 1), "sources": privacy_sources(cfg),
             "history": {"accounts": sum(1 for a in data["accounts"] if a.get("regions")),
                         "checked_at": (data.get("region") or {}).get("checked_at")}}
@@ -3061,7 +3119,7 @@ def save_privacy(store, body):
             changed = True
         sec = store.load_secret(LOOKUP_SECRET_ID)
         sec_changed = False
-        for k in ("ipapi_key", "ipinfo_token"):
+        for k in ("ipapi_key", "ipinfo_token", "abuseipdb_key"):
             v = body.get(k)
             if isinstance(v, str):
                 v = v.strip()
@@ -5726,7 +5784,7 @@ DIAG_PEAK_SESSIONS = 3    # 同一个小时里这么多个会话一起用，诊�
 DIAG_NONSTOP_HOURS = 12   # 连着这么多个小时都在用，算疑点
 DIAG_NIGHT_DAYS = 3       # 这么多天半夜（0–6 点）都在用，算疑点
 DIAG_SHARED_ACCOUNTS = 3  # 同一个出口 IP 上用过这么多个号（含自己），算疑点；共用的号里有也出过事的，两个就算
-RISKY_IP_TYPES = ("hosting", "proxy", "tor")
+RISKY_IP_TYPES = ("hosting", "proxy", "tor", "vpn", "residential_proxy", "datacenter_proxy", "mobile_proxy")
 SCRIPT_ENTRYPOINTS = ("sdk-cli", "sdk-ts", "sdk-py")
 
 
@@ -6596,6 +6654,13 @@ def make_handler(store, token):
                     return self._send(200, save_privacy(store, self._body()))
                 if method == "DELETE" and parts == ["privacy", "history"]:
                     return self._send(200, clear_region_history(store))
+                if method == "GET" and parts == ["guard"]:
+                    p = risk_prefs(store.load())
+                    return self._send(200, {"guard_on": p["guard_on"], "guard_min_score": p["guard_min_score"]})
+                if method == "PUT" and parts == ["guard"]:
+                    b = self._body()
+                    p = save_guard_prefs(store, on=b.get("guard_on"), min_score=b.get("guard_min_score"))
+                    return self._send(200, {"guard_on": p["guard_on"], "guard_min_score": p["guard_min_score"]})
                 if method == "POST" and parts == ["accounts"]:
                     b = self._body()
                     label = label_arg(b.get("label"))
@@ -6615,7 +6680,8 @@ def make_handler(store, token):
                     if method == "POST" and parts[2:] == ["identify"]:
                         return self._send(200, identify_account(store, aid))
                     if method == "POST" and parts[2:] == ["switch"]:
-                        return self._send(200, api_switch(store, aid, self._body().get("mode")))
+                        b = self._body()
+                        return self._send(200, api_switch(store, aid, b.get("mode"), force_guard=bool(b.get("force_guard"))))
                     if method == "POST" and parts[2:] == ["open"]:
                         acc = find_account(store.load(), aid)
                         if acc.get("kind") == "claude_desktop":
@@ -6696,10 +6762,21 @@ def ThreadingServer(address, handler):
     return Server(address, handler)
 
 
-def api_switch(store, aid, mode=None):
-    """面板 / 桌面版的切换。有会话在跑且没指定 mode：让前端先问用户；mode=wait：登记等待；mode=now：直接切。"""
+def api_switch(store, aid, mode=None, force_guard=False):
+    """面板 / 桌面版的切换。有会话在跑且没指定 mode：让前端先问用户；mode=wait：登记等待；mode=now：直接切。
+    force_guard=True 跳过切换拦截。"""
     data = store.load()
     target = find_account(data, aid)
+    if not force_guard:
+        guard = switch_guard_check(data)
+        if not guard["ok"]:
+            if guard.get("blocked"):
+                return {"ok": False, "guard_blocked": True, "blocked": guard["blocked"],
+                        "warned": guard.get("warned", []), "score": guard["score"],
+                        "account": target["id"], "label": target["label"]}
+            if guard.get("warned"):
+                return {"ok": False, "guard_warned": True, "warned": guard["warned"],
+                        "score": guard["score"], "account": target["id"], "label": target["label"]}
     risks = [r for r in risk_items(data) if r["level"] in ("warn", "bad")]  # 只提醒，不拦
     procs = running_claude_processes() if target["id"] != data["active"].get("claude_code") else []
     if procs and mode != "now":
@@ -7804,6 +7881,27 @@ def cmd_switch(store, args):
         raise CamError("请指定要切换到的账号")
     data = store.load()
     target = find_account(data, args.account)
+    if not getattr(args, "yes", False):
+        guard = switch_guard_check(data)
+        if not guard["ok"]:
+            if guard.get("blocked"):
+                print(color("x 切换拦截：以下问题必须先解决", "r"))
+                for item in guard["blocked"]:
+                    print(color(f"  - {item['text']}", "r"))
+                for item in guard.get("warned", []):
+                    print(color(f"  - {item['text']}", "y"))
+                raise CamError("环境存在严重风险，切换已拦截。用 cam use --yes 可强制跳过")
+            if guard.get("warned"):
+                print(color("! 切换警告：", "y"))
+                for item in guard["warned"]:
+                    print(color(f"  - {item['text']}", "y"))
+                if sys.stdin.isatty():
+                    ans = input("确定要切换吗？(y/N) ").strip().lower()
+                    if ans != "y":
+                        print("已取消")
+                        return
+                else:
+                    raise CamError("环境有警告且无法交互确认。用 cam use --yes 可强制跳过")
     for r in risk_items(data):  # 只提醒，不拦
         if r["level"] in ("warn", "bad"):
             print(color(f"! {r['text']}。{r['advice']}", "y"))
@@ -7902,12 +8000,19 @@ def cmd_risk(store, args):
         for t in rr["notices"]:
             print(f"  · {t}")
         return
+    guard_val = getattr(args, "guard", None)
+    min_score_val = getattr(args, "min_score", None)
+    if guard_val is not None or min_score_val is not None:
+        g_on = True if guard_val == "on" else False if guard_val == "off" else None
+        save_guard_prefs(store, on=g_on, min_score=int(min_score_val) if min_score_val is not None else None)
+        print("切换拦截设置已保存。")
     if args.on or args.off or args.confirm is not None or args.strong is not None:
         p = save_risk_prefs(store, prompt=True if args.on else False if args.off else None,
                             confirm=args.confirm, strong=args.strong)
         print("已保存。", end="")
     body = {k: v for k, v in (("ip_lookup", args.ip_lookup), ("ipapi_key", args.ipapi_key),
-                                 ("ipinfo_token", args.ipinfo_token)) if v is not None}
+                                 ("ipinfo_token", args.ipinfo_token),
+                                 ("abuseipdb_key", getattr(args, "abuseipdb_key", None))) if v is not None}
     if body:
         save_privacy(store, body)
         print("已保存外部 IP 查询设置。")
@@ -7953,9 +8058,16 @@ def cmd_risk(store, args):
     print(f"\n外部 IP 查询：{pv['ip_lookup']}（{IP_LOOKUP_MODES[pv['ip_lookup']]}）"
           + ("，被环境变量 CAM_IP_LOOKUP 覆盖" if pv["env_override"] else ""))
     print(f"  ipapi.is key：{'已配置' if pv['has_ipapi_key'] else '没配'}；ipinfo token：{'已配置' if pv['has_ipinfo_token'] else '没配'}"
+          f"；AbuseIPDB key：{'已配置' if pv.get('has_abuseipdb_key') else '没配'}"
           f"；出口 IP 没变时运营商信息 {pv['meta_ttl_hours']:g} 小时内不重查")
     print("  会访问：" + "；".join(s["name"] for s in pv["sources"]) + "（只发出口 IP，不发账号信息）")
-    print("  改法：cam risk --ip-lookup auto|ip-api|off，--ipapi-key KEY（空字符串删除），--ipinfo-token TOKEN，--clear-history")
+    print("  改法：cam risk --ip-lookup auto|ip-api|off，--ipapi-key KEY，--ipinfo-token TOKEN，--abuseipdb-key KEY（空字符串删除），--clear-history")
+    print(f"\n切换拦截：{'开' if p['guard_on'] else '关'}（默认关）")
+    if p["guard_on"]:
+        print(f"  评分低于 {p['guard_min_score']} 或有严重问题时拦截切换，有警告时需确认")
+        print("  严重拦截：出口不支持、DNS 泄漏、UDP 泄漏、Tor 出口、HTTPS 解密、域名地区不一致")
+        print("  警告确认：机房 IP、时区不一致、地区变化、IPv6 不一致、HTTP 篡改、Wi-Fi 不安全、IP 信誉差、IP 频繁变化、网段有出事记录")
+    print("  改法：cam risk --guard on|off，--min-score 70")
 
 
 def cmd_rule(store, args):
@@ -10657,6 +10769,8 @@ IPINFO_URL = os.environ.get("CAM_IPINFO_URL", "https://ipinfo.io/json")  # Cloud
 IPAPI_IS_URL = os.environ.get("CAM_IPAPI_IS_URL", "https://api.ipapi.is/")
 IPAPI_URL = os.environ.get("CAM_IPAPI_URL",
                            "http://ip-api.com/json/?fields=status,countryCode,city,regionName,isp,org,as,mobile,proxy,hosting,query")
+ABUSEIPDB_URL = os.environ.get("CAM_ABUSEIPDB_URL", "https://api.abuseipdb.com/api/v2/check")
+ABUSEIPDB_TIMEOUT = 4
 IP_LOOKUP_MODES = {
     "auto": "自动：ipapi.is → ipinfo.io → Cloudflare（都可以商用）",
     "ip-api": "自动，并优先用 ip-api.com（带机房 / 代理标记；仅限非商业用途，只有 http）",
@@ -10677,7 +10791,8 @@ CF_TRACE6_URL = os.environ.get("CAM_CF_TRACE6_URL", "https://[2606:4700:4700::11
 # claude.ai 的 trace 没回音时改问 Cloudflare 自己的（同一个出口，看到的一样）；空字符串表示不问
 CF_TRACE_URL = os.environ.get("CAM_CF_TRACE_URL", "https://www.cloudflare.com/cdn-cgi/trace")
 IP_TYPE_NAMES = {"residential": "家庭 / 公司宽带", "hosting": "机房 / 云服务器", "proxy": "代理 / VPN 出口", "tor": "Tor 出口节点",
-                 "mobile": "手机网络"}
+                 "mobile": "手机网络", "vpn": "VPN 出口", "residential_proxy": "住宅代理",
+                 "datacenter_proxy": "机房代理", "mobile_proxy": "移动代理"}
 # 公共 DNS → (名称, 国家)。Google / Cloudflare / Quad9 这类任播的全球都有节点，国家记 None，不拿来判断位置
 KNOWN_DNS = {
     "8.8.8.8": ("Google", None), "8.8.4.4": ("Google", None), "2001:4860:4860::8888": ("Google", None),
@@ -10698,11 +10813,83 @@ HOSTING_WORDS = ("hosting", "cloud", "data center", "datacenter", "server", "vps
                  "datacamp", "leaseweb", "contabo", "scaleway", "upcloud", "hostinger", "psychz", "quadranet",
                  "colocrossing", "zenlayer", "gcore", "g-core", "cloudflare", "packethub", "clouvider", "performive",
                  "bandwagon", "racknerd", "ucloud", "kamatera", "ionos", "fly.io", "oneprovider", "hostpapa")
+# Cloudflare 节点代码 → 所在国家（IATA 机场代码，常见的几十个）。用来和出口国家比对：
+# 节点在日本、出口 IP 在美国 → 流量通过代理绕了远路，Cloudflare 按真实连接位置选节点
+COLO_COUNTRIES = {
+    "NRT": "JP", "KIX": "JP", "HND": "JP", "FUK": "JP", "OKA": "JP",
+    "HKG": "HK", "TPE": "TW", "ICN": "KR", "GMP": "KR",
+    "SIN": "SG", "BKK": "TH", "CGK": "ID", "MNL": "PH", "SGN": "VN", "HAN": "VN",
+    "BOM": "IN", "DEL": "IN", "MAA": "IN", "CCU": "IN", "HYD": "IN",
+    "KUL": "MY", "PNH": "KH", "RGN": "MM", "CMB": "LK",
+    "LAX": "US", "SFO": "US", "SJC": "US", "SEA": "US", "ORD": "US", "IAD": "US",
+    "EWR": "US", "MIA": "US", "DFW": "US", "ATL": "US", "DEN": "US", "PHX": "US",
+    "IAH": "US", "MSP": "US", "BOS": "US", "CLT": "US", "DTW": "US",
+    "YYZ": "CA", "YVR": "CA", "YUL": "CA", "YOW": "CA",
+    "LHR": "GB", "MAN": "GB", "EDI": "GB",
+    "CDG": "FR", "MRS": "FR", "LYS": "FR",
+    "FRA": "DE", "HAM": "DE", "DUS": "DE", "MUC": "DE", "TXL": "DE",
+    "AMS": "NL", "ARN": "SE", "HEL": "FI", "WAW": "PL", "CPH": "DK", "OSL": "NO",
+    "VIE": "AT", "ZRH": "CH", "MXP": "IT", "FCO": "IT", "LIN": "IT",
+    "MAD": "ES", "BCN": "ES", "LIS": "PT", "PRG": "CZ", "BUD": "HU",
+    "BRU": "BE", "DUB": "IE", "SOF": "BG", "OTP": "RO", "KBP": "UA",
+    "GRU": "BR", "GIG": "BR", "SCL": "CL", "BOG": "CO", "MEX": "MX",
+    "EZE": "AR", "LIM": "PE", "UIO": "EC",
+    "SYD": "AU", "MEL": "AU", "PER": "AU", "AKL": "NZ",
+    "JNB": "ZA", "CPT": "ZA", "NBO": "KE", "LOS": "NG", "ACC": "GH",
+    "DXB": "AE", "DOH": "QA", "BAH": "BH", "KWI": "KW", "RUH": "SA", "JED": "SA",
+    "TLV": "IL", "AMM": "JO",
+}
+# 国家 → 大洲（粗分，用来判断 Cloudflare 节点和出口是不是在同一大洲）
+REGION_CONTINENTS = {
+    "US": "NA", "CA": "NA", "MX": "NA", "PR": "NA", "GT": "NA", "BZ": "NA",
+    "HN": "NA", "SV": "NA", "NI": "NA", "CR": "NA", "PA": "NA", "CU": "NA",
+    "JM": "NA", "HT": "NA", "DO": "NA", "TT": "NA", "BS": "NA", "BB": "NA",
+    "BR": "SA", "AR": "SA", "CL": "SA", "CO": "SA", "PE": "SA", "VE": "SA",
+    "EC": "SA", "BO": "SA", "PY": "SA", "UY": "SA", "GY": "SA", "SR": "SA",
+    "GB": "EU", "DE": "EU", "FR": "EU", "NL": "EU", "BE": "EU", "IT": "EU",
+    "ES": "EU", "PT": "EU", "SE": "EU", "NO": "EU", "DK": "EU", "FI": "EU",
+    "PL": "EU", "CZ": "EU", "AT": "EU", "CH": "EU", "IE": "EU", "HU": "EU",
+    "RO": "EU", "BG": "EU", "HR": "EU", "SK": "EU", "SI": "EU", "LT": "EU",
+    "LV": "EU", "EE": "EU", "LU": "EU", "MT": "EU", "CY": "EU", "IS": "EU",
+    "AL": "EU", "RS": "EU", "BA": "EU", "ME": "EU", "MK": "EU", "MD": "EU",
+    "UA": "EU", "BY": "EU", "GR": "EU",
+    "JP": "AS", "KR": "AS", "CN": "AS", "HK": "AS", "TW": "AS", "MO": "AS",
+    "SG": "AS", "TH": "AS", "VN": "AS", "MY": "AS", "ID": "AS", "PH": "AS",
+    "MM": "AS", "KH": "AS", "LA": "AS", "BN": "AS",
+    "IN": "AS", "PK": "AS", "BD": "AS", "LK": "AS", "NP": "AS",
+    "KZ": "AS", "UZ": "AS", "MN": "AS",
+    "AU": "OC", "NZ": "OC", "FJ": "OC", "PG": "OC",
+    "RU": "EU",  # 欧洲部分的节点多，算欧洲
+    "TR": "AS",
+    "ZA": "AF", "NG": "AF", "KE": "AF", "GH": "AF", "EG": "AF", "MA": "AF",
+    "TN": "AF", "ET": "AF", "TZ": "AF", "UG": "AF", "SN": "AF", "CI": "AF",
+    "AE": "ME", "SA": "ME", "IL": "ME", "QA": "ME", "BH": "ME", "KW": "ME",
+    "OM": "ME", "JO": "ME", "LB": "ME", "IQ": "ME", "IR": "ME",
+}
+# 以代理 / VPN 托管闻名的 ASN：这些 ASN 的大部分流量是 VPN / 代理出口。
+# 和 HOSTING_WORDS 不同：HOSTING_WORDS 是按运营商名字判断的通用机房，这里是以代理业务为主的网络。
+PROXY_PROVIDER_ASNS = {
+    9009: "M247（NordVPN、Surfshark 等）",
+    212238: "Datacamp Limited",
+    209854: "Frantech / BuyVM",
+    53667: "FranTech Solutions",
+    62904: "Eonix",
+    49981: "WorldStream",
+    42708: "GCore",
+    206092: "Zenlayer",
+    7979: "Servers.com",
+    35916: "Multacom",
+    30633: "Leaseweb",
+    58212: "DataKeepers",
+}
 REGION_CHANGE_HOURS = 24      # 出口地区变了以后，提醒保留多久
 ACCOUNT_REGION_DAYS = 7       # 同一账号几天内从多个地区使用过就提醒
 ACCOUNT_REGION_KEEP = 8       # 每个账号最多记几个地区
 REGION_IPS_KEEP = 6           # 每个地区记最近几个出口 IP（诊断里找“用过同一个 IP 的号”）
-REGION_MOVES_KEEP = 20        # 每个账号记最近几次“换地区”（诊断里看来回换了几次、最快多久换一次）
+REGION_MOVES_KEEP = 20        # 每个账号记最近几次”换地区”（诊断里看来回换了几次、最快多久换一次）
+IP_CHANGES_KEEP = 20          # 全局记最近几次”换 IP”（评估 IP 稳定性）
+IP_UNSTABLE_WARN = 4          # 24 小时内换了这么多次 IP 就算”不稳定”（warn）
+IP_UNSTABLE_INFO = 2          # 24 小时内换了这么多次 IP 就提示（info）
 CLOCK_SKEW_WARN = 120         # 本机时钟与服务器相差超过这么多秒就提醒
 REGION_FRESH_SECS = 3600      # 切换账号时，多久以内的出口地区检测结果算有效
 TRACE_HEDGE_SECS = 2          # claude.ai 的 trace 这么久没回音，就同时问 Cloudflare 自己的，谁先答用谁的
@@ -10830,6 +11017,9 @@ SERVICE_STEPS = (
     ("isp", "运营商、IP 类型、注册国"),
     ("stack", "IPv4 / IPv6 出口"),
     ("plain", "没加密的网页有没有被改动"),
+    ("stun", "STUN / UDP 出口"),
+    ("dns_leak", "DNS 出口"),
+    ("network", "网络指纹：延迟、MTU、TTL、代理头"),
     ("api", "连接 api.anthropic.com"),
     ("web", "连接 claude.ai"),
     ("auth", "续登录的地址"),
@@ -10838,7 +11028,7 @@ SERVICE_STEPS = (
     ("status", "Anthropic 官方状态页"),
     ("score", "汇总结果，算环境评分"),
 )
-LOOKUP_STEPS = ("isp", "stack", "plain")  # “外部 IP 查询”关掉时不做的几步
+LOOKUP_STEPS = ("isp", "stack", "plain", "stun", "dns_leak", "network")  # “外部 IP 查询”关掉时不做的几步
 REGION_STEPS = ("local", "exit", "domains", "isp", "stack", "plain", "status")  # check_region 里做的几步
 PROGRESS_KEEP = 6  # 留着最近几次检测的进度
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
@@ -11092,6 +11282,8 @@ def detect_region(timeout=6, cfg=None, prev=None, prog=None):
             jobs["rdap"] = tracked(prog, "isp", lambda: fetch_ip_registration(out["ip"]))  # 注册国常常查不到，不算没成
     else:
         prog.skip("isp", "出口 IP 没变，沿用上次查到的")
+    if cfg.get("abuseipdb_key") and out.get("ip") and not reuse:
+        jobs["abuse"] = lambda: abuseipdb_check(out["ip"], cfg["abuseipdb_key"])
     try:
         res = run_parallel(jobs, META_BUDGET_SECS)
     finally:
@@ -11114,24 +11306,31 @@ def detect_region(timeout=6, cfg=None, prev=None, prog=None):
         out["v4_ip"], out["v4_loc"] = res["v4"]
     if res["v6"]:
         out["v6_ip"], out["v6_loc"] = res["v6"]
+    abuse = res.get("abuse")
+    if isinstance(abuse, dict):
+        out["abuse_score"] = abuse.get("score")
+        out["abuse_reports"] = abuse.get("reports")
+        out["abuse_usage"] = abuse.get("usage") or ""
     return out
 
 
 def ip_lookup_config(store=None):
-    """外部 IP 查询的设置 {"mode", "ipapi_key", "ipinfo_token"}。环境变量 CAM_IP_LOOKUP / CAM_IPAPI_IS_KEY /
-    CAM_IPINFO_TOKEN 优先于保存的设置。"""
-    mode, key, tok = "auto", "", ""
+    """外部 IP 查询的设置 {"mode", "ipapi_key", "ipinfo_token", "abuseipdb_key"}。环境变量 CAM_IP_LOOKUP / CAM_IPAPI_IS_KEY /
+    CAM_IPINFO_TOKEN / CAM_ABUSEIPDB_KEY 优先于保存的设置。"""
+    mode, key, tok, abuse_key = "auto", "", "", ""
     if store is not None:
         try:
             mode = (store.load().get("prefs") or {}).get("ip_lookup") or "auto"
             sec = store.load_secret(LOOKUP_SECRET_ID)
             key, tok = sec.get("ipapi_key") or "", sec.get("ipinfo_token") or ""
+            abuse_key = sec.get("abuseipdb_key") or ""
         except Exception:  # noqa: BLE001  读不到设置就用默认值
             pass
     mode = os.environ.get("CAM_IP_LOOKUP") or mode
     return {"mode": mode if mode in IP_LOOKUP_MODES else "auto",
             "ipapi_key": os.environ.get("CAM_IPAPI_IS_KEY") or key,
-            "ipinfo_token": os.environ.get("CAM_IPINFO_TOKEN") or tok}
+            "ipinfo_token": os.environ.get("CAM_IPINFO_TOKEN") or tok,
+            "abuseipdb_key": os.environ.get("CAM_ABUSEIPDB_KEY") or abuse_key}
 
 
 def _with_param(url, name, value):
@@ -11191,8 +11390,12 @@ def parse_exit_meta(j):
         ctype = (j.get("company") or {}).get("type")
         if j.get("is_tor"):
             ip_type = "tor"
-        elif j.get("is_vpn") or j.get("is_proxy"):
-            ip_type = "proxy"
+        elif j.get("is_mobile") and (j.get("is_proxy") or j.get("is_vpn")):
+            ip_type = "mobile_proxy"
+        elif j.get("is_vpn"):
+            ip_type = "vpn"
+        elif j.get("is_proxy"):
+            ip_type = "datacenter_proxy" if (j.get("is_datacenter") or ctype == "hosting") else "residential_proxy"
         elif j.get("is_datacenter") or ctype == "hosting":
             ip_type = "hosting"
         elif j.get("is_mobile"):
@@ -11236,6 +11439,38 @@ def fetch_ip_registration(ip, timeout=5):
         return None
     c = str((j or {}).get("country") or "").strip().upper() if isinstance(j, dict) else ""
     return c if len(c) == 2 else None
+
+
+def abuseipdb_check(ip, key, timeout=None):
+    """AbuseIPDB 信誉查询。返回 {"score": 0-100, "reports": N, "usage": "..."} 或 None。
+    需要 API key（免费注册每天 1000 次）。测试用 CAM_TEST_ABUSEIPDB（JSON 或空=跳过）。"""
+    test = os.environ.get("CAM_TEST_ABUSEIPDB")
+    if test is not None:
+        if not test:
+            return None
+        try:
+            j = json.loads(test)
+            d = j.get("data") or j
+            return {"score": d.get("abuseConfidenceScore", 0), "reports": d.get("totalReports", 0),
+                    "usage": d.get("usageType") or ""}
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return None
+    if not ip or not key or not ABUSEIPDB_URL:
+        return None
+    timeout = timeout or ABUSEIPDB_TIMEOUT
+    url = f"{ABUSEIPDB_URL}?ipAddress={urllib.parse.quote(ip)}&maxAgeInDays=90"
+    try:
+        req = urllib.request.Request(url, headers={"Key": key, "Accept": "application/json"})
+        ctx = ssl_context()
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            body = json.loads(resp.read(65536))
+    except Exception:  # noqa: BLE001
+        return None
+    d = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(d, dict):
+        return None
+    return {"score": d.get("abuseConfidenceScore", 0), "reports": d.get("totalReports", 0),
+            "usage": d.get("usageType") or ""}
 
 
 def domain_trace_urls():
@@ -11789,6 +12024,524 @@ def plain_http_check():
     return plain_http_verdict(*got) if got else None
 
 
+STUN_SERVERS = [("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478)]
+STUN_TIMEOUT = 3
+STUN_MAGIC = 0x2112A442
+
+
+def _stun_binding_request():
+    import struct, os as _os
+    tid = _os.urandom(12)
+    return struct.pack("!HHI", 0x0001, 0, STUN_MAGIC) + tid, tid
+
+
+def _stun_parse_response(data, tid):
+    import struct
+    if len(data) < 20:
+        return None
+    msg_type, msg_len, magic = struct.unpack_from("!HHI", data)
+    if msg_type != 0x0101 or magic != STUN_MAGIC or data[8:20] != tid:
+        return None
+    pos = 20
+    while pos + 4 <= len(data):
+        attr_type, attr_len = struct.unpack_from("!HH", data, pos)
+        val = data[pos + 4:pos + 4 + attr_len]
+        if attr_type == 0x0020 and len(val) >= 8:  # XOR-MAPPED-ADDRESS
+            family = val[1]
+            if family == 0x01:  # IPv4
+                port = struct.unpack_from("!H", val, 2)[0] ^ (STUN_MAGIC >> 16)
+                ip_bytes = bytes(b ^ m for b, m in zip(val[4:8], struct.pack("!I", STUN_MAGIC)))
+                return ".".join(str(b) for b in ip_bytes), port
+        elif attr_type == 0x0001 and len(val) >= 8:  # MAPPED-ADDRESS (fallback)
+            family = val[1]
+            if family == 0x01:
+                port = struct.unpack_from("!H", val, 2)[0]
+                return ".".join(str(b) for b in val[4:8]), port
+        pos += 4 + attr_len + (4 - attr_len % 4) % 4
+    return None
+
+
+def stun_probe(servers=None, timeout=STUN_TIMEOUT):
+    test_val = os.environ.get("CAM_TEST_STUN")
+    if test_val is not None:
+        if test_val:
+            parts = test_val.split(":")
+            return {"ip": parts[0], "port": int(parts[1]) if len(parts) > 1 else 0, "server": "test", "ms": 0}
+        return None
+    pkt, tid = _stun_binding_request()
+    for host, port in (servers or STUN_SERVERS):
+        t0 = time.monotonic()
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(timeout)
+            sock.sendto(pkt, (host, port))
+            resp, _ = sock.recvfrom(1024)
+            parsed = _stun_parse_response(resp, tid)
+            if parsed:
+                ms = int((time.monotonic() - t0) * 1000)
+                return {"ip": parsed[0], "port": parsed[1], "server": f"{host}:{port}", "ms": ms}
+        except (OSError, socket.timeout):
+            pass
+        finally:
+            try:
+                sock.close()
+            except Exception:
+                pass
+    return None
+
+
+DNS_LEAK_SERVERS = [("208.67.222.222", 53), ("208.67.220.220", 53)]
+DNS_LEAK_TIMEOUT = 3
+
+
+def _build_dns_query(domain):
+    import struct, os as _os
+    tid = _os.urandom(2)
+    header = struct.pack("!HHHHHH", struct.unpack("!H", tid)[0], 0x0100, 1, 0, 0, 0)
+    question = b""
+    for label in domain.split("."):
+        question += bytes([len(label)]) + label.encode()
+    question += b"\x00" + struct.pack("!HH", 1, 1)  # A record, IN class
+    return header, tid
+
+
+def _parse_dns_a_response(data, tid):
+    import struct
+    if len(data) < 12:
+        return None
+    resp_id = data[:2]
+    if resp_id != tid:
+        return None
+    ancount = struct.unpack_from("!H", data, 6)[0]
+    if ancount == 0:
+        return None
+    pos = 12
+    while pos < len(data) and data[pos] != 0:
+        pos += 1 + data[pos]
+    pos += 5  # skip null + QTYPE + QCLASS
+    for _ in range(ancount):
+        if pos + 12 > len(data):
+            break
+        if data[pos] & 0xC0 == 0xC0:
+            pos += 2
+        else:
+            while pos < len(data) and data[pos] != 0:
+                pos += 1 + data[pos]
+            pos += 1
+        if pos + 10 > len(data):
+            break
+        rtype, rclass, _, rdlen = struct.unpack_from("!HHIH", data, pos)
+        pos += 10
+        if rtype == 1 and rclass == 1 and rdlen == 4 and pos + 4 <= len(data):
+            return ".".join(str(b) for b in data[pos:pos + 4])
+        pos += rdlen
+    return None
+
+
+def dns_leak_probe(servers=None, timeout=DNS_LEAK_TIMEOUT):
+    test_val = os.environ.get("CAM_TEST_DNS_LEAK")
+    if test_val is not None:
+        if test_val:
+            return {"ip": test_val, "server": "test", "ms": 0}
+        return None
+    pkt, tid = _build_dns_query("myip.opendns.com")
+    for host, port in (servers or DNS_LEAK_SERVERS):
+        t0 = time.monotonic()
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(timeout)
+            sock.sendto(pkt, (host, port))
+            resp, _ = sock.recvfrom(1024)
+            ip = _parse_dns_a_response(resp, tid)
+            if ip:
+                ms = int((time.monotonic() - t0) * 1000)
+                return {"ip": ip, "server": f"{host}:{port}", "ms": ms}
+        except (OSError, socket.timeout):
+            pass
+        finally:
+            try:
+                sock.close()
+            except Exception:
+                pass
+    return None
+
+
+PROXY_RESPONSE_HEADERS = ("via", "x-forwarded-for", "x-real-ip", "forwarded",
+                          "proxy-connection", "x-proxy-id", "x-via")
+PROXY_HEADER_IGNORE = ("cloudflare", "1.1 vegur", "1.1 varnish")  # CDN 自己加的 Via 不算代理
+
+
+def http_head_check(url, timeout=4):
+    """HEAD 请求，返回 (状态, {小写头名: 值}) 或 (0, {})。用来检查代理头。"""
+    import http.client, urllib.request  # noqa: PLC0415,E401
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_state()[0]) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}
+    except (urllib.error.HTTPError, urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException, ValueError):
+        return 0, {}
+
+
+def proxy_header_check(timeout=4):
+    """检查到 claude.ai 的响应里有没有代理头。测试用 CAM_TEST_PROXY_HEADERS（JSON 或空字符串跳过）。
+    返回 {"headers": {头名: 值}, "detected": bool} 或 None。"""
+    t = os.environ.get("CAM_TEST_PROXY_HEADERS")
+    if t is not None:
+        if not t:
+            return None
+        try:
+            h = json.loads(t)
+            return {"headers": h, "detected": bool(h)}
+        except json.JSONDecodeError:
+            return None
+    st, headers = http_head_check(f"{CLAUDE_WEB_BASE}/cdn-cgi/trace", timeout)
+    if st == 0:
+        return None
+    found = {}
+    for name in PROXY_RESPONSE_HEADERS:
+        val = headers.get(name)
+        if val and not any(ig in val.lower() for ig in PROXY_HEADER_IGNORE):
+            found[name] = val
+    return {"headers": found, "detected": bool(found)}
+
+
+def mtu_probe():
+    """默认路由的 MTU。测试用 CAM_TEST_MTU（数字或空字符串跳过）。VPN 隧道通常把 MTU 从 1500 降到 1400 左右。
+    返回 int 或 None（查不到）。"""
+    t = os.environ.get("CAM_TEST_MTU")
+    if t is not None:
+        return int(t) if t.strip().isdigit() else None
+    try:
+        if IS_MAC:
+            txt = _run_text(["route", "-n", "get", "default"])
+            for line in txt.splitlines():
+                line = line.strip()
+                if line.lower().startswith("mtu:"):
+                    return int(line.split(":", 1)[1].strip())
+        elif IS_WIN:
+            txt = _run_text(["netsh", "interface", "ipv4", "show", "interface"])
+            for line in txt.splitlines():
+                parts = line.split()
+                if len(parts) >= 4 and parts[-1].lower() in ("ethernet", "wi-fi", "wlan"):
+                    try:
+                        return int(parts[0])
+                    except ValueError:
+                        pass
+        else:  # Linux
+            txt = _run_text(["ip", "route", "get", "1.1.1.1"])
+            for part in txt.split():
+                if part == "mtu":
+                    idx = txt.split().index("mtu")
+                    if idx + 1 < len(txt.split()):
+                        return int(txt.split()[idx + 1])
+            txt = _run_text(["ip", "link", "show"])
+            for line in txt.splitlines():
+                if "state UP" in line and "mtu" in line:
+                    for i, w in enumerate(line.split()):
+                        if w == "mtu" and i + 1 < len(line.split()):
+                            try:
+                                return int(line.split()[i + 1])
+                            except ValueError:
+                                pass
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def ttl_check(host="1.1.1.1", timeout=3):
+    """ping 一次 Cloudflare，解析回包的 TTL 和耗时。测试用 CAM_TEST_TTL（"ttl=52,ms=15" 或空字符串跳过）。
+    返回 {"ttl": int, "ms": int, "hops": int} 或 None。"""
+    t = os.environ.get("CAM_TEST_TTL")
+    if t is not None:
+        if not t:
+            return None
+        kv = dict(p.split("=", 1) for p in t.split(",") if "=" in p)
+        ttl = int(kv.get("ttl", "0"))
+        ms = int(kv.get("ms", "0"))
+        initial = 128 if ttl > 64 else 64
+        return {"ttl": ttl, "ms": ms, "hops": initial - ttl}
+    try:
+        if IS_WIN:
+            txt = _run_text(["ping", "-n", "1", "-w", str(timeout * 1000), host])
+        else:
+            txt = _run_text(["ping", "-c", "1", "-W", str(timeout), host])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    ttl, ms = None, None
+    for line in txt.lower().splitlines():
+        if "ttl=" in line:
+            for part in line.replace("=", "= ").split():
+                if part.startswith("ttl="):
+                    try:
+                        ttl = int(part[4:].strip())
+                    except ValueError:
+                        pass
+            for part in line.replace("=", "= ").split():
+                if part.startswith("time=") or part.startswith("time<"):
+                    try:
+                        ms = int(float(part[5:].strip()))
+                    except ValueError:
+                        pass
+    if ttl is None:
+        return None
+    initial = 128 if ttl > 64 else 64
+    return {"ttl": ttl, "ms": ms or 0, "hops": initial - ttl}
+
+
+PROXY_SCAN_PORTS = (
+    (1080, "SOCKS"), (1081, "SOCKS"), (3128, "Squid"), (8080, "HTTP 代理"), (8888, "HTTP 代理"),
+    (9050, "Tor SOCKS"), (7890, "Clash HTTP"), (7891, "Clash SOCKS"),
+    (10808, "V2Ray SOCKS"), (10809, "V2Ray HTTP"), (20170, "Trojan"), (10080, "常见代理"),
+)
+PROXY_SCAN_TIMEOUT = 2
+
+
+def proxy_port_scan(ip, timeout=PROXY_SCAN_TIMEOUT):
+    """扫描出口 IP 上的常见代理端口。测试用 CAM_TEST_PORT_SCAN（JSON 或空字符串跳过）。
+    返回 {"open": [{"port", "name"}], "scanned": int} 或 None。"""
+    t = os.environ.get("CAM_TEST_PORT_SCAN")
+    if t is not None:
+        if not t:
+            return None
+        try:
+            return {"open": json.loads(t), "scanned": len(PROXY_SCAN_PORTS)}
+        except json.JSONDecodeError:
+            return None
+    if not ip:
+        return None
+
+    def _check(port, name):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(timeout)
+            result = s.connect_ex((ip, port))
+            s.close()
+            return {"port": port, "name": name} if result == 0 else None
+        except OSError:
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(PROXY_SCAN_PORTS)) as pool:
+        futs = {pool.submit(_check, p, n): (p, n) for p, n in PROXY_SCAN_PORTS}
+        open_ports = []
+        for fut in concurrent.futures.as_completed(futs, timeout=timeout + 1):
+            try:
+                r = fut.result()
+                if r:
+                    open_ports.append(r)
+            except Exception:  # noqa: BLE001
+                pass
+    return {"open": sorted(open_ports, key=lambda x: x["port"]), "scanned": len(PROXY_SCAN_PORTS)}
+
+
+def tls_client_info(host=None, port=443, timeout=4):
+    """连到 host 看 TLS 握手用了什么版本和密码套件。测试用 CAM_TEST_TLS_FP（JSON 或空字符串跳过）。
+    返回 {"version", "cipher", "bits"} 或 None。"""
+    import ssl  # noqa: PLC0415
+    t = os.environ.get("CAM_TEST_TLS_FP")
+    if t is not None:
+        if not t:
+            return None
+        try:
+            return json.loads(t)
+        except json.JSONDecodeError:
+            return None
+    host = host or urllib.parse.urlparse(CLAUDE_WEB_BASE).hostname or "claude.ai"
+    try:
+        ctx = ssl.create_default_context()
+        ctx.set_alpn_protocols(["h2", "http/1.1"])
+        with socket.create_connection((host, port), timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                cipher_info = ssock.cipher()
+                return {
+                    "version": ssock.version() or "unknown",
+                    "cipher": cipher_info[0] if cipher_info else "unknown",
+                    "bits": cipher_info[2] if cipher_info else 0,
+                    "alpn": ssock.selected_alpn_protocol() or "http/1.1",
+                    "compression": ssock.compression() or "none",
+                }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+DOH_LEAK_URL = os.environ.get("CAM_DOH_URL", "https://cloudflare-dns.com/dns-query?name=myip.opendns.com&type=A")
+DOH_LEAK_TIMEOUT = 4
+
+
+def doh_leak_probe(exit_ip=None, timeout=DOH_LEAK_TIMEOUT):
+    """DNS-over-HTTPS 泄漏探测：通过 Cloudflare DoH 查 myip.opendns.com，拿到 DoH 看到的出口 IP，
+    和 HTTP 出口比对。测试用 CAM_TEST_DOH_LEAK（IP 或空字符串跳过）。
+    返回 {"ip": str, "leaked": bool, "ms": int} 或 None。"""
+    t = os.environ.get("CAM_TEST_DOH_LEAK")
+    if t is not None:
+        if not t:
+            return None
+        return {"ip": t, "leaked": bool(exit_ip and t != exit_ip), "ms": 0}
+    t0 = time.time()
+    try:
+        req = urllib.request.Request(DOH_LEAK_URL, headers={"Accept": "application/dns-json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read(4096))
+    except Exception:  # noqa: BLE001
+        return None
+    answers = body.get("Answer") or []
+    ip = None
+    for a in answers:
+        if a.get("type") == 1 and a.get("data"):
+            ip = a["data"]
+            break
+    if not ip:
+        return None
+    ms = int((time.time() - t0) * 1000)
+    return {"ip": ip, "leaked": bool(exit_ip and ip != exit_ip), "ms": ms}
+
+
+REGION_UTC_OFFSETS = {
+    "US": -5, "CA": -5, "MX": -6, "BR": -3, "CL": -4, "CO": -5, "AR": -3, "PE": -5,
+    "GB": 0, "DE": 1, "FR": 1, "NL": 1, "BE": 1, "AT": 1, "CH": 1, "IT": 1, "ES": 1, "PT": 0,
+    "SE": 1, "NO": 1, "DK": 1, "FI": 2, "PL": 1, "CZ": 1, "IE": 0, "LU": 1, "RO": 2, "BG": 2,
+    "HR": 1, "HU": 1, "GR": 2, "SK": 1, "SI": 1, "EE": 2, "LV": 2, "LT": 2,
+    "JP": 9, "KR": 9, "CN": 8, "HK": 8, "TW": 8, "SG": 8, "MY": 8, "PH": 8,
+    "TH": 7, "VN": 7, "ID": 7, "IN": 5, "PK": 5, "BD": 6, "LK": 5,
+    "AU": 10, "NZ": 12,
+    "ZA": 2, "KE": 3, "NG": 1, "EG": 2, "MA": 1, "GH": 0,
+    "AE": 4, "SA": 3, "QA": 3, "BH": 3, "KW": 3, "OM": 4, "IL": 2, "TR": 3,
+    "RU": 3, "UA": 2, "BY": 3, "KZ": 6,
+}
+
+
+def usage_time_check(loc):
+    """出口地区现在是几点，是不是凌晨（2-6 点）。返回 {"hour": int, "late": bool} 或 None。"""
+    off = REGION_UTC_OFFSETS.get(loc)
+    if off is None:
+        return None
+    utc_hour = dt.datetime.now(dt.timezone.utc).hour
+    local_hour = (utc_hour + off) % 24
+    return {"hour": local_hour, "late": 2 <= local_hour <= 6}
+
+
+VPN_PROCESS_NAMES = {
+    "openvpn": "OpenVPN", "wireguard-go": "WireGuard", "wg-quick": "WireGuard", "wg": "WireGuard",
+    "nordvpn": "NordVPN", "nordlynx": "NordVPN",
+    "expressvpn": "ExpressVPN", "expressvpnd": "ExpressVPN", "lightway": "ExpressVPN",
+    "surfshark": "Surfshark",
+    "protonvpn": "ProtonVPN", "pvpn-cli": "ProtonVPN", "protonwire": "ProtonVPN",
+    "mullvad-daemon": "Mullvad", "mullvad-vpn": "Mullvad",
+    "clash": "Clash", "clash-meta": "Clash Meta", "mihomo": "mihomo (Clash)",
+    "v2ray": "V2Ray", "xray": "Xray",
+    "sing-box": "sing-box", "hysteria": "Hysteria",
+    "trojan": "Trojan", "trojan-go": "Trojan-Go",
+    "ss-local": "Shadowsocks", "sslocal": "Shadowsocks",
+    "shadowsocks-libev": "Shadowsocks", "shadowsocks-rust": "Shadowsocks",
+    "surge-cli": "Surge",
+    "clashx": "ClashX", "cfw": "Clash for Windows",
+    "v2rayn": "V2RayN", "v2raya": "V2RayA",
+    "nekoray": "NekoRay", "nekobox": "NekoBox", "hiddify": "Hiddify",
+    "tailscaled": "Tailscale", "tailscale": "Tailscale",
+    "zerotier-one": "ZeroTier", "zerotier-cli": "ZeroTier",
+    "windscribe": "Windscribe", "cyberghost": "CyberGhost",
+    "pia-daemon": "Private Internet Access", "privateinternetaccess": "Private Internet Access",
+    "tunnelblick": "Tunnelblick", "viscosity": "Viscosity",
+}
+
+
+def vpn_process_scan(names=None):
+    """进程名 → 检测到的 VPN / 代理客户端 [{"process": 进程名, "name": 显示名}]。
+    测试用 CAM_TEST_VPN_PROCS="clash,v2ray"（空字符串跳过）。"""
+    t = os.environ.get("CAM_TEST_VPN_PROCS")
+    if t is not None:
+        if not t:
+            return []
+        return [{"process": x, "name": VPN_PROCESS_NAMES.get(x, x)} for x in t.split(",") if x]
+    if names is None:
+        names = process_names()
+    seen = {}
+    for n in names:
+        b = re.split(r"[\\/]", str(n or "").strip())[-1].lower()
+        b = b[:-4] if b.endswith(".exe") else b
+        for key, label in VPN_PROCESS_NAMES.items():
+            if b and (b == key or (len(b) == 15 and key.startswith(b))) and label not in seen:
+                seen[label] = key
+    return [{"process": proc, "name": label} for label, proc in seen.items()]
+
+
+def virtual_interfaces():
+    """虚拟网卡（VPN / 隧道接口）[{"name": "wg0", "type": "WireGuard"}]。
+    测试用 CAM_TEST_INTERFACES="wg0:WireGuard,tun0:VPN"（空字符串跳过）。"""
+    t = os.environ.get("CAM_TEST_INTERFACES")
+    if t is not None:
+        if not t:
+            return []
+        return [{"name": p.split(":")[0], "type": p.split(":", 1)[1] if ":" in p else "unknown"} for p in t.split(",") if p]
+    out = []
+    try:
+        if IS_WIN:
+            txt = _run_text(["netsh", "interface", "show", "interface"])
+            for line in txt.splitlines():
+                parts = line.split()
+                if len(parts) >= 4:
+                    name = " ".join(parts[3:])
+                    k = tunnel_kind(name)
+                    if k:
+                        out.append({"name": name, "type": k})
+        else:
+            if IS_MAC:
+                txt = _run_text(["ifconfig", "-l"])
+                ifaces = txt.strip().split()
+            else:
+                txt = _run_text(["ip", "-o", "link", "show"])
+                ifaces = [line.split(":")[1].strip().split("@")[0] for line in txt.splitlines() if ":" in line]
+            for iface in ifaces:
+                k = tunnel_kind(iface)
+                if k:
+                    out.append({"name": iface, "type": k})
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return out
+
+
+def keyboard_layout():
+    """本机键盘布局 {"layout": "...", "lang": "zh"} 或 None。
+    测试用 CAM_TEST_KEYBOARD="Chinese - Pinyin:zh"（空字符串跳过）。"""
+    t = os.environ.get("CAM_TEST_KEYBOARD")
+    if t is not None:
+        if not t:
+            return None
+        name, _, lang = t.partition(":")
+        return {"layout": name, "lang": lang or None}
+    try:
+        if IS_MAC:
+            txt = _run_text(["defaults", "read", "com.apple.HIToolbox", "AppleSelectedInputSources"])
+            for line in txt.splitlines():
+                line = line.strip().strip('"').strip(",").strip('"')
+                if "KeyboardLayout Name" in line or "Input Mode" in line:
+                    name = line.split("=", 1)[1].strip().strip(";").strip().strip('"') if "=" in line else line
+                    lang = "zh" if any(w in name.lower() for w in ("chinese", "pinyin", "wubi", "cangjie", "zhuyin")) else \
+                           "ja" if "japanese" in name.lower() or "kana" in name.lower() else \
+                           "ko" if "korean" in name.lower() or "hangul" in name.lower() else \
+                           "en" if any(w in name.lower() for w in ("abc", "us", "british", "australian", "dvorak", "colemak")) else None
+                    return {"layout": name, "lang": lang}
+        elif IS_WIN:
+            txt = _run_text(["powershell", "-NoProfile", "-Command",
+                             "(Get-WinUserLanguageList)[0].LocalizedName + '|' + (Get-WinUserLanguageList)[0].LanguageTag"])
+            if "|" in txt:
+                name, tag = txt.strip().split("|", 1)
+                lang = tag.split("-")[0].lower() if tag else None
+                return {"layout": name, "lang": lang}
+        else:
+            txt = _run_text(["setxkbmap", "-query"])
+            layout = None
+            for line in txt.splitlines():
+                if line.strip().startswith("layout:"):
+                    layout = line.split(":", 1)[1].strip()
+            if layout:
+                lang = "zh" if "cn" in layout else "ja" if "jp" in layout else "ko" if "kr" in layout else \
+                       "en" if layout in ("us", "gb", "dvorak", "colemak") else None
+                return {"layout": layout, "lang": lang}
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 TCP_PROBE_SECS = 5  # 服务检测里直连一下 api.anthropic.com、claude.ai 的端口（只建 TCP 连接，不发数据）最多等多久
 
 
@@ -11837,11 +12590,13 @@ def local_env():
     lc = system_locale()
     tun = default_route_tunnel()
     bypass, auto_run = auto_run_info()
+    procs = process_names()
     return {"tz": tz[0] if tz else None, "tz_cc": tz[1] if tz else [],
             "locale": lc[0] if lc else None, "locale_cc": lc[1] if lc else None, "dns": system_dns_servers(),
             "proxy": proxy_parts(), "tunnel": list(tun) if tun else None, "hosts": hosts_overrides(),
             "creds_mode": creds_file_mode(), "wifi": wifi_info(), "history_keys": history_keys(), "perm_bypass": bypass,
-            "auto_run": auto_run, "config_mode": config_file_mode(), "remote": remote_apps(process_names()), "lan": lan_exposed()}
+            "auto_run": auto_run, "config_mode": config_file_mode(), "remote": remote_apps(procs), "lan": lan_exposed(),
+            "vpn_procs": vpn_process_scan(procs), "virtual_nics": virtual_interfaces(), "keyboard": keyboard_layout()}
 
 
 def proxy_vpn_items(env):
@@ -12302,6 +13057,9 @@ def check_region(store, max_age=300, note=True, prog=None):
         if r.get("loc") or not old.get("loc"):
             reg = {k: r.get(k) for k in ("loc", "ip", "colo", "ms", "skew") + META_FIELDS + STACK_FIELDS}
             reg["domains"] = r.get("domains") or []
+            for ak in ("abuse_score", "abuse_reports", "abuse_usage"):
+                if r.get(ak) is not None:
+                    reg[ak] = r[ak]
             reg.update(warp=bool(r.get("warp")), lookup_mode=cfg["mode"], env=old.get("env"), env_at=old.get("env_at"),
                        checked_at=now, net=res["net"] or "")
             last = old.get("loc") or old.get("last_loc")  # 中间失败过一次也和最后一次知道的出口比
@@ -12320,6 +13078,13 @@ def check_region(store, max_age=300, note=True, prog=None):
             reg["plain_http"] = res["plain"]
         else:
             reg.pop("plain_http", None)
+        new_ip = r.get("ip")
+        old_ip = old.get("ip")
+        ip_changes = list(old.get("ip_changes") or [])
+        if new_ip and old_ip and new_ip != old_ip:
+            ip_changes.insert(0, {"ip": new_ip, "from_ip": old_ip, "at": now})
+            ip_changes = ip_changes[:IP_CHANGES_KEEP]
+        reg["ip_changes"] = ip_changes
         data["region"] = reg
         if sp:  # 状态页这次没连上就留着上次的（它自己带时间，过一小时不再算数）
             data["status_page"] = dict(sp, checked_at=now)
@@ -12373,6 +13138,32 @@ def resolved_by_trace(item):
     人机验证、服务端错误、api.anthropic.com 的问题证明不了，留到下次服务检测或一小时后过期。"""
     k = item.get("kind")
     return k in ("dns", "tls") or (k == "web" and "连不上" in (item.get("text") or ""))
+
+
+def ip_change_rate(reg):
+    """24 小时内 IP 换了几次。"""
+    changes = reg.get("ip_changes") or []
+    cutoff = time.time() - 86400
+    return sum(1 for c in changes if isinstance(c, dict) and parse_iso(c.get("at")) and parse_iso(c["at"]).timestamp() > cutoff)
+
+
+def segment_risk(ip, data):
+    """当前 IP 的 /24 网段有没有出过事。返回 {"count": N, "ips": [...]} 或 None。"""
+    if not ip or ":" in ip:
+        return None
+    parts = ip.rsplit(".", 1)
+    if len(parts) != 2:
+        return None
+    prefix = parts[0] + "."
+    incident_ips = set()
+    for a in data.get("accounts") or []:
+        for inc in a.get("incidents") or []:
+            iip = ((inc.get("region") or {}).get("ip") or "")
+            if iip and iip != ip and iip.startswith(prefix) and ":" not in iip:
+                incident_ips.add(iip)
+    if not incident_ips:
+        return None
+    return {"count": len(incident_ips), "ips": sorted(incident_ips)}
 
 
 def risk_items(data, include_region=True, note_age=True):
@@ -12440,12 +13231,15 @@ def risk_items(data, include_region=True, note_age=True):
             f"Anthropic 几处地址看到的出口地区不一样：claude.ai 看到的是 {region_label(loc)}，{seen}" + ("，不在支持名单内" if bad else ""),
             DOMAIN_REGION_BAD_ADVICE if bad else DOMAIN_REGION_ADVICE)
     ip_type = reg.get("ip_type")
+    proxy_types = ("proxy", "vpn", "residential_proxy", "datacenter_proxy", "mobile_proxy")
     if ip_type == "tor":
         add("tor_exit", "warn", f"出口 IP 是 Tor 出口节点（{reg.get('org') or '?'}）",
             "Tor 出口几乎一定会被当作高风险流量，账号很容易被限制；人所在地仍按实际位置判断。")
-    elif ip_type == "proxy":
-        add("proxy_ip", "warn", f"出口 IP 被数据库标记为代理 / VPN 出口（{reg.get('org') or '?'}，{asn_label(reg.get('asn'))}）",
-            "服务端的 IP 库同样能查到这个标记，这是最常见的风控信号之一；人所在地仍按实际位置判断。")
+    elif ip_type in proxy_types:
+        type_name = IP_TYPE_NAMES.get(ip_type, ip_type)
+        add("proxy_ip", "warn", f"出口 IP 被数据库标记为{type_name}（{reg.get('org') or '?'}，{asn_label(reg.get('asn'))}）",
+            "服务端的 IP 库同样能查到这个标记，这是最常见的风控信号之一；人所在地仍按实际位置判断。"
+            + ("住宅代理比机房代理更难识别，但并非不可识别。" if ip_type == "residential_proxy" else ""))
     elif ip_type == "hosting" or (ip_type is None and hosting_exit(reg.get("org"))):
         add("isp", "warn", f"出口 IP 属于 {reg.get('org') or '?'}（{asn_label(reg.get('asn'))}），是机房 / 云服务器，不是家庭或公司宽带",
             "这类出口通常被当作 VPN / 代理流量看待，是常见的风控信号之一；人所在地仍按实际位置判断。")
@@ -12457,6 +13251,29 @@ def risk_items(data, include_region=True, note_age=True):
             f"IPv4 出口在 {region_label(reg['v4_loc'])}，IPv6 出口在 {region_label(reg['v6_loc'])}（{reg.get('v6_ip')}），两个协议走了不同的出口",
             "VPN / 代理通常只接管 IPv4，IPv6 直接从本机网络出去，服务端通过 IPv6 看到的就是本机网络的真实出口。"
             "如果 IPv6 这边在不支持地区，政策按实际所在地判断，风险与 IPv4 出口无关。")
+    rate = ip_change_rate(reg)
+    if rate >= IP_UNSTABLE_WARN:
+        add("ip_unstable", "warn", f"24 小时内出口 IP 换了 {rate} 次，变化频繁",
+            "IP 频繁变化可能表示代理节点不稳定，或运营商动态分配 IP；对于使用代理的场景，这是服务端的常见风控信号。")
+    elif rate >= IP_UNSTABLE_INFO:
+        add("ip_unstable", "info", f"24 小时内出口 IP 换了 {rate} 次",
+            "IP 有变化但不算频繁，注意观察。")
+    seg = segment_risk(reg.get("ip"), data)
+    if seg:
+        prefix = reg["ip"].rsplit(".", 1)[0] + ".0/24"
+        add("ip_segment", "warn", f"当前 IP 所在网段（{prefix}）有 {seg['count']} 个出事时用过的 IP",
+            "同一个 /24 网段内有账号出过事，说明这个网段可能被标记过。建议换一个不同网段的出口。"
+            f"相关 IP：{'、'.join(seg['ips'][:5])}" + (f" 等 {seg['count']} 个" if seg["count"] > 5 else ""))
+    abuse = reg.get("abuse_score")
+    if isinstance(abuse, int) and abuse >= 50:
+        reports = reg.get("abuse_reports") or 0
+        usage = reg.get("abuse_usage") or ""
+        add("ip_abuse", "warn", f"出口 IP 在 AbuseIPDB 的滥用指数为 {abuse}/100（{reports} 条举报" + (f"，类型：{usage}" if usage else "") + "）",
+            "这个 IP 被多人举报过滥用行为（垃圾邮件、扫描、攻击等），服务端的风控系统很可能也能查到。"
+            "建议换一个信誉更好的出口。")
+    elif isinstance(abuse, int) and abuse >= 25:
+        add("ip_abuse", "info", f"出口 IP 在 AbuseIPDB 有少量举报（滥用指数 {abuse}/100，{reg.get('abuse_reports') or 0} 条）",
+            "有一些举报但不算严重，暂不扣分，注意观察。")
     env = reg.get("env") if isinstance(reg.get("env"), dict) else None  # 旧版缓存没有这一段，就当作不知道
     for d in (env or {}).get("dns") or []:
         if d.get("country") and loc and d["country"] != loc:
@@ -12564,7 +13381,11 @@ def risk_items(data, include_region=True, note_age=True):
                 "同一账号短时间在多个地区使用（出差、VPN、多人共用）是常见的风控触发点，可能被要求重新验证或限制使用。"
                 "不是你自己用的话，" + ACTIVE_SESSIONS_TIP, cached=False)
     n = sum(1 for a in data.get("accounts") or [] if a.get("kind") == "claude_code")
-    if n >= 2:
+    if n >= 4:
+        add("accounts", "warn", f"本机保存了 {n} 个 Claude Code 账号——数量较多",
+            "同一台电脑上有这么多账号比较显眼。按 Anthropic 消费者条款，账号和登录信息不能给别人用或分享。"
+            "如果都是自己的，条款没有明确禁止，但服务端能看到同一个出口 IP 上的账号数。", cached=False)
+    elif n >= 2:
         add("accounts", "info", f"本机保存了 {n} 个 Claude Code 账号",
             "按 Anthropic 消费者条款，账号和登录信息不能给别人用或分享；一个人自己用多个号条款没有明确禁止。", cached=False)
     if old and not fail:  # 没连上那一条已经说了结果是多久前的、怎么重新检测
@@ -12588,6 +13409,22 @@ RISK_WEIGHTS = {
     ("domain_region", "bad"): 60, ("domain_region", "warn"): 15, ("history_key", "warn"): 5, ("perm_bypass", "warn"): 5,
     ("panel_lan", "warn"): 5, ("panel_lan", "info"): 0, ("proxy_lan", "info"): 0, ("config_perm", "info"): 0,
     ("auto_run", "info"): 0, ("remote_app", "info"): 0,
+    ("udp_exit", "warn"): 15, ("udp_exit", "ok"): 0, ("udp_exit", "info"): 0,
+    ("dns_leak", "warn"): 20, ("dns_leak", "ok"): 0, ("dns_leak", "info"): 0,
+    ("ip_abuse", "warn"): 20, ("ip_abuse", "info"): 0,
+    ("ip_unstable", "warn"): 15, ("ip_unstable", "info"): 0,
+    ("ip_segment", "warn"): 15, ("ip_segment", "info"): 0,
+    ("rtt_mismatch", "warn"): 15, ("rtt_mismatch", "info"): 0,
+    ("conn_quality", "warn"): 10, ("conn_quality", "info"): 0,
+    ("proxy_header", "warn"): 10, ("proxy_header", "info"): 0,
+    ("asn_proxy", "warn"): 10, ("asn_proxy", "info"): 0,
+    ("mtu_low", "info"): 0, ("ttl_hops", "info"): 0,
+    ("port_scan", "warn"): 15, ("port_scan", "ok"): 0, ("port_scan", "info"): 0,
+    ("tls_version", "warn"): 10, ("tls_version", "info"): 0, ("tls_version", "ok"): 0,
+    ("doh_leak", "warn"): 15, ("doh_leak", "ok"): 0, ("doh_leak", "info"): 0,
+    ("usage_time", "info"): 0, ("sessions_many", "warn"): 10, ("sessions_many", "info"): 0,
+    ("accounts", "warn"): 10,
+    ("vpn_process", "info"): 0, ("virtual_nic", "info"): 0, ("keyboard", "info"): 0,
 }
 # 扣分规则写给人看的说法（面板评分卡里的“扣分规则”、cam risk --rules）：每条对应 RISK_WEIGHTS 里扣分的一项，分数从那里取，
 # 所以界面上列的和实际扣的不会对不上。和 Rust 版 RISK_RULES / RISK_NOTICES 一致（tests/shared/risk_rules.json）
@@ -12605,7 +13442,14 @@ RISK_RULES = (
     ("dns", "bad", "Claude 的域名解析不了，也确实连不上"),
     ("hosts", "warn", "hosts 文件把 Claude / Anthropic 的域名指到了别处"),
     ("creds_perm", "warn", "Claude Code 的登录凭据文件别的用户也读得到"),
+    ("dns_leak", "warn", "DNS 出口与 HTTP 出口不一致，DNS 查询可能绕过了代理"),
+    ("ip_abuse", "warn", "出口 IP 在 AbuseIPDB 的滥用指数较高（被多人举报过）"),
+    ("udp_exit", "warn", "UDP 出口（STUN）与 HTTP 出口不一致，UDP 流量可能绕过了代理"),
     ("ipv6_mismatch", "warn", "IPv4 和 IPv6 的出口不在同一个地区"),
+    ("ip_unstable", "warn", "24 小时内出口 IP 变化频繁"),
+    ("ip_segment", "warn", "当前 IP 所在 /24 网段有账号出过事"),
+    ("port_scan", "warn", "出口 IP 上有常见代理端口开着，这个 IP 在运行代理服务"),
+    ("rtt_mismatch", "warn", "Cloudflare 节点和出口 IP 不在同一大洲，延迟高，流量经过了远程代理"),
     ("region_mismatch", "warn", "两个接口看到的出口地区不一致"),
     ("region_change", "warn", "24 小时内出口换到了不支持的地区"),
     ("domain_region", "warn", "Anthropic 几处地址（claude.ai、API、续登录）看到的出口地区不一样"),
@@ -12615,6 +13459,13 @@ RISK_RULES = (
     ("perm_bypass", "warn", "Claude Code 设成了不问就执行（bypassPermissions）"),
     ("panel_lan", "warn", "cam 面板开着局域网访问，连着的 Wi-Fi 又没加密"),
     ("http_tamper", "warn", "这张网在改动没加密的网页（公共 Wi-Fi 的登录页，或者有人往里塞东西）"),
+    ("conn_quality", "warn", "到 Cloudflare 延迟过高，连接质量差"),
+    ("proxy_header", "warn", "HTTP 响应里有代理头（Via、X-Forwarded-For 等），经过了透明代理"),
+    ("asn_proxy", "warn", "出口 IP 的 ASN 属于已知的代理 / VPN 托管商"),
+    ("tls_version", "warn", "TLS 版本低于 1.2，可能被中间设备降级"),
+    ("doh_leak", "warn", "DNS-over-HTTPS 出口与 HTTP 出口不一致，DoH 查询绕过了代理"),
+    ("sessions_many", "warn", "同时运行的 Claude Code 会话数量异常多"),
+    ("accounts", "warn", "本机保存的 Claude Code 账号数量较多"),
     ("vpn", "info", "默认路由走 VPN / 隧道"),
     ("web", "bad", "claude.ai 连不上，或者拒绝访问"),
     ("proxy", "info", "设了代理（环境变量或系统代理）"),
@@ -12633,9 +13484,11 @@ RISK_NOTICES = (
     "当前登录已过期（账号的事，运行一次 claude 会自动续上）",
     "出口在支持地区之间变化、系统配的 DNS 和出口地区不一致",
     "本机解析不了域名但实际连得上（请求走代理）、域名解析成内网 / 保留地址（被本机的软件接管）",
+    "STUN / DNS 探测没有回应（UDP 被防火墙拦截或 OpenDNS 连不上）、AbuseIPDB 没配 key 或连不上、MTU / TTL / 延迟分析参考值、代理端口扫描没发现开放端口、TLS 1.3 正常",
     "HTTPS 被公司网关或安全软件解密、本机设的代理没开（连不上的那几项已经扣了）",
     "cam 面板开着局域网访问（Wi-Fi 有加密时）、本机代理对局域网开放、~/.claude.json 别的用户也读得到",
     "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件（只列出来，看看有没有不是你装的）",
+    "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
 )
 
 
@@ -13018,7 +13871,8 @@ def service_check(store=None, prog=None):
                                 + [("系统设置", p) for p in system_proxy()])
     auth_keys = [f"auth:{u}" for u in TOKEN_URLS]
     proxy_keys = [f"proxy:{h}:{p}" for _, h, p in proxy_eps]
-    lookup_off = (ip_lookup_config(store)["mode"] == "off") if store is not None else False
+    cfg = ip_lookup_config(store) if store is not None else ip_lookup_config()
+    lookup_off = cfg["mode"] == "off"
     for k, label in service_steps(lookup_off, bool(proxy_eps)):
         prog.add(k, label, 10)
 
@@ -13043,6 +13897,16 @@ def service_check(store=None, prog=None):
         u = urllib.parse.urlparse(base)
         if u.hostname:
             ports.setdefault(u.hostname, u.port or (80 if u.scheme == "http" else 443))
+    if cfg["mode"] != "off":
+        jobs["stun"] = tracked(prog, "stun", stun_probe, bool, "没连上")
+        jobs["dns_leak"] = tracked(prog, "dns_leak", dns_leak_probe, bool, "没连上")
+        def _network_probes():
+            return {"proxy_headers": proxy_header_check(), "mtu": mtu_probe(), "ttl": ttl_check(), "tls_fp": tls_client_info()}
+        jobs["network"] = tracked(prog, "network", _network_probes, bool, "跳过")
+    else:
+        prog.skip("stun", "外部 IP 查询已关")
+        prog.skip("dns_leak", "外部 IP 查询已关")
+        prog.skip("network", "外部 IP 查询已关")
     if not proxied:
         jobs.update({f"tcp:{h}": (lambda h=h: port_open(h, ports[h], TCP_PROBE_SECS)) for h in hosts if h in ports})
     limits = dict.fromkeys((f"dns:{h}" for h in hosts), SERVICE_DNS_SECS)
@@ -13050,6 +13914,8 @@ def service_check(store=None, prog=None):
     limits.update(dict.fromkeys(auth_keys, SERVICE_PROBE_SECS + 1))
     limits.update(dict.fromkeys(proxy_keys, PROXY_PROBE_SECS + 1))
     limits.update(dict.fromkeys((f"tcp:{h}" for h in hosts), TCP_PROBE_SECS + 1))
+    if "stun" in jobs:
+        limits.update(stun=STUN_TIMEOUT + 1, dns_leak=DNS_LEAK_TIMEOUT + 1, network=10)
     try:
         res = run_parallel(jobs, REGION_CHECK_BUDGET + 2, limits)
     finally:
@@ -13122,6 +13988,19 @@ def service_check(store=None, prog=None):
         add("ip_origin", "ok", f"IP 归属：注册在 {region_label(r['reg_loc'])}，与定位一致（原生 IP）")
     elif r.get("loc") and not r.get("reg_loc"):
         add("ip_origin_unknown", "info", "IP 归属：注册国查不到（RDAP 记录没写国家）", "美国 ARIN 的记录常常不写，不影响其它检查，不扣分")
+    abuse = r.get("abuse_score")
+    if isinstance(abuse, int):
+        reports = r.get("abuse_reports") or 0
+        usage = r.get("abuse_usage") or ""
+        if abuse >= 50:
+            pass  # risk_items 里会出 ip_abuse warn
+        elif abuse >= 25:
+            pass  # risk_items 里会出 ip_abuse info
+        else:
+            add("ip_abuse", "ok", f"IP 信誉：AbuseIPDB 滥用指数 {abuse}/100（{reports} 条举报），信誉良好")
+    elif r.get("lookup_mode") != "off" and not cfg.get("abuseipdb_key"):
+        add("ip_abuse", "info", "IP 信誉：没配 AbuseIPDB key，跳过",
+            "免费注册 AbuseIPDB 账号，每天可查 1000 次。cam risk --abuseipdb-key KEY")
     if r.get("lookup_mode") == "off":
         pass
     elif r.get("v4_loc") and r.get("v6_loc") and r["v4_loc"] == r["v6_loc"]:
@@ -13134,6 +14013,169 @@ def service_check(store=None, prog=None):
         add("dns_servers", "info", "系统 DNS 配置：" + "；".join(parts),
             "这是系统配置中的解析器，不一定是请求实际使用的 DNS；TUN / 代理可能接管解析。未做 DNS 出口或泄漏探测，"
             "不能用解析器的登记地区推断所在地；解析是否成功请看 DNS 实测项。")
+    # STUN / UDP 出口和 DNS 出口：与 HTTP 出口比对，不一致就是泄漏
+    exit_ip = r.get("ip")
+    stun_res = res.get("stun")
+    dns_leak_res = res.get("dns_leak")
+    if stun_res:
+        if exit_ip and stun_res["ip"] != exit_ip:
+            add("udp_exit", "warn",
+                f"UDP 出口（STUN）{stun_res['ip']} 与 HTTP 出口 {exit_ip} 不一致，UDP 流量可能绕过了代理",
+                "说明 UDP 没有走代理 / VPN 隧道，直接从本机网络出去了。如果用的是代理而不是全局 VPN，UDP 漏出本机真实 IP 是正常的；"
+                "全局 VPN 下不一致则说明 VPN 没有接管 UDP，建议检查 VPN 的 UDP 转发或 Kill Switch 设置。")
+        else:
+            add("udp_exit", "ok", f"UDP 出口（STUN）{stun_res['ip']}（{stun_res['ms']} ms）"
+                + (f"，与 HTTP 出口一致" if exit_ip else ""))
+    elif "stun" in jobs:
+        add("udp_exit", "info", "STUN 探测没有回应（UDP 可能被防火墙拦截），无法判断 UDP 出口",
+            "公司网络或防火墙可能屏蔽了 UDP 外发；这不影响 Claude 的正常使用，但无法确认 UDP 出口是否泄漏。")
+    if dns_leak_res:
+        if exit_ip and dns_leak_res["ip"] != exit_ip:
+            add("dns_leak", "warn",
+                f"DNS 出口 {dns_leak_res['ip']} 与 HTTP 出口 {exit_ip} 不一致，DNS 查询可能绕过了代理",
+                "DNS 查询没有走代理 / VPN 隧道：域名请求从本机真实网络发出，对方 DNS 服务器看到的是你的真实 IP。"
+                "全局 VPN 应当接管 DNS；如果只是 HTTP 代理，DNS 走本机是预期行为。")
+        else:
+            add("dns_leak", "ok", f"DNS 出口 {dns_leak_res['ip']}（{dns_leak_res['ms']} ms）"
+                + (f"，与 HTTP 出口一致" if exit_ip else ""))
+    elif "dns_leak" in jobs:
+        add("dns_leak", "info", "DNS 泄漏探测没有回应，无法判断 DNS 出口",
+            "OpenDNS 的测试地址连不上（可能被防火墙拦截或网络限制），不影响正常使用。")
+    # 网络指纹：RTT / colo 验证、代理头、MTU、TTL、连接质量、ASN 信誉
+    net_probes = res.get("network") or {}
+    # 1. RTT 延迟 + colo 验证：Cloudflare 节点和出口是不是在同一大洲
+    colo = r.get("colo")
+    trace_ms = r.get("ms")
+    exit_loc = r.get("loc")
+    if colo and exit_loc and colo in COLO_COUNTRIES:
+        colo_cc = COLO_COUNTRIES[colo]
+        colo_cont = REGION_CONTINENTS.get(colo_cc)
+        loc_cont = REGION_CONTINENTS.get(exit_loc)
+        if colo_cont and loc_cont and colo_cont != loc_cont:
+            colo_name = region_label(colo_cc)
+            if isinstance(trace_ms, (int, float)) and trace_ms > 150:
+                add("rtt_mismatch", "warn",
+                    f"延迟分析：到 Cloudflare {colo} 节点 {trace_ms} ms，节点在{colo_name}，出口 IP 在{region_label(exit_loc)}（不同大洲），流量经过了远程代理",
+                    "Cloudflare 按真实连接位置选节点。节点和出口不在同一大洲，说明流量绕了远路，"
+                    "延迟又高，几乎可以确定是通过远程代理连接。这个信号很难伪造。")
+            else:
+                add("rtt_mismatch", "info",
+                    f"Cloudflare {colo} 节点在{colo_name}，出口 IP 在{region_label(exit_loc)}（不同大洲），但延迟只有 {trace_ms} ms",
+                    "节点和出口不在同一大洲，但延迟很低，可能是正常的 anycast 路由或跨区 CDN。")
+    elif colo and exit_loc and colo in COLO_COUNTRIES:
+        pass  # 同一大洲：正常
+    if isinstance(trace_ms, (int, float)):
+        if trace_ms > 500:
+            add("conn_quality", "warn",
+                f"到 Cloudflare 延迟 {trace_ms} ms，连接质量差（正常应在 200 ms 以内）",
+                "高延迟通常表示经过了多跳代理、网络拥塞或不稳定的隧道。如果不是临时的网络波动，"
+                "建议检查代理链路或换一个延迟更低的节点。")
+        elif trace_ms > 300:
+            add("conn_quality", "info",
+                f"到 Cloudflare 延迟 {trace_ms} ms，偏高（正常在 200 ms 以内）",
+                "偏高的延迟可能是跨洲代理、网络拥塞或共享隧道带宽不足。临时波动可以忽略。")
+    # 2. 代理头检测
+    ph = net_probes.get("proxy_headers")
+    if isinstance(ph, dict) and ph.get("detected"):
+        hdr_text = "、".join(f"{k}: {v[:60]}" for k, v in list(ph["headers"].items())[:3])
+        add("proxy_header", "warn",
+            f"HTTP 响应里有代理头：{hdr_text}",
+            "正常的 HTTPS 响应不应该有 Via、X-Forwarded-For 等头。这些头说明请求经过了透明代理或中间层，"
+            "代理链路信息可能泄漏给服务端。")
+    elif isinstance(ph, dict):
+        add("proxy_header", "ok", "HTTP 响应里没有代理头")
+    # 3. ASN 信誉
+    asn = r.get("asn")
+    if isinstance(asn, int) and asn in PROXY_PROVIDER_ASNS and ip_type not in ("residential", "mobile"):
+        provider = PROXY_PROVIDER_ASNS[asn]
+        add("asn_proxy", "warn",
+            f"出口 IP 的 ASN（AS{asn}）属于已知的代理托管商 {provider}",
+            "这个 ASN 以提供 VPN / 代理服务闻名，大部分流量是代理出口。"
+            "服务端的 ASN 信誉库同样能识别。")
+    # 4. MTU 探测
+    mtu = net_probes.get("mtu")
+    if isinstance(mtu, int):
+        if mtu < 1500:
+            add("mtu_low", "info",
+                f"默认路由 MTU 为 {mtu}（标准以太网是 1500），可能经过了 VPN 隧道",
+                "VPN / 隧道封装会增加包头，所以要降低 MTU 避免分片。MTU 在 1300-1420 之间是 VPN 的典型值。"
+                "这只是辅助判断：某些运营商的 PPPoE 也会把 MTU 降到 1492。")
+        else:
+            add("mtu_low", "ok", f"默认路由 MTU 为 {mtu}（正常）")
+    # 5. TTL 分析
+    ttl_res = net_probes.get("ttl")
+    if isinstance(ttl_res, dict) and ttl_res.get("ttl"):
+        hops = ttl_res["hops"]
+        if hops > 20:
+            add("ttl_hops", "info",
+                f"到 Cloudflare 经过了约 {hops} 跳（TTL={ttl_res['ttl']}），比一般网络多",
+                "直连通常 10-15 跳，超过 20 跳说明经过了多层封装（VPN 套 VPN、多跳代理等）。")
+        else:
+            add("ttl_hops", "ok", f"TTL 分析：约 {hops} 跳到达 Cloudflare（TTL={ttl_res['ttl']}，正常）")
+    # 6. 代理端口扫描：出口 IP 上有没有常见代理端口开着
+    if exit_ip and cfg["mode"] != "off":
+        port_scan = proxy_port_scan(exit_ip)
+        if isinstance(port_scan, dict):
+            if port_scan["open"]:
+                ports_text = "、".join(f"{p['port']}（{p['name']}）" for p in port_scan["open"][:5])
+                add("port_scan", "warn",
+                    f"出口 IP {exit_ip} 上有代理端口开着：{ports_text}",
+                    "出口 IP 自身在运行代理服务，几乎可以确定这是一个公开的代理 / VPN 出口节点。"
+                    "服务端同样可以扫描这些端口来判断。")
+            else:
+                add("port_scan", "ok", f"出口 IP 上没有发现常见代理端口（扫了 {port_scan['scanned']} 个）")
+    # 7. TLS 客户端指纹：握手用了什么版本、密码套件、ALPN 协议
+    tls_fp = net_probes.get("tls_fp")
+    if isinstance(tls_fp, dict):
+        ver = tls_fp.get("version") or "unknown"
+        cipher = tls_fp.get("cipher") or "unknown"
+        bits = tls_fp.get("bits") or 0
+        alpn = tls_fp.get("alpn") or "http/1.1"
+        compression = tls_fp.get("compression") or "none"
+        fp_detail = f"{ver}，{cipher}（{bits} 位），{alpn.upper()}" + (f"，压缩 {compression}" if compression != "none" else "")
+        if "1.3" not in ver and "1.2" not in ver:
+            add("tls_version", "warn",
+                f"TLS 客户端指纹：{fp_detail}——低于 TLS 1.2，安全级别不足",
+                "正常情况下 Python 和浏览器都会协商 TLS 1.3 或 1.2。版本更低说明中间设备（代理、防火墙、企业网关）降级了 TLS，"
+                "这会改变客户端的 TLS 指纹，服务端能检测到。")
+        elif "1.3" not in ver:
+            add("tls_version", "info",
+                f"TLS 客户端指纹：{fp_detail}——TLS 1.2，不是最新",
+                "大多数现代客户端协商 TLS 1.3。用 1.2 可能是服务端不支持、代理降级了、或者 Python 版本较老。"
+                "不影响安全性，但 TLS 指纹会和最新客户端不同。")
+        else:
+            add("tls_version", "ok", f"TLS 客户端指纹：{fp_detail}")
+    # 8. DoH 泄漏探测：DNS-over-HTTPS 是否绕过了代理
+    if exit_ip and cfg["mode"] != "off":
+        doh_res = doh_leak_probe(exit_ip)
+        if isinstance(doh_res, dict):
+            if doh_res["leaked"]:
+                add("doh_leak", "warn",
+                    f"DNS-over-HTTPS 出口 {doh_res['ip']} 与 HTTP 出口 {exit_ip} 不一致，DoH 查询绕过了代理",
+                    "Cloudflare DoH（cloudflare-dns.com）看到的出口和 HTTP 出口不同，说明 HTTPS 加密的 DNS 查询没有走代理隧道。"
+                    "浏览器默认启用的 DoH 可能绕过 VPN / 代理的 DNS 劫持，泄漏真实出口。")
+            else:
+                add("doh_leak", "ok", f"DNS-over-HTTPS 出口 {doh_res['ip']}（{doh_res['ms']} ms），与 HTTP 出口一致")
+        else:
+            add("doh_leak", "info", "DNS-over-HTTPS 探测没有回应（Cloudflare DoH 连不上），跳过",
+                "cloudflare-dns.com 连不上，可能是网络限制。不影响正常使用。")
+    # 9. 使用时间分析：出口地区当前是几点
+    if exit_loc:
+        time_info = usage_time_check(exit_loc)
+        if isinstance(time_info, dict) and time_info["late"]:
+            add("usage_time", "info",
+                f"出口地区（{region_label(exit_loc)}）当前是凌晨 {time_info['hour']}:00，不是通常的使用时间段",
+                "凌晨 2-6 点使用不常见，不会直接扣分。但如果出口地区和实际所在地不一致，这可能说明时区对不上。")
+    # 10. 会话数分析
+    n_sessions = session_count(max_age=0)
+    if n_sessions > 10:
+        add("sessions_many", "warn",
+            f"当前有 {n_sessions} 个 Claude Code 会话在运行，数量异常多",
+            "同时运行大量会话会被视为自动化或滥用信号。Anthropic 可以看到同一账号的并发会话数。")
+    elif n_sessions > 5:
+        add("sessions_many", "info",
+            f"当前有 {n_sessions} 个 Claude Code 会话在运行",
+            "会话数较多。正常开发工作通常 2-4 个会话；数量太多可能引起注意。")
     # api.anthropic.com
     no_answer = f"超过 {SERVICE_PROBE_SECS} 秒没有回应"
     st, body, ms = res["api"] or (0, {"error": {"message": no_answer}}, None)
@@ -13190,6 +14232,26 @@ def service_check(store=None, prog=None):
     # 代理：环境变量 + 系统设置（设了的话看它在不在运行）；VPN：默认路由
     env = r.get("env") if isinstance(r.get("env"), dict) and "proxy" in r.get("env", {}) else local_env()
     out.extend(proxy_vpn_items(env))
+    # VPN 进程检测
+    vpn_procs = (env or {}).get("vpn_procs") or []
+    if vpn_procs:
+        names = ", ".join(p["name"] for p in vpn_procs[:5])
+        add("vpn_process", "info",
+            f"检测到 VPN / 代理客户端在运行：{names}",
+            "列出本机正在运行的 VPN 和代理客户端进程。服务端看不到进程列表，但能通过 IP 类型、TLS 指纹等间接判断。")
+    # 虚拟网卡检测
+    virt_nics = (env or {}).get("virtual_nics") or []
+    if virt_nics:
+        nic_names = ", ".join(f"{n['name']}({n['type']})" for n in virt_nics[:5])
+        add("virtual_nic", "info",
+            f"检测到虚拟网卡：{nic_names}",
+            "虚拟网卡通常是 VPN / 隧道接口。默认路由是否走虚拟网卡见上方 VPN 检测项。")
+    # 键盘布局
+    kb = (env or {}).get("keyboard")
+    if isinstance(kb, dict) and kb.get("layout"):
+        add("keyboard", "info",
+            f"键盘布局：{kb['layout']}" + (f"({kb['lang']})" if kb.get("lang") else ""),
+            "键盘布局反映使用者的语言习惯。与出口地区的常用语言不一致时仅作参考，不扣分。")
     up = []
     for k, (src, h, p) in zip(proxy_keys, proxy_eps):
         why = res[k] if res[k] is not None else f"超过 {PROXY_PROBE_SECS} 秒没有回应"
@@ -15197,8 +16259,11 @@ def main(argv=None):
     s.add_argument("--ip-lookup", choices=list(IP_LOOKUP_MODES), help="外部 IP 查询：auto（默认，可商用的数据源）/ ip-api（加上 ip-api.com，仅限非商业）/ off（关闭）")
     s.add_argument("--ipapi-key", metavar="KEY", help="ipapi.is 的 key（免费注册，每天 1000 次，可商用），空字符串删除")
     s.add_argument("--ipinfo-token", metavar="TOKEN", help="ipinfo.io 的 token，空字符串删除")
+    s.add_argument("--abuseipdb-key", metavar="KEY", help="AbuseIPDB 的 key（免费注册，每天 1000 次），空字符串删除")
     s.add_argument("--clear-history", action="store_true", help="清除缓存的出口信息、环境评分的变化记录和账号使用地区记录")
     s.add_argument("--rules", action="store_true", help="列出环境评分的扣分规则：每个信号扣几分，哪些只提醒不扣分")
+    s.add_argument("--guard", choices=["on", "off"], help="切换拦截：on 开启（环境有严重问题时拦截切换账号），off 关闭（默认关）")
+    s.add_argument("--min-score", type=int, metavar="分", help="切换拦截的最低评分（默认 70），低于这个分数也拦截")
     s = sub.add_parser("regions", help="Anthropic 支持哪些国家和地区，当前出口在不在里面（跟一个名字或代码只查那一个）")
     s.add_argument("query", nargs="?", help="国家 / 地区名或两位代码，比如 日本、JP")
     s = sub.add_parser("rule", help="切号规则")

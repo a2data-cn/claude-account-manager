@@ -393,6 +393,13 @@ section.block .sec-head h2 { margin: 0; }
 .host .risk.low { color: var(--live); background: var(--live-soft); }
 .host .risk.medium { color: var(--warn); background: var(--warn-soft); }
 .host .risk.high { color: var(--hot); background: var(--hot-soft); }
+/* 切换拦截开关 */
+.toggle { position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0; }
+.toggle input { opacity: 0; width: 0; height: 0; }
+.toggle .slider { position: absolute; inset: 0; background: var(--border); border-radius: 12px; cursor: pointer; transition: .2s; }
+.toggle .slider::before { content: ""; position: absolute; left: 3px; bottom: 3px; width: 18px; height: 18px; background: #fff; border-radius: 50%; transition: .2s; }
+.toggle input:checked + .slider { background: var(--accent, #3b82f6); }
+.toggle input:checked + .slider::before { transform: translateX(20px); }
 /* 隐私与数据源 */
 .pv-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
 .seg-opt { display: grid; gap: 2px; align-content: start; text-align: left; cursor: pointer; color: var(--ink);
@@ -983,7 +990,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   </div>
 
   <div class="pane" role="tabpanel" id="pane-settings" aria-labelledby="tab-settings" hidden>
-    <nav class="subnav" id="subnav" aria-label="设置里的区块"><a href="#rules-block" data-for="rules-block" hidden>切号规则</a><a href="#privacy-block" data-for="privacy-block" hidden>隐私与数据源</a><a href="#update-block" data-for="update-block" hidden>软件更新</a><a href="#menubar-block" data-for="menubar-block" hidden>菜单栏</a><a href="#help-block" data-for="help-block">状态和颜色说明</a></nav>
+    <nav class="subnav" id="subnav" aria-label="设置里的区块"><a href="#rules-block" data-for="rules-block" hidden>切号规则</a><a href="#guard-block" data-for="guard-block">切换拦截</a><a href="#privacy-block" data-for="privacy-block" hidden>隐私与数据源</a><a href="#update-block" data-for="update-block" hidden>软件更新</a><a href="#menubar-block" data-for="menubar-block" hidden>菜单栏</a><a href="#help-block" data-for="help-block">状态和颜色说明</a></nav>
     <section class="block" id="rules-block" hidden>
       <div class="sec-head"><h2>切号规则</h2><span class="hint">按时间段或项目目录自动换号，以及额度提醒的阈值</span></div>
       <div class="cards">
@@ -1009,6 +1016,23 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
             <span class="unit"><input id="alert-pct" type="number" min="1" max="100" step="1"><span>% 时提醒，并告诉你多久后重置</span></span>
             <button class="btn" type="submit">保存</button>
           </form></div>
+      </div>
+    </section>
+
+    <section class="block" id="guard-block">
+      <div class="sec-head"><h2>切换拦截</h2><span class="hint">切换账号前检查环境，严重问题拦住、一般风险要确认（默认关）</span></div>
+      <div class="cards">
+        <div class="panel ecard wide"><h3><span class="eico"><svg><use href="#i-shield"/></svg></span>拦截开关</h3>
+          <div style="display:flex;align-items:center;gap:12px;margin:8px 0">
+            <label class="toggle"><input type="checkbox" id="guard-on"><span class="slider"></span></label>
+            <span id="guard-label">关</span>
+          </div>
+          <dl class="kv" id="guard-score-row" hidden><dt>最低评分</dt><dd><input type="number" id="guard-min" min="0" max="100" style="width:60px"> 分<button class="btn" id="guard-save-min" style="margin-left:8px">保存</button></dd></dl>
+          <div id="guard-desc" class="hint" hidden style="margin:8px 0">
+            <p style="margin:4px 0"><b>硬拦截（严重问题）</b>：出口不在支持名单、DNS 泄漏、UDP 泄漏、Tor 出口、HTTPS 中间人、API 地址看到的出口不在支持名单</p>
+            <p style="margin:4px 0"><b>要确认（风险提醒）</b>：机房 IP、代理标记、时区不一致、地区变化、IPv6 不一致、HTTP 被改动、Wi-Fi 不安全、IP 信誉差、IP 频繁变化、网段有出事记录</p>
+            <p style="margin:4px 0">面板切换时弹窗确认；命令行 <code>cam use --yes</code> 可强制跳过</p>
+          </div></div>
       </div>
     </section>
 
@@ -1758,7 +1782,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 
   // ---- 环境状态卡 / 检测结果分组（和桌面版同样的分组）
   const CHECK_GROUPS = [
-    ["网络", ["dns", "region", "domain_region", "isp", "ip_origin", "ip_origin_unknown", "ipv6", "dns_servers", "proxy", "vpn", "proxy_down", "proxy_up", "region_change", "region_mismatch", "proxy_ip", "tor_exit", "ipv6_mismatch", "dns_resolver", "hosts", "warp", "wifi", "http_tamper"]],
+    ["网络", ["dns", "region", "domain_region", "isp", "ip_origin", "ip_origin_unknown", "ipv6", "udp_exit", "dns_leak", "dns_servers", "proxy", "vpn", "proxy_down", "proxy_up", "region_change", "region_mismatch", "proxy_ip", "tor_exit", "ipv6_mismatch", "dns_resolver", "hosts", "warp", "wifi", "http_tamper"]],
     ["本机", ["clock", "timezone", "locale", "device"]],
     ["安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run"]],
     ["服务", ["api", "web", "auth", "tls_chain", "tls_intercept", "status"]],
@@ -1857,7 +1881,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (keep) { try { last = await api("GET", "/api/progress?run=" + run, undefined, 4000); } catch (_) { last = null; } }
     if (envProg && envProg.run === run) { envProgKept = last && last.steps && last.steps.length ? { ...last, title: envProgTitle } : null; envProg = null; }
   }
-  const CHECK_TIP = "完整检测 DNS、出口地区（对照 Anthropic 官方名单）、IP 类型、IPv4 / IPv6、api.anthropic.com、claude.ai、续登录的地址、HTTPS 证书、代理 / VPN（设了代理的话看它在不在运行）、时区、时钟、官方状态页和账号使用地区，Claude Code 用的 API、续登录的地址各自看到的出口地区，再加上安全项（命令历史里的密钥、不问就执行、钩子和 MCP、远程控制软件、对局域网开着的面板和代理），要等几秒钟。只提醒，不拦任何操作。";
+  const CHECK_TIP = "完整检测 DNS、出口地区（对照 Anthropic 官方名单）、IP 类型、IPv4 / IPv6、UDP 出口（STUN）、DNS 出口（泄漏探测）、api.anthropic.com、claude.ai、续登录的地址、HTTPS 证书、代理 / VPN（设了代理的话看它在不在运行）、时区、时钟、官方状态页和账号使用地区，Claude Code 用的 API、续登录的地址各自看到的出口地区，再加上安全项（命令历史里的密钥、不问就执行、钩子和 MCP、远程控制软件、对局域网开着的面板和代理），要等几秒钟。只提醒，不拦任何操作。";
   // “全面体检”（同 cam doctor）只有脚本版 cam serve 有：桌面版内置的服务返回 404，按钮不显示。结果展开在同一个位置
   let checkup = null, checkupBusy = false, checkupAvail = false, checkupProbed = false;
   // “一键清理”（同 cam env fix）也只有脚本版有：先列出要改什么，点“确认清理”才改；改之前都备份，能撤销。只提示，不打分
@@ -1945,11 +1969,11 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <div class="sec-acts"><span class="purge-acts">${purge ? `<button class="btn quiet danger" data-act="purge-ask"${dis} title="把整个 Claude Code 配置移到备份目录，相当于重装，别处的中转设置也一起清掉；会先列出来再确认">彻底清理…</button>` : ""}${purge && purge.restore_at ? `<button class="btn quiet" data-act="purge-restore"${dis} title="把上一次彻底清理移走的配置放回去">恢复彻底清理前的样子（${esc(ago(purge.restore_at))}）</button>` : ""}${purge && purge.backups && purge.backups.count ? `<button class="btn quiet danger" data-act="purge-drop-only"${dis} title="把以前彻底清理留下的备份删掉，腾出空间；删了恢复不了">删除备份（${esc(purge.backups.count)} 份，${esc(purge.backups.size)}）…</button>` : ""}</span>${close}${undo}${go}</div>${purgeHtml()}</div></div>`;
   }
   // 面板自己的确认框（和“移除账号”“切换账号”一个样子），不用浏览器自带的 confirm。点“确定”得 true，取消 / Esc 得 false
-  function askConfirm({ title, body, ok = "确定", danger = false }) {
+  function askConfirm({ title, body, ok = "确定", danger = false, html = false }) {
     return new Promise((resolve) => {
       const d = $("#dlg-confirm");
       $("#cf-title").textContent = title;
-      $("#cf-body").innerHTML = String(body || "").split("\n").map(esc).join("<br>");
+      $("#cf-body").innerHTML = html ? body : String(body || "").split("\n").map(esc).join("<br>");
       const b = $("#cf-ok");
       b.textContent = ok;
       b.className = `btn ${danger ? "danger-fill" : "primary"}`;
@@ -2207,6 +2231,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     ["proxy", "代理 / VPN", ["proxy", "vpn", "proxy_down"]],
     ["local", "时区 / 语言", ["timezone", "locale", "clock"]],
     ["dns", "DNS / hosts", ["dns", "dns_resolver", "dns_servers", "hosts"]],
+    ["leak", "泄漏探测", ["udp_exit", "dns_leak"]],
     ["netsafe", "这张网", ["wifi", "http_tamper"]],  // Wi-Fi 加没加密、没加密的网页有没有被中途改动；都没查到时没有这一行
     ["change", "出口变化", ["region_change"]],
     // 安全：凭据和配置文件的权限、命令历史里的密钥、不问就执行、对局域网开着的面板和代理、钩子和 MCP、远程控制软件
@@ -2265,6 +2290,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       proxy: "未检出显式代理或默认隧道；TUN 分流仍可能生效",
       local: "没发现和出口地区不一致的设置",
       dns: "没发现问题，hosts 文件没动过 Claude 的域名",
+      leak: "UDP（STUN）和 DNS 出口与 HTTP 出口一致，没有泄漏",
       netsafe: [reg.wifi && reg.wifi.security === "wpa" ? "Wi-Fi 已加密" : "", reg.plain_http === true ? "没加密的网页没被中途改动" : ""].filter(Boolean).join(" · "),
       change: reg.prev_loc && reg.changed_at ? `${ago(reg.changed_at)}从 ${esc(reg.prev_loc)} 换到 ${esc(reg.loc)}，已过了观察期` : "最近没变",
       account: "当前账号最近没在多个地区用过",
@@ -2320,7 +2346,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <text x="46" y="41" text-anchor="middle" dominant-baseline="central">${has ? esc(sc.score) : "–"}</text>
       <text class="lab" x="46" y="61" text-anchor="middle" dominant-baseline="central">${has ? esc(sc.label.split("，")[0]) : "还没检测"}</text></svg></div>`;
     const rows = has ? `<dl class="kv">${envRows(st)}</dl>`
-      : `<p class="hint" style="margin:0">检测过一次后这里按项列出：出口地区、IP 类型、代理 / VPN、时区语言、DNS、出口变化、账号地区、Claude 服务。</p>`;
+      : `<p class="hint" style="margin:0">检测过一次后这里按项列出：出口地区、IP 类型、代理 / VPN、时区语言、DNS、泄漏探测（UDP / DNS 出口）、出口变化、账号地区、Claude 服务。</p>`;
     // 圆环下面一句合计：共扣几分、几项（旧版后台不带 points 和 risk_log，不写）
     const lost = (st.risks || []).filter((x) => x.points > 0), total = lost.reduce((n, x) => n + x.points, 0);
     const sum = has && st.risk_log
@@ -2401,6 +2427,131 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       ${notes}
       <p class="hint">名单 ${esc(info.checked)} 对着 <a href="${esc(info.url)}" target="_blank" rel="noopener">Anthropic 官方名单</a>核对；官方改了名单，更新 cam 就能拿到。只提醒，不拦任何操作。</p></div></div>`;
   }
+  // ---- 浏览器端 WebRTC 泄漏探测：用 RTCPeerConnection + STUN 收集 ICE candidates，看有没有暴露真实 IP
+  let webrtcResult = null, webrtcRunning = false;
+  function webrtcProbe() {
+    if (webrtcRunning) return;
+    if (typeof RTCPeerConnection === "undefined") { webrtcResult = { error: "这个浏览器不支持 WebRTC" }; render(); return; }
+    webrtcRunning = true; webrtcResult = null; render();
+    const ips = new Set(), start = Date.now();
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    pc.createDataChannel("");
+    const done = () => {
+      webrtcRunning = false;
+      webrtcResult = { ips: [...ips], ms: Date.now() - start };
+      try { pc.close(); } catch (_) {}
+      render();
+    };
+    const timer = setTimeout(done, 5000);
+    pc.onicecandidate = (e) => {
+      if (!e || !e.candidate || !e.candidate.candidate) { clearTimeout(timer); done(); return; }
+      const m = e.candidate.candidate.match(/(?:\d{1,3}\.){3}\d{1,3}/);
+      if (m && !m[0].startsWith("0.")) ips.add(m[0]);
+    };
+    pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => { clearTimeout(timer); done(); });
+  }
+  document.addEventListener("click", (e) => { if (e.target.closest && e.target.closest("#webrtc-btn")) webrtcProbe(); });
+  function webrtcCard(st) {
+    const reg = st.region || {}, httpIp = reg.ip;
+    let body;
+    if (webrtcRunning) {
+      body = `<p>正在探测…</p>`;
+    } else if (webrtcResult && webrtcResult.error) {
+      body = `<p class="hint">${esc(webrtcResult.error)}</p>`;
+    } else if (webrtcResult && webrtcResult.ips.length) {
+      const pub = webrtcResult.ips.filter((ip) => !ip.startsWith("10.") && !ip.startsWith("192.168.") && !ip.startsWith("172.") && !ip.startsWith("127."));
+      const priv = webrtcResult.ips.filter((ip) => !pub.includes(ip));
+      const leaked = pub.length && httpIp && !pub.includes(httpIp);
+      const items = [];
+      if (pub.length) items.push(...pub.map((ip) => `<li class="${ip === httpIp ? "ok" : "warn"}"><span class="mark">${ip === httpIp ? "✓" : "⚠"}</span><span class="v">公网 IP：${esc(ip)}${ip === httpIp ? "（和 HTTP 出口一致）" : "（和 HTTP 出口 " + esc(httpIp || "?") + " 不一致——泄漏）"}</span></li>`));
+      if (priv.length) items.push(`<li class="info"><span class="mark">说明</span><span class="v">内网 IP：${priv.map(esc).join("、")}（局域网地址，风险较低）</span></li>`);
+      if (!pub.length) items.push(`<li class="ok"><span class="mark">✓</span><span class="v">WebRTC 只发现了内网地址，没有暴露公网 IP</span></li>`);
+      body = `<ul class="checks">${items.join("")}</ul>
+        ${leaked ? `<p class="hint" style="color:var(--c-warn)">WebRTC 暴露了和 HTTP 出口不同的公网 IP——代理 / VPN 没有覆盖 WebRTC 的 STUN 请求。解决：在浏览器里禁用 WebRTC（Firefox：about:config → media.peerconnection.enabled = false），或用 TUN 模式全局代理。</p>` : ""}
+        <p class="hint">${esc(webrtcResult.ms)} ms · 这是在你的浏览器里检测的，只在这个页面上有效，不影响 cam 的评分。</p>`;
+    } else if (webrtcResult) {
+      body = `<p class="hint">WebRTC 没有发现任何 IP（STUN 没回应或被浏览器拦了）</p>`;
+    } else {
+      body = `<p class="hint">点下面的按钮，在这个浏览器里检测 WebRTC 会不会暴露真实 IP（用 STUN 收集 ICE candidates）。结果只在这个页面上有效，不影响 cam 的评分。</p>`;
+    }
+    return `<div class="panel ecard"><h3><span class="eico"><svg><use href="#i-net"/></svg></span>WebRTC 泄漏探测（浏览器端）</h3>
+      ${body}<button id="webrtc-btn" class="btn"${webrtcRunning ? " disabled" : ""}>${webrtcRunning ? "探测中…" : "探测 WebRTC"}</button></div>`;
+  }
+
+  // ---- 浏览器指纹采集：Canvas、WebGL、平台、语言、时区、屏幕、硬件等，让用户知道服务端能看到什么
+  let browserFpResult = null;
+  function collectBrowserFingerprint() {
+    const fp = {};
+    try {
+      const c = document.createElement("canvas"); c.width = 200; c.height = 50;
+      const ctx = c.getContext("2d");
+      if (ctx) {
+        ctx.textBaseline = "top"; ctx.font = "14px Arial"; ctx.fillStyle = "#f60"; ctx.fillRect(0, 0, 200, 50);
+        ctx.fillStyle = "#069"; ctx.fillText("cam fingerprint", 2, 15);
+        const d = c.toDataURL(); let h = 0; for (let i = 0; i < d.length; i++) { h = ((h << 5) - h + d.charCodeAt(i)) | 0; }
+        fp.canvas = (h >>> 0).toString(16);
+      } else { fp.canvas = "blocked"; }
+    } catch(e) { fp.canvas = "blocked"; }
+    try {
+      const c = document.createElement("canvas");
+      const gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+      if (gl) {
+        const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+        fp.webgl_vendor = dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : "unknown";
+        fp.webgl_renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : "unknown";
+      } else { fp.webgl_vendor = "不支持"; fp.webgl_renderer = "不支持"; }
+    } catch(e) { fp.webgl_vendor = "blocked"; fp.webgl_renderer = "blocked"; }
+    fp.platform = navigator.platform || "unknown";
+    fp.languages = (navigator.languages || [navigator.language]).join(", ") || "unknown";
+    fp.cores = navigator.hardwareConcurrency || "unknown";
+    fp.memory = navigator.deviceMemory ? navigator.deviceMemory + " GB" : "unknown";
+    fp.touch = navigator.maxTouchPoints || 0;
+    try { fp.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch(e) { fp.timezone = "unknown"; }
+    fp.screen = screen.width + "x" + screen.height + "@" + devicePixelRatio + "x";
+    fp.colorDepth = screen.colorDepth;
+    fp.cookieEnabled = navigator.cookieEnabled;
+    fp.doNotTrack = navigator.doNotTrack || "unset";
+    fp.userAgent = navigator.userAgent;
+    browserFpResult = fp;
+    render();
+  }
+  document.addEventListener("click", (e) => { if (e.target.closest && e.target.closest("#fp-btn")) collectBrowserFingerprint(); });
+  function browserFpCard(st) {
+    let body;
+    if (browserFpResult) {
+      const fp = browserFpResult;
+      const reg = st.region || {};
+      const exitLoc = reg.loc || "";
+      const warnings = [];
+      if (fp.canvas === "blocked") warnings.push("Canvas 指纹被浏览器拦截——可能在用反指纹浏览器");
+      if (fp.webgl_renderer === "blocked" || fp.webgl_renderer === "不支持") warnings.push("WebGL 不可用或被拦截——反指纹浏览器或虚拟机");
+      if (fp.timezone !== "unknown" && exitLoc) {
+        try {
+          const tzOffset = new Date().getTimezoneOffset();
+          const usOffsets = [300, 360, 420, 480, 240]; // EST CST MST PST EDT
+          const cnOffsets = [-480]; // CST
+          if (exitLoc === "US" && !usOffsets.includes(tzOffset)) warnings.push("浏览器时区和美国出口不一致");
+          if (exitLoc === "CN" && !cnOffsets.includes(tzOffset)) warnings.push("浏览器时区和中国出口不一致");
+        } catch(e) {}
+      }
+      const rows = [
+        ["Canvas 哈希", fp.canvas], ["WebGL 厂商", fp.webgl_vendor], ["WebGL 渲染器", fp.webgl_renderer],
+        ["平台", fp.platform], ["语言", fp.languages], ["时区", fp.timezone],
+        ["屏幕", fp.screen], ["色深", fp.colorDepth + " 位"],
+        ["CPU 核心", fp.cores], ["内存", fp.memory], ["触控点", fp.touch],
+        ["Cookie", fp.cookieEnabled ? "开" : "关"], ["DNT", fp.doNotTrack],
+        ["User-Agent", fp.userAgent],
+      ];
+      body = `<ul class="kv-list">${rows.map(([k, v]) => `<li><span class="k">${esc(k)}</span><span class="v" style="word-break:break-all">${esc(String(v))}</span></li>`).join("")}</ul>
+        ${warnings.length ? `<p class="hint" style="color:var(--c-warn)">${warnings.map(w => esc(w)).join("；")}</p>` : ""}
+        <p class="hint">这些是服务端能通过浏览器采集到的指纹信号。反指纹浏览器会修改其中一些值。结果只在这个页面上有效，不影响 cam 的评分。</p>`;
+    } else {
+      body = `<p class="hint">点下面的按钮，采集这个浏览器的指纹信号（Canvas、WebGL、平台、语言、时区、屏幕、硬件等），看看服务端能看到什么。结果只在这个页面上有效，不影响 cam 的评分。</p>`;
+    }
+    return `<div class="panel ecard"><h3><span class="eico"><svg><use href="#i-shield"/></svg></span>浏览器指纹（浏览器端）</h3>
+      ${body}<button id="fp-btn" class="btn">${browserFpResult ? "重新采集" : "采集指纹"}</button></div>`;
+  }
+
   function envCard(st) {
     const reg = st.region || {};
     const ready = !!(reg.status && st.risk_score);
@@ -2410,6 +2561,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       ${progHtml()}<div class="cards env${log ? "" : " nolog"}">${exitCard(reg)}${scoreCard(st)}${log}</div>
       ${regionsCard(st)}
       <div id="env-result">${envChecksHtml()}</div>
+      <div class="cards one">${webrtcCard(st)}${browserFpCard(st)}</div>
       ${ccVerHtml()}
     </section>`;
   }
@@ -2421,7 +2573,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     sessions: "sessions", "sessions-block": "sessions", env: "env",
     settings: "settings", rules: "settings", "rules-block": "settings", privacy: "settings", "privacy-block": "settings",
     update: "settings", "update-block": "settings", menubar: "settings", "menubar-block": "settings", help: "settings", "help-block": "settings" };
-  const ANCHOR_ALIAS = { rules: "rules-block", privacy: "privacy-block", update: "update-block", menubar: "menubar-block", help: "help-block" };
+  const ANCHOR_ALIAS = { rules: "rules-block", guard: "guard-block", privacy: "privacy-block", update: "update-block", menubar: "menubar-block", help: "help-block" };
   let tab = "accounts", pendingScroll = null;
   function showTab(name, opt = {}) {
     if (!TABS.includes(name)) name = "accounts";
@@ -2957,6 +3109,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   const KEYS = [  // [字段, 名字, 说明, 已配置字段, 没配时的提示]
     ["ipapi_key", "ipapi.is key", "免费注册 · 每天 1000 次 · 可商用 · 带机房 / VPN 标记", "has_ipapi_key", "没配：每天 30 次，不带类型标记"],
     ["ipinfo_token", "ipinfo.io token", "可选 · 上一家查不到时用", "has_ipinfo_token", "没配也能用"],
+    ["abuseipdb_key", "AbuseIPDB key", "免费注册 · 每天 1000 次 · 查 IP 滥用举报", "has_abuseipdb_key", "没配：不查 IP 信誉"],
   ];
   function renderPrivacy(p) {
     const typed = {};  // 重绘前记下还没保存的输入，重绘后放回去
@@ -3016,6 +3169,33 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const next = opts[(i + (e.key === "ArrowLeft" || e.key === "ArrowUp" ? opts.length - 1 : 1)) % opts.length];
     next.focus(); next.click();
   });
+
+  // ---- 切换拦截设置
+  async function loadGuard() {
+    try {
+      const g = await api("GET", "/api/guard");
+      $("#guard-on").checked = g.switch_guard;
+      $("#guard-label").textContent = g.switch_guard ? "开" : "关";
+      $("#guard-min").value = g.switch_guard_min_score;
+      $("#guard-score-row").hidden = !g.switch_guard;
+      $("#guard-desc").hidden = !g.switch_guard;
+    } catch (_) { $("#guard-block").hidden = true; }
+  }
+  $("#guard-on").addEventListener("change", async () => {
+    const on = $("#guard-on").checked;
+    try {
+      await api("PUT", "/api/guard", { switch_guard: on });
+      $("#guard-label").textContent = on ? "开" : "关";
+      $("#guard-score-row").hidden = !on;
+      $("#guard-desc").hidden = !on;
+      toast(on ? "已开启切换拦截" : "已关闭切换拦截");
+    } catch (e) { toast(e.message, true); $("#guard-on").checked = !on; }
+  });
+  $("#guard-save-min").onclick = async () => {
+    const v = parseInt($("#guard-min").value);
+    if (isNaN(v) || v < 0 || v > 100) { toast("分数应为 0–100 的整数", true); return; }
+    try { await api("PUT", "/api/guard", { switch_guard_min_score: v }); toast("已保存"); } catch (e) { toast(e.message, true); }
+  };
 
   // ---- 软件更新：只有脚本版 cam serve 有这个接口，桌面版内置的服务返回 404，整块不显示
   let upd = null, updDone = null, updErr = "", updWaiting = false;
@@ -3267,7 +3447,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       if (newCode(s)) return;
       state = s;
       loadFailed = "";
-      render(); loadPace(); loadLocal(); loadRules(); loadPrivacy(); loadUpdate(); loadMenubar();
+      render(); loadPace(); loadLocal(); loadRules(); loadGuard(); loadPrivacy(); loadUpdate(); loadMenubar();
       if (!checkupProbed) probeCheckup();
     } catch (e) {
       loadFailed = e.status === 401 ? "auth" : "net";
@@ -3325,10 +3505,31 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 
   // ---- 切换：有 claude 会话在跑时后端不直接切，让用户选等它们结束再切还是现在就切
   let switching = null;
-  async function doSwitch(id, btn, mode) {
+  async function doSwitch(id, btn, mode, forceGuard) {
     await busy(btn, async () => {
       try {
-        const r = await api("POST", `/api/accounts/${id}/switch`, mode ? { mode } : undefined);
+        const body = {};
+        if (mode) body.mode = mode;
+        if (forceGuard) body.force_guard = true;
+        const r = await api("POST", `/api/accounts/${id}/switch`, Object.keys(body).length ? body : undefined);
+        if (r.guard_blocked) {
+          const g = r.guard || {};
+          const lines = [...(g.blocked||[]).map(i => "✗ " + i.text), ...(g.warned||[]).map(i => "! " + i.text)];
+          const ok = await askConfirm({title: "环境拦截", html: true,
+            body: `<div style="text-align:left"><p>检测到严重问题，建议先处理再切换：</p><ul style="margin:8px 0;padding-left:20px">${lines.map(l => `<li>${esc(l)}</li>`).join("")}</ul><p style="color:var(--dim)">评分 ${g.score ?? "?"}，最低要求 ${g.min_score ?? 70}。cam risk --guard off 可关闭拦截。</p></div>`,
+            ok: "强制切换", danger: true});
+          if (ok) doSwitch(id, btn, mode, true);
+          return;
+        }
+        if (r.guard_warned) {
+          const g = r.guard || {};
+          const lines = (g.warned||[]).map(i => "! " + i.text);
+          const ok = await askConfirm({title: "风险提醒", html: true,
+            body: `<div style="text-align:left"><p>环境有风险提醒：</p><ul style="margin:8px 0;padding-left:20px">${lines.map(l => `<li>${esc(l)}</li>`).join("")}</ul><p style="color:var(--dim)">评分 ${g.score ?? "?"}。</p></div>`,
+            ok: "继续切换"});
+          if (ok) doSwitch(id, btn, mode, true);
+          return;
+        }
         if (r.choice_required) {
           switching = id;
           $("#switch-msg").textContent = r.message || "有 claude 会话正在运行，现在切换会打断它们。";

@@ -1074,7 +1074,7 @@ fn switch_checks_parked_login_first() {
     assert_eq!(e.data()["active"]["claude_code"], json!(a));
     assert!(token_log().is_empty());
     // 用户说现在就切（面板的“现在就切”）：核对暂存的那份并用上
-    let r = api_switch(&store, &b, Some("now")).unwrap();
+    let r = api_switch(&store, &b, Some("now"), false).unwrap();
     fake_sessions("");
     assert_eq!(
         (r["ok"].clone(), r["changed"].clone()),
@@ -2110,6 +2110,9 @@ fn service_check_reports_progress() {
         ("isp", "ok"),
         ("stack", "ok"),
         ("plain", "ok"),
+        ("stun", "skip"),     // Rust 引擎不做 STUN 探测
+        ("dns_leak", "skip"), // Rust 引擎不做 DNS 泄漏探测
+        ("network", "skip"),  // Rust 引擎不做网络指纹探测
         ("api", "ok"),
         ("web", "ok"),
         ("auth", "ok"),
@@ -2795,7 +2798,7 @@ fn risk_items_and_reminders() {
         .iter()
         .all(|k| by_kind(&items, k).is_none()));
     // 切换接口带上提醒，但照样切；切过去的账号也记了一笔当前地区
-    let res = api_switch(&store, "A", None).unwrap();
+    let res = api_switch(&store, "A", None, false).unwrap();
     assert_eq!(res["changed"], true);
     assert!(
         !res["risks"]

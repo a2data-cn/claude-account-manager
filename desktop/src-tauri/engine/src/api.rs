@@ -806,16 +806,40 @@ pub fn remove_account(store: &Store, key: &str) -> R<()> {
 
 /// 面板 / 桌面版的切换。有会话在跑且没指定 mode：让前端先问用户；mode=wait：登记等待；mode=now：直接切。
 /// 与 cam.py 的 api_switch 一致。
-pub fn api_switch(store: &Store, key: &str, mode: Option<&str>) -> R<Value> {
+pub fn api_switch(store: &Store, key: &str, mode: Option<&str>, force_guard: bool) -> R<Value> {
     let data = store.load()?;
     let target = accounts(&data)[find_index(&data, key)?].clone();
     let tid = s(&target, "id").unwrap_or_default().to_string();
     let label = s(&target, "label").unwrap_or("").to_string();
-    // 只提醒，不拦：把 warn / bad 的风险点随结果带给前端
     let risks: Vec<Value> = super::health::risk_items(&data, true, true)
         .into_iter()
         .filter(|r| matches!(s(r, "level"), Some("warn") | Some("bad")))
         .collect();
+    let guard = super::health::switch_guard_check(&data);
+    if guard["guard"].as_bool().unwrap_or(false) && !force_guard {
+        let blocked = guard["blocked"].as_array().map(|a| a.len()).unwrap_or(0);
+        let warned = guard["warned"].as_array().map(|a| a.len()).unwrap_or(0);
+        if blocked > 0 {
+            let msgs: Vec<String> = guard["blocked"]
+                .as_array()
+                .unwrap_or(&vec![])
+                .iter()
+                .filter_map(|r| s(r, "text").map(String::from))
+                .collect();
+            return Ok(json!({
+                "ok": false, "guard_blocked": true, "account": tid, "label": label,
+                "guard": guard, "risks": risks,
+                "message": format!("环境拦截：{}", msgs.join("；"))
+            }));
+        }
+        if warned > 0 {
+            return Ok(json!({
+                "ok": false, "guard_warned": true, "account": tid, "label": label,
+                "guard": guard, "risks": risks,
+                "message": "环境有风险提醒，确认后继续切换"
+            }));
+        }
+    }
     let procs = if active_code_id(&data).as_deref() != Some(tid.as_str()) {
         running_claude_processes()
     } else {
@@ -988,11 +1012,24 @@ pub fn route(store: &Store, method: &str, path: &str, body: &Value) -> (u16, Val
             }
             Ok(public_state(store, &store.load()?))
         }
-        ("POST", ["accounts", id, "switch"]) => api_switch(store, id, s(body, "mode")),
+        ("POST", ["accounts", id, "switch"]) => {
+            let force_guard = body
+                .get("force_guard")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            api_switch(store, id, s(body, "mode"), force_guard)
+        }
         ("POST", ["accounts", id, "identify"]) => identify_account(store, id),
         ("GET", ["privacy"]) => super::health::privacy_view(store),
         ("PUT", ["privacy"]) => super::health::save_privacy(store, body),
         ("DELETE", ["privacy", "history"]) => super::health::clear_region_history(store),
+        ("GET", ["guard"]) => {
+            let p = super::health::risk_prefs(&store.load()?);
+            Ok(
+                json!({"switch_guard": p["switch_guard"], "switch_guard_min_score": p["switch_guard_min_score"]}),
+            )
+        }
+        ("PUT", ["guard"]) => super::health::save_guard_prefs(store, body),
         ("DELETE", ["pending-switch"]) => {
             cancel_pending_switch(store)?;
             Ok(public_state(store, &store.load()?))

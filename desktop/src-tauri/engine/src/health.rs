@@ -668,6 +668,9 @@ pub const SERVICE_STEPS: &[(&str, &str)] = &[
     ("isp", "运营商、IP 类型、注册国"),
     ("stack", "IPv4 / IPv6 出口"),
     ("plain", "没加密的网页有没有被改动"),
+    ("stun", "STUN / UDP 出口"),
+    ("dns_leak", "DNS 出口"),
+    ("network", "网络指纹：延迟、MTU、TTL、代理头"),
     ("api", "连接 api.anthropic.com"),
     ("web", "连接 claude.ai"),
     ("auth", "续登录的地址"),
@@ -677,7 +680,7 @@ pub const SERVICE_STEPS: &[(&str, &str)] = &[
     ("score", "汇总结果，算环境评分"),
 ];
 /// “外部 IP 查询”关掉时不做的几步
-const LOOKUP_STEPS: &[&str] = &["isp", "stack", "plain"];
+const LOOKUP_STEPS: &[&str] = &["isp", "stack", "plain", "stun", "dns_leak", "network"];
 /// check_region 里做的几步
 const REGION_STEPS: &[&str] = &[
     "local", "exit", "domains", "isp", "stack", "plain", "status",
@@ -4244,6 +4247,44 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("dns_resolver", "info", 0),
     ("ip_origin", "info", 5),
     ("dns_servers", "info", 0),
+    ("udp_exit", "warn", 15),
+    ("udp_exit", "ok", 0),
+    ("udp_exit", "info", 0),
+    ("dns_leak", "warn", 20),
+    ("dns_leak", "ok", 0),
+    ("dns_leak", "info", 0),
+    ("ip_abuse", "warn", 20),
+    ("ip_abuse", "info", 0),
+    ("ip_unstable", "warn", 15),
+    ("ip_unstable", "info", 0),
+    ("ip_segment", "warn", 15),
+    ("ip_segment", "info", 0),
+    ("rtt_mismatch", "warn", 15),
+    ("rtt_mismatch", "info", 0),
+    ("conn_quality", "warn", 10),
+    ("conn_quality", "info", 0),
+    ("proxy_header", "warn", 10),
+    ("proxy_header", "info", 0),
+    ("asn_proxy", "warn", 10),
+    ("asn_proxy", "info", 0),
+    ("mtu_low", "info", 0),
+    ("ttl_hops", "info", 0),
+    ("port_scan", "warn", 15),
+    ("port_scan", "ok", 0),
+    ("port_scan", "info", 0),
+    ("tls_version", "warn", 10),
+    ("tls_version", "info", 0),
+    ("tls_version", "ok", 0),
+    ("doh_leak", "warn", 15),
+    ("doh_leak", "ok", 0),
+    ("doh_leak", "info", 0),
+    ("usage_time", "info", 0),
+    ("sessions_many", "warn", 10),
+    ("sessions_many", "info", 0),
+    ("accounts", "warn", 10),
+    ("vpn_process", "info", 0),
+    ("virtual_nic", "info", 0),
+    ("keyboard", "info", 0),
     ("auth", "bad", 20),
     ("auth", "warn", 5),
     ("proxy_down", "bad", 0),
@@ -4271,6 +4312,109 @@ const RISK_GRADES: &[(i64, &str, &str)] = &[
 ];
 const RISK_SCORE_ADVICE: &str =
     "评分只汇总本机能看到的信号，满分也不代表一定合规；低于 90 时逐条看提醒和建议。";
+
+const GUARD_BLOCK_KINDS: &[&str] = &[
+    "region",
+    "domain_region",
+    "dns_leak",
+    "udp_exit",
+    "tor_exit",
+    "tls_intercept",
+];
+const GUARD_WARN_KINDS: &[&str] = &[
+    "isp",
+    "proxy_ip",
+    "timezone",
+    "region_change",
+    "region_mismatch",
+    "account_regions",
+    "ipv6_mismatch",
+    "http_tamper",
+    "wifi",
+    "ip_abuse",
+    "ip_unstable",
+    "ip_segment",
+    "rtt_mismatch",
+    "proxy_header",
+    "asn_proxy",
+    "port_scan",
+    "doh_leak",
+    "sessions_many",
+];
+
+pub fn risk_prefs(data: &Value) -> Value {
+    let prefs = data.get("prefs").cloned().unwrap_or(json!({}));
+    json!({
+        "risk_prompt": prefs.get("risk_prompt").and_then(|v| v.as_bool()).unwrap_or(true),
+        "risk_confirm_below": prefs.get("risk_confirm_below").and_then(|v| v.as_i64()).unwrap_or(60),
+        "risk_strong_below": prefs.get("risk_strong_below").and_then(|v| v.as_i64()).unwrap_or(30),
+        "switch_guard": prefs.get("switch_guard").and_then(|v| v.as_bool()).unwrap_or(false),
+        "switch_guard_min_score": prefs.get("switch_guard_min_score").and_then(|v| v.as_i64()).unwrap_or(70),
+    })
+}
+
+pub fn switch_guard_check(data: &Value) -> Value {
+    let prefs = risk_prefs(data);
+    let guard = prefs["switch_guard"].as_bool().unwrap_or(false);
+    let min_score = prefs["switch_guard_min_score"].as_i64().unwrap_or(70);
+    let mut result = json!({
+        "allowed": true, "blocked": [], "warned": [], "score": 100,
+        "min_score": min_score, "guard": guard
+    });
+    if !guard {
+        return result;
+    }
+    let items = risk_items(data, true, true);
+    let score = risk_score(&items)["score"].as_i64().unwrap_or(100);
+    result["score"] = json!(score);
+    let mut blocked = Vec::new();
+    let mut warned = Vec::new();
+    for r in &items {
+        let kind = s(r, "kind").unwrap_or("");
+        let level = s(r, "level").unwrap_or("");
+        if GUARD_BLOCK_KINDS.contains(&kind) && (level == "warn" || level == "bad") {
+            blocked.push(r.clone());
+        } else if GUARD_WARN_KINDS.contains(&kind) && (level == "warn" || level == "bad") {
+            warned.push(r.clone());
+        }
+    }
+    if score < min_score {
+        blocked.push(json!({"kind": "low_score", "level": "bad",
+                            "text": format!("环境评分 {} 低于最低要求 {}", score, min_score)}));
+    }
+    if !blocked.is_empty() {
+        result["allowed"] = json!(false);
+    }
+    result["blocked"] = json!(blocked);
+    result["warned"] = json!(warned);
+    result
+}
+
+pub fn save_guard_prefs(store: &Store, body: &Value) -> R<Value> {
+    let _g = store.lock()?;
+    let mut data = store.load()?;
+    let prefs = data
+        .as_object_mut()
+        .unwrap()
+        .entry("prefs")
+        .or_insert_with(|| json!({}));
+    if let Some(v) = body.get("switch_guard") {
+        prefs["switch_guard"] = json!(v.as_bool().unwrap_or(false));
+    }
+    if let Some(v) = body.get("switch_guard_min_score") {
+        if let Some(n) = v.as_i64() {
+            if (0..=100).contains(&n) {
+                prefs["switch_guard_min_score"] = json!(n);
+            }
+        }
+    }
+    store.save(&mut data)?;
+    let p = risk_prefs(&data);
+    Ok(json!({
+        "switch_guard": p["switch_guard"],
+        "switch_guard_min_score": p["switch_guard_min_score"]
+    }))
+}
 
 /// 环境评分的变化最多记几次
 const RISK_LOG_KEEP: usize = 30;
@@ -4337,11 +4481,38 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "hosts 文件把 Claude / Anthropic 的域名指到了别处",
     ),
     (
+        "dns_leak",
+        "warn",
+        "DNS 出口与 HTTP 出口不一致，DNS 查询可能绕过了代理",
+    ),
+    (
+        "ip_abuse",
+        "warn",
+        "出口 IP 在 AbuseIPDB 的滥用指数较高（被多人举报过）",
+    ),
+    (
         "creds_perm",
         "warn",
         "Claude Code 的登录凭据文件别的用户也读得到",
     ),
+    (
+        "udp_exit",
+        "warn",
+        "UDP 出口（STUN）与 HTTP 出口不一致，UDP 流量可能绕过了代理",
+    ),
     ("ipv6_mismatch", "warn", "IPv4 和 IPv6 的出口不在同一个地区"),
+    ("ip_unstable", "warn", "24 小时内出口 IP 变化频繁"),
+    ("ip_segment", "warn", "当前 IP 所在 /24 网段有账号出过事"),
+    (
+        "port_scan",
+        "warn",
+        "出口 IP 上有常见代理端口开着，这个 IP 在运行代理服务",
+    ),
+    (
+        "rtt_mismatch",
+        "warn",
+        "Cloudflare 节点和出口 IP 不在同一大洲，延迟高，流量经过了远程代理",
+    ),
     ("region_mismatch", "warn", "两个接口看到的出口地区不一致"),
     ("region_change", "warn", "24 小时内出口换到了不支持的地区"),
     (
@@ -4350,6 +4521,38 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "Anthropic 几处地址（claude.ai、API、续登录）看到的出口地区不一样",
     ),
     ("clock", "warn", "本机时钟和服务器相差 2 分钟以上"),
+    (
+        "http_tamper",
+        "warn",
+        "这张网在改动没加密的网页（公共 Wi-Fi 的登录页，或者有人往里塞东西）",
+    ),
+    ("conn_quality", "warn", "到 Cloudflare 延迟过高，连接质量差"),
+    (
+        "proxy_header",
+        "warn",
+        "HTTP 响应里有代理头（Via、X-Forwarded-For 等），经过了透明代理",
+    ),
+    (
+        "asn_proxy",
+        "warn",
+        "出口 IP 的 ASN 属于已知的代理 / VPN 托管商",
+    ),
+    (
+        "tls_version",
+        "warn",
+        "TLS 版本低于 1.2，可能被中间设备降级",
+    ),
+    (
+        "doh_leak",
+        "warn",
+        "DNS-over-HTTPS 出口与 HTTP 出口不一致，DoH 查询绕过了代理",
+    ),
+    (
+        "sessions_many",
+        "warn",
+        "同时运行的 Claude Code 会话数量异常多",
+    ),
+    ("accounts", "warn", "本机保存的 Claude Code 账号数量较多"),
     (
         "wifi",
         "warn",
@@ -4369,11 +4572,6 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "panel_lan",
         "warn",
         "cam 面板开着局域网访问，连着的 Wi-Fi 又没加密",
-    ),
-    (
-        "http_tamper",
-        "warn",
-        "这张网在改动没加密的网页（公共 Wi-Fi 的登录页，或者有人往里塞东西）",
     ),
     ("vpn", "info", "默认路由走 VPN / 隧道"),
     ("web", "bad", "claude.ai 连不上，或者拒绝访问"),
@@ -4401,9 +4599,11 @@ const RISK_NOTICES: &[&str] = &[
     "当前登录已过期（账号的事，运行一次 claude 会自动续上）",
     "出口在支持地区之间变化、系统配的 DNS 和出口地区不一致",
     "本机解析不了域名但实际连得上（请求走代理）、域名解析成内网 / 保留地址（被本机的软件接管）",
+    "STUN / DNS 探测没有回应（UDP 被防火墙拦截或 OpenDNS 连不上）、AbuseIPDB 没配 key 或连不上、MTU / TTL / 延迟分析参考值、代理端口扫描没发现开放端口、TLS 1.3 正常",
     "HTTPS 被公司网关或安全软件解密、本机设的代理没开（连不上的那几项已经扣了）",
     "cam 面板开着局域网访问（Wi-Fi 有加密时）、本机代理对局域网开放、~/.claude.json 别的用户也读得到",
     "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件（只列出来，看看有没有不是你装的）",
+    "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
 ];
 
 /// 给人看的扣分规则：{rules: [{points, text}]（扣得多的在前，同分按表里的顺序）, notices: [只提醒不扣分的]}。

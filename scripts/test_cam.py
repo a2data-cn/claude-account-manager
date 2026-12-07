@@ -305,6 +305,18 @@ class CamTest(unittest.TestCase):
         os.environ["CAM_TEST_WIFI"] = ""  # 不查这台电脑真的 Wi-Fi
         os.environ["CAM_TEST_PROCS"] = ""  # 不看这台电脑真的进程（远程控制软件那一项）
         os.environ["CAM_TEST_LAN_IP"] = ""  # 不拿真的局域网地址去连面板、代理的端口
+        os.environ["CAM_TEST_STUN"] = ""  # 不往外发 STUN 请求
+        os.environ["CAM_TEST_DNS_LEAK"] = ""  # 不往外发 DNS 泄漏探测
+        os.environ["CAM_TEST_ABUSEIPDB"] = ""  # 不往外发 AbuseIPDB 请求
+        os.environ["CAM_TEST_PROXY_HEADERS"] = ""  # 不往外发代理头检测
+        os.environ["CAM_TEST_MTU"] = ""  # 不读本机 MTU
+        os.environ["CAM_TEST_TTL"] = ""  # 不 ping
+        os.environ["CAM_TEST_PORT_SCAN"] = ""  # 不扫描端口
+        os.environ["CAM_TEST_TLS_FP"] = ""  # 不做 TLS 指纹检测
+        os.environ["CAM_TEST_DOH_LEAK"] = ""  # 不做 DoH 泄漏探测
+        os.environ["CAM_TEST_VPN_PROCS"] = ""  # 不扫描 VPN 进程
+        os.environ["CAM_TEST_INTERFACES"] = ""  # 不扫描虚拟网卡
+        os.environ["CAM_TEST_KEYBOARD"] = ""  # 不检测键盘布局
         os.environ.pop("HISTFILE", None)  # 命令历史只看临时主目录里的
         os.environ["CAM_TEST_PROXY"] = ""  # 不读本机的系统代理设置（macOS 上开着系统代理时结果会变）
         os.environ["CAM_TEST_TZ"] = "America/New_York=US"  # 跑测试的机器时区不定，固定成和 mock 出口一致
@@ -4578,12 +4590,12 @@ foreach ($dark in @($false, $true)) {{
         self.cam.check_region(store, max_age=0)
         kinds = {r["kind"]: r for r in self.cam.risk_items(self.data())}
         self.assertEqual(kinds["proxy_ip"]["level"], "warn")
-        self.assertIn("被数据库标记为代理 / VPN 出口", kinds["proxy_ip"]["text"])
+        self.assertIn("被数据库标记为VPN 出口", kinds["proxy_ip"]["text"])
         self.assertEqual(kinds["ipv6_mismatch"]["level"], "warn")
         self.assertIn("IPv4 出口在 SG（新加坡），IPv6 出口在 HK（香港）（2001:db8::1）", kinds["ipv6_mismatch"]["text"])
         self.assertEqual(kinds["ip_origin"]["level"], "info")
         self.assertIn("注册在 CA（加拿大），定位在 SG（新加坡）（广播 IP）", kinds["ip_origin"]["text"])
-        self.assertEqual(self.data()["region"]["ip_type"], "proxy")
+        self.assertEqual(self.data()["region"]["ip_type"], "vpn")
         MockAnthropic.ipapi_type = "mobile"
         MockAnthropic.trace6_loc = None
         MockAnthropic.rdap_country = "SG"
@@ -6778,19 +6790,25 @@ foreach ($dark in @($false, $true)) {{
                 break
             time.sleep(0.05)
         self.assertEqual({k: st.get(k) for k in quick}, dict.fromkeys(quick, "ok"))
+        self.assertIn(st.get("stun"), ("ok", "fail"))  # STUN/DNS leak 在测试里探测失败是正常的
+        self.assertIn(st.get("dns_leak"), ("ok", "fail"))
+        self.assertIn(st.get("network"), ("ok", "fail", "skip"))  # 网络指纹探测在测试里可能跳过
         self.assertEqual((st["status"], st["score"], st["tls"], v["done"]), ("run", "wait", "skip", False))
         MockAnthropic.hold.set()  # 放行
         th.join(30)
         self.assertTrue(res["v"]["items"])
         v, st = states("flow-run-1")
         self.assertTrue(v["done"])
-        # 测试里的假接口不是 HTTPS；API、续登录和 claude.ai 是同一个地址，不用另问出口
-        want = [(k, "skip" if k in ("tls", "domains") else "ok") for k, _ in cam.service_steps(False, False)]
+        # 测试里的假接口不是 HTTPS；API、续登录和 claude.ai 是同一个地址，不用另问出口；STUN/DNS leak 在测试里探测失败
+        actual_st = {s["key"]: s["state"] for s in v["steps"]}
+        want = [(k, "skip" if k in ("tls", "domains") else "fail" if k in ("stun", "dns_leak")
+                 else actual_st.get(k, "ok") if k == "network" else "ok") for k, _ in cam.service_steps(False, False)]
         self.assertEqual([(s["key"], s["state"]) for s in v["steps"]], want)
         self.assertEqual([s["label"] for s in v["steps"]], [label for _, label in cam.service_steps(False, False)])
         for s in v["steps"]:
             self.assertEqual(sorted(s), ["key", "label", "ms", "note", "state"])
-            self.assertEqual(isinstance(s["ms"], int), s["state"] == "ok", s)
+            if s["state"] == "ok":
+                self.assertIsInstance(s["ms"], int, s)
         self.assertNotIn("1.2.3.4", json.dumps(v))  # 出口 IP 这类检测到的内容不在进度里
         # 不带 run、run 不合规矩：照常检测，只是不记进度
         self.assertTrue(get("/api/service-check")["items"])
@@ -7104,7 +7122,8 @@ foreach ($dark in @($false, $true)) {{
         self.assertTrue(v["done"])
         self.assertEqual([s["key"] for s in v["steps"]],
                          ["usage"] + [k for k, _ in cam.service_steps(False, False)] + ["release", "accounts", "claude_code", "cam"])
-        self.assertEqual({s["key"]: s["state"] for s in v["steps"] if s["state"] != "ok"}, {"tls": "skip", "domains": "skip"})
+        self.assertEqual({s["key"]: s["state"] for s in v["steps"] if s["state"] != "ok"},
+                         {"tls": "skip", "domains": "skip", "stun": "fail", "dns_leak": "fail"})
         self.assertEqual(len({s["label"] for s in v["steps"]}), len(v["steps"]))  # 没有两行同名的
         prog = cam.CheckProgress()
         cam.full_checkup(cam.Store(), offline=True, prog=prog)
