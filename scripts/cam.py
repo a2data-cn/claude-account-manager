@@ -12320,10 +12320,11 @@ def proxy_port_scan(ip, timeout=PROXY_SCAN_TIMEOUT):
         except OSError:
             return None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(PROXY_SCAN_PORTS)) as pool:
+    from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: PLC0415
+    with ThreadPoolExecutor(max_workers=len(PROXY_SCAN_PORTS)) as pool:
         futs = {pool.submit(_check, p, n): (p, n) for p, n in PROXY_SCAN_PORTS}
         open_ports = []
-        for fut in concurrent.futures.as_completed(futs, timeout=timeout + 1):
+        for fut in as_completed(futs, timeout=timeout + 1):
             try:
                 r = fut.result()
                 if r:
