@@ -2743,7 +2743,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <div class="mbp" role="img" aria-label="菜单栏预览：${esc(t || "只有图标")}"><span class="mbp-item${lightNow.anim ? " mb-" + lightNow.anim : ""}">${mbIcon(mbSet.icon, lightNow.lv, p5, p7, tray)}${t ? `<span>${esc(t)}</span>` : ""}</span>
         <span class="mbp-sys">${wifi}<span>${two(now.getHours())}:${two(now.getMinutes())}</span></span></div>
       <div class="mb-opts"><span class="k">图标</span><span class="seg-mini" role="group" aria-label="${tray ? "托盘图标" : "菜单栏图标"}">${(tray ? TRAY_ICONS : MB_ICONS).map(([v, tt]) => `<button type="button" data-mbicon="${v}" aria-pressed="${mbSet.icon === v}"${dis}>${tt}</button>`).join("")}</span>
-        ${tray ? "" : `<span class="k">旁边写什么</span><span class="mbchips" role="group" aria-label="图标旁边写什么">${MB_TEXT.filter(([v]) => !NUM_mbSet.iconS.includes(mbSet.icon) || (v !== "five" && v !== "seven")).map(([v, tt]) => `<button type="button" data-mbtext="${v}" aria-pressed="${items.includes(v)}"${dis}>${tt}</button>`).join("")}</span>`}</div>
+        ${tray ? "" : `<span class="k">旁边写什么</span><span class="mbchips" role="group" aria-label="图标旁边写什么">${MB_TEXT.filter(([v]) => !NUM_ICONS.includes(mbSet.icon) || (v !== "five" && v !== "seven")).map(([v, tt]) => `<button type="button" data-mbtext="${v}" aria-pressed="${items.includes(v)}"${dis}>${tt}</button>`).join("")}</span>`}</div>
       <p class="hint" style="margin:10px 0 0">${tray ? "托盘图标右键菜单的“更多”里、卡片小面板的“设置”里也能改。数字方块和红绿灯写着 5 小时（上）和 7 天（下）额度用了百分之几：数字方块是上下两块，各按自己的额度变色；红绿灯是左边三颗小灯、右边两行数字，闪的只有灯。别的样式鼠标停在图标上能看到额度。" : "可以多选，都不选就只有图标。菜单栏下拉菜单的“更多”里、卡片小面板的“设置”里也能改。"}</p>`;
   }
   async function loadMenubar() {
