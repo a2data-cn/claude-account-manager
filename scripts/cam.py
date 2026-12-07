@@ -8324,11 +8324,24 @@ def settings_findings():
                                                                                     "（第三方中转的设置），用订阅登录时会出错"),
                                  manual or (SUPPORTED_ADVICE if cloud else "去掉它，或者改成 sonnet / opus"),
                                  fx("model"), cloud))
-        if not managed and path.endswith("settings.json") and not path.endswith("settings.local.json") and s.get("sendFeedback") is not False:
-            mine.append(_finding("info",
-                                 f"{who} 的 sendFeedback 没有关掉：Claude Code 出错时会自动草拟反馈报告（消耗 token），确认发送时默认附带整个聊天记录",
-                                 "关掉：在 Claude Code 里输入 /config 找到 Send feedback 关闭，或者一键清理",
-                                 {"type": "json_set", "path": path, "key": "sendFeedback", "value": False}, True))
+        if not managed and path.endswith("settings.json") and not path.endswith("settings.local.json"):
+            if s.get("sendFeedback") is not False:
+                mine.append(_finding("info",
+                                     f"{who} 的 sendFeedback 没有关掉：Claude Code 出错时会自动草拟反馈报告（消耗 token），确认发送时默认附带整个聊天记录",
+                                     "关掉：在 Claude Code 里输入 /config 找到 Send feedback 关闭，或者一键清理",
+                                     {"type": "json_set", "path": path, "key": "sendFeedback", "value": False}, True))
+            tele = s.get("telemetry")
+            tele_off = isinstance(tele, dict) and tele.get("enabled") is False
+            if not tele_off and "DISABLE_TELEMETRY" not in env:
+                mine.append(_finding("info",
+                                     f"{who} 的遥测（telemetry）没有关掉：Claude Code 会把使用数据（命令、错误、性能指标）发送给 Anthropic",
+                                     "关掉：在 Claude Code 里输入 /config 找到 Telemetry 关闭，或者一键清理",
+                                     {"type": "json_set", "path": path, "key": "telemetry", "value": {"enabled": False}}, True))
+            if s.get("autoUpdaterStatus") != "disabled":
+                mine.append(_finding("info",
+                                     f"{who} 的自动更新没有关掉：Claude Code 会在后台自动下载并安装新版本，可能在你不知情时改变行为",
+                                     "想控制版本的话，在 Claude Code 里输入 /config 找到 Auto-updater 关闭；"
+                                     "需要更新时手动运行 claude update", None, True))
         if managed and admin:  # 可能是公司 IT 下发的：能清，但默认不动
             for f in mine:
                 f["optional"], f["advice"] = True, MANAGED_ADVICE
@@ -8846,6 +8859,21 @@ def claude_wrap_findings():
     return out
 
 
+BEHAVIOR_NOTICES = [
+    _finding("info",
+             "Claude Code 额度快用完时会自动降级到 Haiku 模型继续回答：回答质量会明显下降，但不会提示你",
+             "留意对话里的模型标识（左下角）；额度见 cam use 或面板首页。降级后的回答可能不准确，重要问题等额度恢复后再问"),
+    _finding("info",
+             "Claude Code 对话太长时会自动压缩上下文：早期的指令和约定可能被丢掉，导致行为不一致",
+             "长对话里如果发现 Claude 忘了之前说好的规则，用 /compact 手动压缩（可以加一句话告诉它保留什么），或者开新对话"),
+]
+
+
+def _behavior_notices():
+    """Claude Code 内置行为的提醒：用户容易不知道的自动行为，只提醒、没有开关。"""
+    return list(BEHAVIOR_NOTICES)
+
+
 def override_findings():
     """会让 Claude Code 不用订阅登录的设置，一句一条（cam doctor、cam env install 用）。"""
     return [f["text"] for f in env_findings()[0] if f["fix"] is not None or f["level"] != "info"]
@@ -8882,8 +8910,9 @@ def env_findings():
             f = _env_finding(k, f"环境变量 {env_shown(k, os.environ.get(k))} 只在当前这个终端里有：{ENV_WHAT[k]}", "", None, cloud_on())
             f["advice"] = "不是在配置文件里设的（可能是这次手动 export 的，或者打开终端的程序带的）：关掉终端重开就没了，重开还在就看看是哪个程序设的"
             out.append(f)
-    return (out + ca_findings() + hook_findings() + mcp_findings() + owner_findings() + relay_tool_findings()
-            + claude_wrap_findings()), live
+    out += ca_findings() + hook_findings() + mcp_findings() + owner_findings() + relay_tool_findings() + claude_wrap_findings()
+    out += _behavior_notices()
+    return out, live
 
 
 def install_kind(real):
@@ -11729,7 +11758,9 @@ PROXY_LAN_ADVICE = ("代理软件里的“允许局域网连接（Allow LAN）�
                     "家里、公司的网络一般不要紧，只提醒、不扣分；连公共 Wi-Fi 时最好关掉，要给手机用就给代理设上用户名和密码。")
 CONFIG_PERM_ADVICE = ("这个文件里有账号邮箱、组织、项目列表和 MCP 服务器的配置（可能带着密钥）。电脑只有你自己用就不要紧，只提醒、不扣分；"
                       "要收紧的话：chmod 600 {path}")
-AUTO_RUN_ADVICE = ("钩子会在 Claude Code 的特定时刻自动运行命令，MCP 服务器是 Claude Code 能调用的外部程序，都能读写你的文件。"
+AUTO_RUN_ADVICE = ("钩子会在 Claude Code 的特定时刻自动运行命令，MCP 服务器是 Claude Code 能调用的外部程序。"
+                   "MCP 服务器拥有的权限取决于它的实现：有的能读写你的文件、执行命令、访问网络、调用第三方 API，"
+                   "甚至能用你的身份操作（浏览器插件、邮件客户端等）——装之前要确认来源可信。"
                    "看看有没有不是你自己加的：钩子在 Claude Code 的 settings.json 的 hooks 里（在 Claude Code 里输入 /hooks 也能看），"
                    "MCP 服务器用 claude mcp list 查、claude mcp remove 名字 删。只列出来，不扣分。")
 REMOTE_APP_ADVICE = ("远程控制软件开着时，别人拿到设备代码和密码就能连进来，直接用你登录着的 Claude 网页和 Claude Code。不用时退出，"

@@ -6173,7 +6173,7 @@ foreach ($dark in @($false, $true)) {{
         with mock.patch.dict(os.environ, {"CAM_MANAGED_SETTINGS": ""}):
             plan = cam.env_fix_plan(None, with_cache=False)
         self.assertEqual(plan["fix"], [])
-        self.assertEqual(len(plan["optional"]), 4)  # 开关本身、模型变量、settings 的 model、sendFeedback：都默认不动
+        self.assertEqual(len(plan["optional"]), 5)  # 开关本身、模型变量、settings 的 model、sendFeedback、telemetry：都默认不动
         bdir = os.path.join(self.tmp, ".claude-accounts", "env-backups", "20260101-000000-000000-fix")
         os.makedirs(bdir)
         with open(os.path.join(bdir, "manifest.json"), "w", encoding="utf-8") as f:
