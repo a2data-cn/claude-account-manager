@@ -1030,7 +1030,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
           <dl class="kv" id="guard-score-row" hidden><dt>最低评分</dt><dd><input type="number" id="guard-min" min="0" max="100" style="width:60px"> 分<button class="btn" id="guard-save-min" style="margin-left:8px">保存</button></dd></dl>
           <div id="guard-desc" class="hint" hidden style="margin:8px 0">
             <p style="margin:4px 0"><b>硬拦截（严重问题）</b>：出口不在支持名单、DNS 泄漏、UDP 泄漏、Tor 出口、HTTPS 中间人、API 地址看到的出口不在支持名单</p>
-            <p style="margin:4px 0"><b>要确认（风险提醒）</b>：机房 IP、代理标记、时区不一致、地区变化、IPv6 不一致、HTTP 被改动、Wi-Fi 不安全、IP 信誉差、IP 频繁变化、网段有出事记录</p>
+            <p style="margin:4px 0"><b>要确认（风险提醒）</b>：机房 IP、代理标记、时区不一致、地区变化、地区不一致、多地区使用、IPv6 不一致、HTTP 被改动、Wi-Fi 不安全、IP 信誉差、IP 频繁变化、网段有出事记录、延迟不匹配、代理头、代理商 ASN、代理端口开放、DoH 泄漏、会话过多</p>
             <p style="margin:4px 0">面板切换时弹窗确认；命令行 <code>cam use --yes</code> 可强制跳过</p>
           </div></div>
       </div>

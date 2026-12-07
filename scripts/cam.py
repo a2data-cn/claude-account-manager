@@ -2928,7 +2928,8 @@ RISK_PROMPT_DEFAULTS = {"risk_prompt": True, "risk_confirm_below": 60, "risk_str
                         "guard_on": False, "guard_min_score": 70}
 
 GUARD_BLOCK_KINDS = frozenset(("region", "dns_leak", "udp_exit", "tor_exit", "tls_intercept", "domain_region"))
-GUARD_WARN_KINDS = frozenset(("proxy_ip", "timezone", "region_change", "ipv6_mismatch", "http_tamper", "wifi",
+GUARD_WARN_KINDS = frozenset(("isp", "proxy_ip", "timezone", "region_change", "region_mismatch", "account_regions",
+                              "ipv6_mismatch", "http_tamper", "wifi",
                               "ip_abuse", "ip_unstable", "ip_segment",
                               "rtt_mismatch", "proxy_header", "asn_proxy", "port_scan", "doh_leak", "sessions_many"))
 
@@ -12229,11 +12230,10 @@ def mtu_probe():
                         pass
         else:  # Linux
             txt = _run_text(["ip", "route", "get", "1.1.1.1"])
-            for part in txt.split():
-                if part == "mtu":
-                    idx = txt.split().index("mtu")
-                    if idx + 1 < len(txt.split()):
-                        return int(txt.split()[idx + 1])
+            parts = txt.split()
+            for i, w in enumerate(parts):
+                if w == "mtu" and i + 1 < len(parts):
+                    return int(parts[i + 1])
             txt = _run_text(["ip", "link", "show"])
             for line in txt.splitlines():
                 if "state UP" in line and "mtu" in line:
