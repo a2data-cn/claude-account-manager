@@ -514,6 +514,11 @@ details.src[open] summary::before { content: "▾"; }
 .score-log details ol { margin-top: 10px; }
 .score-log > .hint { margin: 0; font-size: 12px; line-height: 1.55; }
 .score-log > ol + .hint, .score-log > details + .hint { margin-top: 12px; }
+.env-passed { margin-top: 10px; border-top: 1px solid var(--track); padding-top: 8px; }
+.env-passed summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 500; }
+.env-passed summary:hover { color: var(--ink); }
+.env-passed .kv { margin-top: 8px; }
+.env-passed .dot.ok { background: var(--live); }
 #env-result { scroll-margin-top: 12px; }
 /* 评分卡底下折叠着的“扣分规则”：左边扣几分，右边是什么情况 */
 .score-rules { margin-top: 10px; font-size: 12.5px; }

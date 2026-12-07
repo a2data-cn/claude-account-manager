@@ -527,6 +527,11 @@ details.src[open] summary::before { content: "▾"; }
 .score-log details ol { margin-top: 10px; }
 .score-log > .hint { margin: 0; font-size: 12px; line-height: 1.55; }
 .score-log > ol + .hint, .score-log > details + .hint { margin-top: 12px; }
+.env-passed { margin-top: 10px; border-top: 1px solid var(--track); padding-top: 8px; }
+.env-passed summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 500; }
+.env-passed summary:hover { color: var(--ink); }
+.env-passed .kv { margin-top: 8px; }
+.env-passed .dot.ok { background: var(--live); }
 #env-result { scroll-margin-top: 12px; }
 /* 评分卡底下折叠着的“扣分规则”：左边扣几分，右边是什么情况 */
 .score-rules { margin-top: 10px; font-size: 12.5px; }
@@ -1782,8 +1787,12 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 
   // ---- 环境状态卡 / 检测结果分组（和桌面版同样的分组）
   const CHECK_GROUPS = [
-    ["网络", ["dns", "region", "domain_region", "isp", "ip_origin", "ip_origin_unknown", "ipv6", "udp_exit", "dns_leak", "dns_servers", "proxy", "vpn", "proxy_down", "proxy_up", "region_change", "region_mismatch", "proxy_ip", "tor_exit", "ipv6_mismatch", "dns_resolver", "hosts", "warp", "wifi", "http_tamper"]],
-    ["本机", ["clock", "timezone", "locale", "device"]],
+    ["出口 IP", ["region", "region_unknown", "domain_region", "isp", "ip_origin", "ip_origin_unknown", "proxy_ip", "tor_exit"]],
+    ["IP 分析", ["ip_abuse", "ip_unstable", "ip_segment", "asn_proxy", "port_scan"]],
+    ["泄漏探测", ["udp_exit", "dns_leak", "doh_leak", "ipv6", "ipv6_mismatch"]],
+    ["网络诊断", ["dns", "dns_servers", "dns_resolver", "rtt_mismatch", "conn_quality", "proxy_header", "mtu_low", "ttl_hops", "tls_version", "hosts", "http_tamper"]],
+    ["代理 / VPN", ["proxy", "vpn", "proxy_down", "proxy_up", "warp", "wifi", "region_change", "region_mismatch", "vpn_process", "virtual_nic"]],
+    ["本机环境", ["clock", "timezone", "locale", "device", "keyboard", "usage_time", "sessions_many"]],
     ["安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run"]],
     ["服务", ["api", "web", "auth", "tls_chain", "tls_intercept", "status"]],
     ["账号", ["account_regions", "accounts"]],
@@ -1801,13 +1810,13 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const scope = summary.length ? rest.find((i) => i.kind === "scope") : null;
     const html = summary.length ? checkCard("", list(summary, "summary") + (scope ? `<p class="hint">${esc(scope.text)}。${esc(scope.advice)}</p>` : ""), "wide") : "";
     const used = new Set(scope ? [scope] : []);
-    // 两列：“网络”项最多，单独占左边一列；别的几组叠在右边（每组一张卡各占一格的话，“本机”只有一行却被撑得和“网络”一样高）
+    const LEFT = new Set(["出口 IP", "IP 分析", "泄漏探测", "网络诊断"]);
     const cols = [[], []];
     for (const [name, kinds] of CHECK_GROUPS) {
       const rows = rest.filter((i) => kinds.includes(i.kind));
       if (!rows.length) continue;
       rows.forEach((i) => used.add(i));
-      cols[name === "网络" ? 0 : 1].push(checkCard(name, list(rows)));
+      cols[LEFT.has(name) ? 0 : 1].push(checkCard(name, list(rows)));
     }
     const other = rest.filter((i) => !used.has(i));
     if (other.length) cols[1].push(checkCard("其它", list(other)));
@@ -2228,17 +2237,18 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   const ENV_ROWS = [
     ["region", "出口地区", ["region", "region_unknown", "region_mismatch", "domain_region", "ipv6_mismatch", "warp"]],
     ["iptype", "IP 类型", ["tor_exit", "proxy_ip", "isp", "ip_origin", "ip_origin_unknown"]],
-    ["proxy", "代理 / VPN", ["proxy", "vpn", "proxy_down"]],
-    ["local", "时区 / 语言", ["timezone", "locale", "clock"]],
+    ["ipdeep", "IP 深度分析", ["ip_abuse", "ip_unstable", "ip_segment", "asn_proxy", "port_scan"]],
+    ["proxy", "代理 / VPN", ["proxy", "vpn", "proxy_down", "vpn_process", "virtual_nic"]],
+    ["local", "时区 / 语言", ["timezone", "locale", "clock", "keyboard"]],
     ["dns", "DNS / hosts", ["dns", "dns_resolver", "dns_servers", "hosts"]],
-    ["leak", "泄漏探测", ["udp_exit", "dns_leak"]],
-    ["netsafe", "这张网", ["wifi", "http_tamper"]],  // Wi-Fi 加没加密、没加密的网页有没有被中途改动；都没查到时没有这一行
+    ["leak", "泄漏探测", ["udp_exit", "dns_leak", "doh_leak", "ipv6"]],
+    ["netdiag", "网络诊断", ["rtt_mismatch", "conn_quality", "proxy_header", "mtu_low", "ttl_hops", "tls_version"]],
+    ["netsafe", "这张网", ["wifi", "http_tamper"]],
     ["change", "出口变化", ["region_change"]],
-    // 安全：凭据和配置文件的权限、命令历史里的密钥、不问就执行、对局域网开着的面板和代理、钩子和 MCP、远程控制软件
     ["security", "安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run"]],
-    ["account", "账号", ["account_regions", "accounts"]],
+    ["account", "账号", ["account_regions", "accounts", "sessions_many", "usage_time"]],
     ["service", "Claude 服务", ["api", "web", "tls", "status", "auth", "tls_intercept"]],
-    ["stale", "检测时间", ["env_stale", "env_failed"]],  // 结果是一小时前的、或者最近一次没连上才有这一行
+    ["stale", "检测时间", ["env_stale", "env_failed"]],
   ];
   const LEVEL_RANK = { bad: 3, warn: 2, info: 1, ok: 0 };
   // 这一条从环境评分里扣几分（不扣分的不标；旧版后台没有 points，也不标）
@@ -2287,10 +2297,12 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const okText = {
       region: `${regName(reg.loc, reg.loc_name)} · 在 Anthropic 支持名单内${reg.failed_at ? `（${ago(reg.checked_at)}查到的）` : ""}`,
       iptype: reg.lookup_mode === "off" ? "外部 IP 查询已关闭，没有类型信息" : reg.ip_type ? IP_TYPE[reg.ip_type] : "数据源没有标记",
+      ipdeep: reg.lookup_mode === "off" ? "" : "IP 信誉正常，出口稳定，网段无异常，没有代理端口",
       proxy: "未检出显式代理或默认隧道；TUN 分流仍可能生效",
       local: "没发现和出口地区不一致的设置",
       dns: "没发现问题，hosts 文件没动过 Claude 的域名",
-      leak: "UDP（STUN）和 DNS 出口与 HTTP 出口一致，没有泄漏",
+      leak: "UDP（STUN）、DNS、DoH 出口与 HTTP 出口一致，没有泄漏",
+      netdiag: "延迟正常，MTU 1500，TTL 正常，TLS 1.3，没有代理头",
       netsafe: [reg.wifi && reg.wifi.security === "wpa" ? "Wi-Fi 已加密" : "", reg.plain_http === true ? "没加密的网页没被中途改动" : ""].filter(Boolean).join(" · "),
       change: reg.prev_loc && reg.changed_at ? `${ago(reg.changed_at)}从 ${esc(reg.prev_loc)} 换到 ${esc(reg.loc)}，已过了观察期` : "最近没变",
       account: "当前账号最近没在多个地区用过",
@@ -2301,15 +2313,21 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const rows = ENV_ROWS.map(([key, title, kinds]) => {
       const hits = risks.filter((r) => kinds.includes(r.kind));
       hits.forEach((r) => used.add(r));
-      return { title, hits, ok: okText[key] };
+      return { key, title, hits, ok: okText[key] };
     });
     const other = risks.filter((r) => !used.has(r));
-    if (other.length) rows.push({ title: "其它", hits: other, ok: "" });
-    return rows.filter((r) => r.hits.length || r.ok).map(({ title, hits, ok }) => {
-      const level = hits.reduce((m, r) => LEVEL_RANK[r.level] > LEVEL_RANK[m] ? r.level : m, "ok");
-      const body = hits.length ? hits.map((r) => `<div>${esc(r.text)}${ptsChip(r)}${r.advice ? `<span class="advice">${esc(r.advice)}</span>` : ""}</div>`).join("") : ok;
-      return `<dt>${title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}</span></dd>`;
-    }).join("");
+    if (other.length) rows.push({ key: "other", title: "其它", hits: other, ok: "" });
+    const flagged = [], passed = [];
+    for (const r of rows) {
+      if (!r.hits.length && !r.ok) continue;
+      const level = r.hits.reduce((m, x) => LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m, "ok");
+      const hasIssue = r.hits.some((x) => x.level === "bad" || x.level === "warn" || (x.level === "info" && x.points));
+      const body = r.hits.length ? r.hits.map((x) => `<div>${esc(x.text)}${ptsChip(x)}${x.advice ? `<span class="advice">${esc(x.advice)}</span>` : ""}</div>`).join("") : r.ok;
+      const html = `<dt>${r.title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}</span></dd>`;
+      if (hasIssue) flagged.push(html); else passed.push(html);
+    }
+    const passedHtml = passed.length ? `<details class="env-passed"><summary>已通过 ${passed.length} 项检查</summary><dl class="kv">${passed.join("")}</dl></details>` : "";
+    return flagged.join("") + passedHtml;
   }
   function exitCard(reg) {
     const h3 = (extra) => `<h3><span class="eico"><svg><use href="#i-globe"/></svg></span>出口 IP${extra || ""}</h3>`;
@@ -2346,7 +2364,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <text x="46" y="41" text-anchor="middle" dominant-baseline="central">${has ? esc(sc.score) : "–"}</text>
       <text class="lab" x="46" y="61" text-anchor="middle" dominant-baseline="central">${has ? esc(sc.label.split("，")[0]) : "还没检测"}</text></svg></div>`;
     const rows = has ? `<dl class="kv">${envRows(st)}</dl>`
-      : `<p class="hint" style="margin:0">检测过一次后这里按项列出：出口地区、IP 类型、代理 / VPN、时区语言、DNS、泄漏探测（UDP / DNS 出口）、出口变化、账号地区、Claude 服务。</p>`;
+      : `<p class="hint" style="margin:0">检测过一次后这里按项列出：出口地区、IP 深度分析、泄漏探测（UDP / DNS / DoH）、网络诊断（延迟 / MTU / TTL / TLS / 代理头）、代理 / VPN、本机环境（时区 / 语言 / 键盘 / 会话）、安全、Claude 服务。有问题的列在上面，已通过的收起来。</p>`;
     // 圆环下面一句合计：共扣几分、几项（旧版后台不带 points 和 risk_log，不写）
     const lost = (st.risks || []).filter((x) => x.points > 0), total = lost.reduce((n, x) => n + x.points, 0);
     const sum = has && st.risk_log
