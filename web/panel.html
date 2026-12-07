@@ -117,8 +117,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }  /* 
 
 /* 标签：套餐、状态。浅底 + 同色字；有状态含义的前面带一个小圆点 */
 .chip { display: inline-flex; align-items: center; gap: 5px; font-family: var(--sans); font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap; line-height: 1.45; letter-spacing: .01em; vertical-align: middle; }
-.chip.live, .chip.st-warn, .chip.st-error, .chip.due-soon, .chip.due-now, .chip.c-ok { border-color: transparent; }
-.chip.live::before, .chip.st-warn::before, .chip.st-error::before, .chip.due-soon::before, .chip.due-now::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+.chip.live, .chip.st-ok, .chip.st-warn, .chip.st-error, .chip.due-soon, .chip.due-now, .chip.c-ok { border-color: transparent; }
+.chip.live::before, .chip.st-ok::before, .chip.st-warn::before, .chip.st-error::before, .chip.due-soon::before, .chip.due-now::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
 .chip.live { background: var(--live-soft); color: var(--live); }
 .chip.plan { color: var(--ink); }
 .chip.p-pro { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
@@ -127,6 +127,7 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }  /* 
 .chip.p-enterprise { color: var(--paper); background: var(--ink); border-color: var(--ink); }
 .chip.p-free, .chip.p-api, .chip.p-unknown { color: var(--muted); background: var(--paper); }
 .chip.st-error { background: var(--hot); color: var(--on-hot); }
+.chip.st-ok { background: var(--ok-soft); color: var(--ok); }
 .chip.st-warn { background: var(--warn-soft); color: var(--warn); }
 .chip.due-soon { background: var(--warn-soft); color: var(--warn); }
 .chip.due-now { background: var(--hot-soft); color: var(--hot); }
@@ -376,10 +377,12 @@ section.block .sec-head h2 { margin: 0; }
 .notice.pending .n-text { flex: 1 1 200px; }
 .notice.bad { border-color: var(--hot); }
 /* 出事的号：红边一行，右边“导出诊断”“看详情” */
-.notice.acc-bad { border-color: var(--hot); display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
-.notice.acc-bad .n-text { flex: 1 1 220px; }
-.notice.acc-bad .muted { color: var(--muted); }
-.notice.acc-bad .n-acts { display: flex; gap: 8px; margin-left: auto; }
+.notice.acc-bad, .notice.acc-warn { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.notice.acc-bad { border-color: var(--hot); }
+.notice.acc-warn { border-color: var(--warn); }
+.notice.acc-bad .n-text, .notice.acc-warn .n-text { flex: 1 1 220px; }
+.notice.acc-bad .muted, .notice.acc-warn .muted { color: var(--muted); }
+.notice.acc-bad .n-acts, .notice.acc-warn .n-acts { display: flex; gap: 8px; margin-left: auto; }
 /* 有风险时顶上的一行提醒：分数 + 第一条，详情在下面的环境卡里 */
 .notice.env-brief { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .notice.env-brief .n-text { flex: 1 1 200px; }
@@ -1076,7 +1079,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
         <div class="panel ecard"><h3><span class="eico"><svg><use href="#i-tag"/></svg></span>账号状态标签</h3>
           <ul class="lgd">
             <li><span class="sm"><span class="chip live">正在用</span></span><span class="t">Claude Code 当前登录的号；桌面版的号客户端开着时显示“开着”，没开时显示“上次打开”；本机记录里没有登录的标“没有登录”</span></li>
-            <li><span class="sm"><span class="chip st-warn">注意</span></span><span class="t">用量暂时拿不到、订阅已过期、登录过期了后台没替它续</span></li>
+            <li><span class="sm"><span class="chip st-ok">正常</span></span><span class="t">账号健康，没有问题</span></li>
+            <li><span class="sm"><span class="chip st-warn">注意</span></span><span class="t">用量暂时拿不到、订阅已过期、登录快过期；提前提醒，不影响使用</span></li>
             <li><span class="sm"><span class="chip st-error">异常</span></span><span class="t">登录失效、凭据属于别的号、sessionKey 或 API Key 无效；点进详情看怎么办</span></li>
             <li><span class="sm"><span class="chip due-soon">3 天后到期</span></span><span class="t">套餐 7 天内到期，2 天内变红；到期日在“编辑”里记</span></li>
           </ul>
@@ -1476,6 +1480,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     } else if (a.is_active) out.push(`<span class="chip live">正在用</span>`);
     if (h.level === "error") out.push(`<span class="chip st-error">异常</span>`);
     else if (h.level === "warn") out.push(`<span class="chip st-warn">注意</span>`);
+    else if (h.level === "ok" || !h.level) out.push(`<span class="chip st-ok">正常</span>`);
     const due = dueInfo(a);
     if (!inTile && due && due.cls && !(h.issues || []).some((i) => i.kind === "expired")) out.push(`<span class="chip ${due.cls}">${due.short}</span>`);
     return out.join("");
@@ -1754,6 +1759,12 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (a.kind === "claude_desktop") acts.push(`<button class="btn primary" data-act="open" data-id="${esc(a.id)}">${a.is_active ? "重新打开" : "切换桌面版"}</button>`);
     const relogin = a.kind === "claude_code" && ((li && li.n <= LOGIN_SOON_DAYS) || (h.issues || []).some((i) => ["login_invalid", "no_credentials", "login_expired"].includes(i.kind)));
     if (relogin) acts.push(`<button class="btn${h.level === "error" ? " primary" : ""}" data-act="relogin" data-id="${esc(a.id)}" title="复制 ${esc(reloginCmd(a))}，到终端里运行，在浏览器里登录这个号">重新登录</button>`);
+    if ((h.issues || []).some((i) => i.kind === "session_invalid")) acts.push(`<button class="btn primary" data-act="edit" data-id="${esc(a.id)}">更新 sessionKey</button>`);
+    if ((h.issues || []).some((i) => i.kind === "forbidden")) acts.push(`<a class="btn" href="https://claude.ai/" target="_blank" rel="noopener">打开 claude.ai 看看</a>`);
+    if (a.is_active && a.kind === "claude_code" && h.level === "error") {
+      const nxt = state.accounts.find((x) => x.id !== a.id && x.kind === "claude_code" && (x.health || {}).level !== "error");
+      if (nxt) acts.push(`<button class="btn" data-act="switch" data-id="${esc(nxt.id)}">先切到 ${esc(nameOf(nxt))}</button>`);
+    }
     acts.push(`<button class="btn" data-act="refresh" data-id="${esc(a.id)}">${a.kind === "claude_desktop" ? "读取本地额度" : "刷新"}</button>`);
     acts.push(`<button class="btn" data-act="edit" data-id="${esc(a.id)}">编辑</button>`);
     if (state.backend === "python") acts.push(`<button class="btn${h.level === "error" ? " primary" : ""}" data-act="diag" data-id="${esc(a.id)}" title="下载一份诊断报告：现在的问题、出问题时的现场（出口 IP、环境）、用过的出口、当前环境和风险项，不含密钥">导出诊断</button>`);
@@ -2809,15 +2820,37 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     // Anthropic 那边的严重状况（官方状态页的故障、服务端错误）不扣分，上面那一行看不出来：单独提醒一句
     const outage = (state.risks || []).find((r) => r.notice && r.level === "bad");
     const outageHtml = outage ? `<div class="notice env-brief medium" role="status"><span class="n-text">${esc(outage.text)} · 这是 Anthropic 那边的状况，不是本机环境的问题，不扣环境评分</span><a class="btn quiet" href="#env">查看详情</a></div>` : "";
-    // 出事的号顶上各一行：是什么问题，直接点“导出诊断”（不用先找到这个号、点开详情），“看详情”选中它
+    // 出事的号顶上各一行：按问题类型给不同的一键操作
     const badAccs = state.accounts.filter((a) => (a.health || {}).level === "error");
+    const accQuickActs = (a) => {
+      const acts = [], h = a.health || {}, issues = h.issues || [];
+      const needLogin = issues.some((i) => ["login_invalid", "no_credentials", "login_expired"].includes(i.kind));
+      if (needLogin && a.kind === "claude_code") acts.push(`<button class="btn primary" data-act="relogin" data-id="${esc(a.id)}" title="复制登录命令到终端运行">重新登录</button>`);
+      if (!a.is_active && a.kind === "claude_code") acts.push(`<button class="btn" data-act="switch" data-id="${esc(a.id)}">切换到它</button>`);
+      if (a.is_active && a.kind === "claude_code") {
+        const next = state.accounts.find((x) => x.id !== a.id && x.kind === "claude_code" && (x.health || {}).level !== "error");
+        if (next) acts.push(`<button class="btn" data-act="switch" data-id="${esc(next.id)}" title="切换到 ${esc(nameOf(next))}">切到下一个号</button>`);
+      }
+      if (state.backend === "python") acts.push(`<button class="btn" data-act="diag" data-id="${esc(a.id)}" title="下载诊断报告">导出诊断</button>`);
+      acts.push(`<button class="btn quiet" data-act="show" data-id="${esc(a.id)}">看详情</button>`);
+      return acts.join("");
+    };
     const badHtml = badAccs.slice(0, 3).map((a) => {
       const i = ((a.health || {}).issues || []).find((x) => x.level === "error") || {};
       return `<div class="notice acc-bad" role="alert"><span class="n-text">⚠ <b>${esc(nameOf(a))}</b>：${esc(i.text || a.health.label || "异常")}${a.last_incident ? `<span class="muted"> · 出事时的出口和环境已记下</span>` : ""}</span>`
-        + `<span class="n-acts">` + (state.backend === "python" ? `<button class="btn primary" data-act="diag" data-id="${esc(a.id)}" title="下载一份诊断报告：现在的问题、出问题时的现场（出口 IP、环境）、用过的出口、当前环境和风险项，不含密钥，可以直接发给别人看">导出诊断</button>` : "")
-        + `<button class="btn quiet" data-act="show" data-id="${esc(a.id)}">看详情</button></span></div>`;
+        + `<span class="n-acts">${accQuickActs(a)}</span></div>`;
     }).join("") + (badAccs.length > 3 ? `<div class="notice acc-bad" role="status"><span class="n-text">还有 ${badAccs.length - 3} 个号异常，点下面标红的账号卡看</span></div>` : "");
-    const notice = oldServeHtml() + (state.warning ? `<div class="notice" role="alert">⚠ ${esc(state.warning)}</div>` : "") + badHtml
+    // 要注意的号（warn）：登录快过期、订阅快到期；只提醒，不红色
+    const warnAccs = state.accounts.filter((a) => (a.health || {}).level === "warn" && !(a.health || {}).issues.every((i) => i.level === "info"));
+    const warnHtml = warnAccs.slice(0, 2).map((a) => {
+      const i = ((a.health || {}).issues || []).find((x) => x.level === "warn") || {};
+      const wacts = [];
+      const needLogin = (a.health.issues || []).some((x) => ["login_expired", "login_soon", "login_expiring"].includes(x.kind));
+      if (needLogin && a.kind === "claude_code") wacts.push(`<button class="btn" data-act="relogin" data-id="${esc(a.id)}">重新登录</button>`);
+      wacts.push(`<button class="btn quiet" data-act="show" data-id="${esc(a.id)}">看详情</button>`);
+      return `<div class="notice acc-warn" role="status"><span class="n-text">⚠ <b>${esc(nameOf(a))}</b>：${esc(i.text || a.health.label || "需要注意")}</span><span class="n-acts">${wacts.join("")}</span></div>`;
+    }).join("");
+    const notice = oldServeHtml() + (state.warning ? `<div class="notice" role="alert">⚠ ${esc(state.warning)}</div>` : "") + badHtml + warnHtml
       + (p ? `<div class="notice pending" role="status"><span class="n-text">${esc(p.message)}</span><button class="btn" data-act="pending-rm">取消等待</button></div>` : "")
       + (ccVer && ccVer.outdated ? `<div class="notice" role="status"><span class="n-text">Claude Code 有新版本 ${esc(ccVer.latest.version)}（现在是 ${esc(ccVer.installed.version)}）</span><a class="btn quiet" href="#env">去升级</a></div>` : "")
       + brief + outageHtml;
@@ -2844,7 +2877,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       + `<div class="sec-head"><h2>账号 · ${sorted.length} 个</h2><span class="hint">${bad ? `<span class="bad-count">${bad} 个异常</span> · ` : ""}点账号卡看详情</span>
           <span class="sec-acts"><span class="seg-mini" role="group" aria-label="额度显示"><button type="button" data-pref="remain" data-v="0" aria-pressed="${!pref.remain}">已用</button><button type="button" data-pref="remain" data-v="1" aria-pressed="${pref.remain}">剩余</button></span>
             <button type="button" class="btn quiet" data-pref="mask" aria-pressed="${pref.mask}" title="截图分享时把邮箱显示成 ch***@y***.com">${pref.mask ? "显示邮箱" : "邮箱打码"}</button>
-            <button class="btn quiet" data-act="detect" title="检查 Claude Code 现在登录的是不是新账号，是就保存">检测新登录</button><button class="btn" data-act="add">＋ 添加账号</button></span></div>`
+            <button class="btn quiet" data-act="detect" title="检查 Claude Code 现在登录的是不是新账号，是就保存">检测新登录</button><button class="btn quiet" data-act="export-status" title="导出所有账号的健康状态汇总（Markdown）">导出状态</button><button class="btn" data-act="add">＋ 添加账号</button></span></div>`
       + `<div class="strip">${sorted.map((a) => tile(a, a.id === sel.id)).join("")}
           <button type="button" class="tile add" data-act="add"><span class="plus">＋</span>添加账号</button></div>`
       + detailView(sel);
@@ -3614,6 +3647,72 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     });
   }
 
+  // ---- 导出全部账号状态
+  function exportAllStatus() {
+    const lines = [];
+    const now = new Date().toISOString().slice(0, 19).replace("T", " ");
+    lines.push("# 账号状态汇总");
+    lines.push("");
+    lines.push("导出时间：" + now);
+    lines.push("");
+    const LEVEL_LABEL = { error: "❌ 异常", warn: "⚠️ 注意", ok: "✅ 正常", info: "ℹ️ 信息" };
+    const counts = { error: 0, warn: 0, ok: 0 };
+    state.accounts.forEach((a) => {
+      const lv = (a.health || {}).level || "ok";
+      counts[lv] = (counts[lv] || 0) + 1;
+    });
+    lines.push("## 概览");
+    lines.push("");
+    lines.push("| 状态 | 数量 |");
+    lines.push("|------|------|");
+    lines.push("| ✅ 正常 | " + (counts.ok || 0) + " |");
+    lines.push("| ⚠️ 注意 | " + (counts.warn || 0) + " |");
+    lines.push("| ❌ 异常 | " + (counts.error || 0) + " |");
+    lines.push("| 共计 | " + state.accounts.length + " |");
+    lines.push("");
+    lines.push("## 详细");
+    lines.push("");
+    state.accounts.forEach((a, idx) => {
+      const h = a.health || {};
+      const lv = h.level || "ok";
+      const name = a.label || a.email || "未命名";
+      const kind = { claude_code: "Claude Code", claude_web: "网页版", claude_desktop: "桌面版", api: "API" }[a.kind] || a.kind;
+      const plan = ((a.manual || {}).plan || (a.usage || {}).plan || "未知").replace("_", " ");
+      lines.push("### " + (idx + 1) + ". " + name);
+      lines.push("");
+      lines.push("- 类型：" + kind);
+      lines.push("- 套餐：" + plan);
+      lines.push("- 状态：" + (LEVEL_LABEL[lv] || lv) + (h.label ? "（" + h.label + "）" : ""));
+      if (a.is_active) lines.push("- 🟢 当前正在用");
+      if ((h.issues || []).length) {
+        lines.push("- 问题：");
+        (h.issues || []).forEach((i) => {
+          lines.push("  - " + (LEVEL_LABEL[i.level] || "") + " " + i.text);
+          if (i.advice) lines.push("    - 建议：" + i.advice);
+        });
+      }
+      if (a.last_incident) {
+        lines.push("- 上次出问题：" + (a.last_incident.text || "") + (a.last_incident.at ? "（" + a.last_incident.at + "）" : ""));
+      }
+      lines.push("");
+    });
+    if (state.risk_score) {
+      lines.push("## 环境评分");
+      lines.push("");
+      lines.push("- 评分：" + state.risk_score.score + "/100（" + state.risk_score.label + "）");
+      lines.push("");
+    }
+    lines.push("---");
+    lines.push("由 cam 面板导出，不含密钥");
+    const text = lines.join("\n");
+    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+    const el = document.createElement("a");
+    const fn = "账号状态-" + now.slice(0, 10) + ".md";
+    el.href = url; el.download = fn; document.body.appendChild(el); el.click(); el.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast("已导出 " + fn);
+  }
+
   // ---- 编辑
   let editing = null;
   function openEdit(a) {
@@ -3920,6 +4019,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
         }); break;
       case "refresh": refresh(id, b); break;
       case "diag": exportDiag(id, b); break;
+      case "export-status": exportAllStatus(); break;
       case "relogin":  // 浏览器登录要在终端里跑：复制好命令，说清楚怎么做
         if (a) {
           const ok = await copyText(reloginCmd(a));

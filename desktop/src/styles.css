@@ -104,8 +104,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }  /* 
 
 /* 标签：套餐、状态。浅底 + 同色字；有状态含义的前面带一个小圆点 */
 .chip { display: inline-flex; align-items: center; gap: 5px; font-family: var(--sans); font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); white-space: nowrap; line-height: 1.45; letter-spacing: .01em; vertical-align: middle; }
-.chip.live, .chip.st-warn, .chip.st-error, .chip.due-soon, .chip.due-now, .chip.c-ok { border-color: transparent; }
-.chip.live::before, .chip.st-warn::before, .chip.st-error::before, .chip.due-soon::before, .chip.due-now::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+.chip.live, .chip.st-ok, .chip.st-warn, .chip.st-error, .chip.due-soon, .chip.due-now, .chip.c-ok { border-color: transparent; }
+.chip.live::before, .chip.st-ok::before, .chip.st-warn::before, .chip.st-error::before, .chip.due-soon::before, .chip.due-now::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
 .chip.live { background: var(--live-soft); color: var(--live); }
 .chip.plan { color: var(--ink); }
 .chip.p-pro { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
@@ -114,6 +114,7 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }  /* 
 .chip.p-enterprise { color: var(--paper); background: var(--ink); border-color: var(--ink); }
 .chip.p-free, .chip.p-api, .chip.p-unknown { color: var(--muted); background: var(--paper); }
 .chip.st-error { background: var(--hot); color: var(--on-hot); }
+.chip.st-ok { background: var(--ok-soft); color: var(--ok); }
 .chip.st-warn { background: var(--warn-soft); color: var(--warn); }
 .chip.due-soon { background: var(--warn-soft); color: var(--warn); }
 .chip.due-now { background: var(--hot-soft); color: var(--hot); }
@@ -363,10 +364,12 @@ section.block .sec-head h2 { margin: 0; }
 .notice.pending .n-text { flex: 1 1 200px; }
 .notice.bad { border-color: var(--hot); }
 /* 出事的号：红边一行，右边“导出诊断”“看详情” */
-.notice.acc-bad { border-color: var(--hot); display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
-.notice.acc-bad .n-text { flex: 1 1 220px; }
-.notice.acc-bad .muted { color: var(--muted); }
-.notice.acc-bad .n-acts { display: flex; gap: 8px; margin-left: auto; }
+.notice.acc-bad, .notice.acc-warn { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.notice.acc-bad { border-color: var(--hot); }
+.notice.acc-warn { border-color: var(--warn); }
+.notice.acc-bad .n-text, .notice.acc-warn .n-text { flex: 1 1 220px; }
+.notice.acc-bad .muted, .notice.acc-warn .muted { color: var(--muted); }
+.notice.acc-bad .n-acts, .notice.acc-warn .n-acts { display: flex; gap: 8px; margin-left: auto; }
 /* 有风险时顶上的一行提醒：分数 + 第一条，详情在下面的环境卡里 */
 .notice.env-brief { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .notice.env-brief .n-text { flex: 1 1 200px; }
