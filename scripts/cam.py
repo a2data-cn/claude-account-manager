@@ -6792,12 +6792,21 @@ def api_switch(store, aid, mode=None, force_guard=False):
         return {"ok": True, "changed": False, "deferred": True, "running_claude": len(procs), "account": target["id"],
                 "risks": risks,
                 "message": f"有 {len(procs)} 个 claude 会话在运行，等它们退出后会自动切换到 {target['label']}"}
-    acc, backup, changed = switch_code_account(store, aid, force=True)  # 到这里：没有会话在跑，或用户选了“现在就切”
+    acc, backup, changed = switch_code_account(store, aid, force=True)  # 到这里：没有会话在跑，或用户选了"现在就切"
     procs = running_claude_processes() if changed else []
     msg = (f"已切换到 {acc['label']}。" + (running_warning(procs) or "正在运行的 claude 会话需要重启")
            if changed else "已经是当前账号")
+    risk_check = None
+    if changed:
+        try:
+            check_region(store, max_age=0)
+            data = store.load()
+            sc = risk_score(risk_items(data))
+            risk_check = {"score": sc["score"], "grade": sc["grade"], "label": sc["label"]}
+        except Exception:  # noqa: BLE001
+            pass
     return {"ok": True, "changed": changed, "account": acc["id"], "running_claude": len(procs), "message": msg,
-            "backup": backup, "risks": risks}
+            "backup": backup, "risks": risks, "risk_check": risk_check}
 
 
 def notify(title, body):
@@ -7938,6 +7947,14 @@ def cmd_switch(store, args):
         warn = running_warning(procs or running_claude_processes())
         if warn:
             print(color("  ⚠ " + warn, "y"))
+    try:
+        print(color("  正在检测新账号的环境...", "d"), end="", flush=True)
+        check_region(store, max_age=0)
+        data = store.load()
+        sc = risk_score(risk_items(data))
+        print(color(f"\r  环境评分：{sc['score']} 分（{sc['label']}）", "g" if sc["grade"] == "low" else "y" if sc["grade"] == "medium" else "r"))
+    except Exception:  # noqa: BLE001
+        print(color("\r  环境检测跳过（网络不通）", "d"))
 
 
 def cmd_set(store, args):
@@ -8307,6 +8324,11 @@ def settings_findings():
                                                                                     "（第三方中转的设置），用订阅登录时会出错"),
                                  manual or (SUPPORTED_ADVICE if cloud else "去掉它，或者改成 sonnet / opus"),
                                  fx("model"), cloud))
+        if not managed and path.endswith("settings.json") and not path.endswith("settings.local.json") and s.get("sendFeedback") is not False:
+            mine.append(_finding("info",
+                                 f"{who} 的 sendFeedback 没有关掉：Claude Code 出错时会自动草拟反馈报告（消耗 token），确认发送时默认附带整个聊天记录",
+                                 "关掉：在 Claude Code 里输入 /config 找到 Send feedback 关闭，或者一键清理",
+                                 {"type": "json_set", "path": path, "key": "sendFeedback", "value": False}, True))
         if managed and admin:  # 可能是公司 IT 下发的：能清，但默认不动
             for f in mine:
                 f["optional"], f["advice"] = True, MANAGED_ADVICE
@@ -9323,9 +9345,10 @@ def _env_fix_apply(store, plan, force, optional):
     todo = plan["fix"] + (plan.get("optional") or [] if optional else [])
     by_file = {}
     for f in todo:
-        if f["fix"]["type"] in ("json_key", "comment"):
+        if f["fix"]["type"] in ("json_key", "json_set", "comment"):
             real = os.path.realpath(f["fix"]["path"])
-            by_file.setdefault((f["fix"]["type"], real), []).append(f)
+            ft = "json_key" if f["fix"]["type"] == "json_set" else f["fix"]["type"]
+            by_file.setdefault((ft, real), []).append(f)
     admin_ops, admin_items = [], []  # 要管理员权限的几项：攒到最后一起做，只弹一次确认。[(清单里那一项, 这几条发现)]
     for (t, real), fs in by_file.items():
         admin = any(f["fix"].get("admin") for f in fs)
@@ -9338,13 +9361,30 @@ def _env_fix_apply(store, plan, force, optional):
                     removed.clear()
                     for f in fs:
                         k = f["fix"]["key"]
-                        box = obj.get("env") if f["fix"]["env"] else obj
-                        if isinstance(box, dict) and k in box:
-                            removed.append({"env": f["fix"]["env"], "key": k, "value": box.pop(k)})
-                    if isinstance(obj.get("env"), dict) and not obj["env"] and any(r["env"] for r in removed):
+                        if f["fix"]["type"] == "json_set":
+                            if isinstance(obj, dict):
+                                old = obj.get(k)
+                                obj[k] = f["fix"]["value"]
+                                removed.append({"env": False, "key": k, "value": old, "set_to": f["fix"]["value"]})
+                        else:
+                            box = obj.get("env") if f["fix"]["env"] else obj
+                            if isinstance(box, dict) and k in box:
+                                removed.append({"env": f["fix"]["env"], "key": k, "value": box.pop(k)})
+                    if isinstance(obj.get("env"), dict) and not obj["env"] and any(r.get("env") for r in removed):
                         obj.pop("env")
-                    return lambda now: all(k not in ((now.get("env") or {}) if e else now) for e, k in
-                                           ((f["fix"]["env"], f["fix"]["key"]) for f in fs))
+
+                    def verify(now):
+                        for f in fs:
+                            k = f["fix"]["key"]
+                            if f["fix"]["type"] == "json_set":
+                                if now.get(k) != f["fix"]["value"]:
+                                    return False
+                            else:
+                                box = (now.get("env") or {}) if f["fix"]["env"] else now
+                                if k in box:
+                                    return False
+                        return True
+                    return verify
                 if admin:  # 要管理员权限的文件：这里只算好改完的内容，最后由管理员那一步换上去
                     obj = _json_obj(read_bytes(real), real)
                     mutate(obj)
@@ -9618,9 +9658,16 @@ def _undo_file(bdir, it, collect=False):
 
         def mutate(obj):
             for r in ch.get("removed") or []:
-                box = obj.setdefault("env", {}) if r["env"] else obj
-                if isinstance(box, dict) and r["key"] not in box:
-                    box[r["key"]] = r["value"]
+                if "set_to" in r:
+                    if isinstance(obj, dict) and obj.get(r["key"]) == r["set_to"]:
+                        if r["value"] is None:
+                            obj.pop(r["key"], None)
+                        else:
+                            obj[r["key"]] = r["value"]
+                else:
+                    box = obj.setdefault("env", {}) if r["env"] else obj
+                    if isinstance(box, dict) and r["key"] not in box:
+                        box[r["key"]] = r["value"]
         if collect:
             obj = _json_obj(cur, path)
             mutate(obj)
@@ -10482,7 +10529,7 @@ def print_env_plan(plan):
             if f.get("advice"):
                 print(color(f"     → {f['advice']}", "d"))
     if plan.get("optional"):
-        corp = "、可能是公司 IT 下发的托管设置" if any(needs_admin(f) and f["fix"]["type"] == "json_key" for f in plan["optional"]) else ""
+        corp = "、可能是公司 IT 下发的托管设置" if any(needs_admin(f) and f["fix"]["type"] in ("json_key", "json_set") for f in plan["optional"]) else ""
         print("\n" + color(f"默认不动的（{len(plan['optional'])} 项：官方支持的用法{corp}；想用订阅账号切号就加 --all 一起清理）：", "b"))
         for f in plan["optional"]:
             print(f"  · {f['text']}{tag(f)}")
@@ -13578,13 +13625,38 @@ def note_risk_in(data, at=None):
 
 
 def note_risk(store):
-    """环境检测、服务检测每次做完都调一次：评分变了就记一笔（note_risk_in），没变什么都不写。只记录，不干预任何操作。"""
-    if not note_risk_in(store.load()):  # 先不加锁看一眼，绝大多数时候没变
+    """环境检测、服务检测每次做完都调一次：评分变了就记一笔（note_risk_in），没变什么都不写。
+    分数真的变了会弹系统通知（notify）：让用户知道环境出了变化，异常时给出建议。"""
+    data = store.load()
+    prev = (data.get("risk_log") or [None])[0]
+    if not note_risk_in(data):  # 先不加锁看一眼，绝大多数时候没变
         return
     with store.lock():
         data = store.load()
+        prev = (data.get("risk_log") or [None])[0]
         if note_risk_in(data):
             store.save(data)
+            risk_notify(prev, data.get("risk_log", [None])[0])
+
+
+def risk_notify(prev, cur):
+    """分数变了弹一条系统通知：分数降了说明有新问题，升了说明问题解除了。异常时给出建议。"""
+    if not cur:
+        return
+    score = cur.get("score", 100)
+    grade = cur.get("grade", "low")
+    prev_score = prev.get("score", 100) if prev else 100
+    added = risk_diff(prev or {}, cur)[0]
+    if score < prev_score:
+        top = added[0]["text"] if added else ""
+        body = f"环境评分 {prev_score} → {score}" + (f"\n{top}" if top else "")
+        if grade == "high":
+            body += "\n⚠ 建议现在处理：cam doctor 查看详情"
+        elif grade == "medium":
+            body += "\nℹ 注意观察，cam doctor 查看详情"
+        notify("cam · 环境评分下降", body)
+    elif score > prev_score:
+        notify("cam · 环境评分恢复", f"环境评分 {prev_score} → {score}")
 
 
 def risk_diff(old, new):
