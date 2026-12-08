@@ -1509,7 +1509,7 @@ fn stale_environment_results_are_labelled() {
     assert_eq!(labelled(&fresh), 0);
     assert_eq!(
         risk_score(&fresh)["score"],
-        100 - 0 - 10 - 10 /* proxy=0, isp=10, clock=10; 官方故障只提醒，不扣分 */
+        100 - 10 - 10 /* 机房出口 10、时钟 10；代理提示和官方故障只提醒，不扣分 */
     );
     // 两天前测的：每条标出来，两天前的故障不算，多一条 env_stale；分数只少了故障那一项
     let d = put(&ago(2 * 86400), Some("same"));
@@ -1530,7 +1530,7 @@ fn stale_environment_results_are_labelled() {
         "环境检测结果是 2 天前的，出口、代理、时区这些可能已经变了"
     );
     assert!(stale["advice"].as_str().unwrap().contains("cam doctor"));
-    assert_eq!(risk_score(&old)["score"], 100 - 0 - 10 - 10);
+    assert_eq!(risk_score(&old)["score"], 100 - 10 - 10);
     // 调用方自己说了是多久前的：不标、不加 env_stale，旧故障同样不提
     let plain = risk_items(&d, true, false);
     assert_eq!(kinds(&plain), vec!["proxy", "isp", "clock", "accounts"]);
