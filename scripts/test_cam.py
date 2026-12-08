@@ -5727,7 +5727,7 @@ foreach ($dark in @($false, $true)) {{
         self.assertNotIn("SECRET", json.dumps(res, ensure_ascii=False))
         with open(files["settings"], encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"env": {"ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5", "DISABLE_TELEMETRY": "1"},
-                                            "theme": "dark", "sendFeedback": False})
+                                            "theme": "dark"})
         with open(files["local"], encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"env": {"CLAUDE_CODE_USE_BEDROCK": "0"}})
         with open(files["bashrc"], newline="", encoding="utf-8") as f:
@@ -6173,7 +6173,7 @@ foreach ($dark in @($false, $true)) {{
         with mock.patch.dict(os.environ, {"CAM_MANAGED_SETTINGS": ""}):
             plan = cam.env_fix_plan(None, with_cache=False)
         self.assertEqual(plan["fix"], [])
-        self.assertEqual(len(plan["optional"]), 5)  # 开关本身、模型变量、settings 的 model、sendFeedback、telemetry：都默认不动
+        self.assertEqual(len(plan["optional"]), 3)  # 开关本身、模型变量、settings 的 model：都默认不动
         bdir = os.path.join(self.tmp, ".claude-accounts", "env-backups", "20260101-000000-000000-fix")
         os.makedirs(bdir)
         with open(os.path.join(bdir, "manifest.json"), "w", encoding="utf-8") as f:

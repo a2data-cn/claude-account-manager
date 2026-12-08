@@ -6792,7 +6792,7 @@ def api_switch(store, aid, mode=None, force_guard=False):
         return {"ok": True, "changed": False, "deferred": True, "running_claude": len(procs), "account": target["id"],
                 "risks": risks,
                 "message": f"有 {len(procs)} 个 claude 会话在运行，等它们退出后会自动切换到 {target['label']}"}
-    acc, backup, changed = switch_code_account(store, aid, force=True)  # 到这里：没有会话在跑，或用户选了"现在就切"
+    acc, backup, changed = switch_code_account(store, aid, force=True)  # 到这里：没有会话在跑，或用户选了“现在就切”
     procs = running_claude_processes() if changed else []
     msg = (f"已切换到 {acc['label']}。" + (running_warning(procs) or "正在运行的 claude 会话需要重启")
            if changed else "已经是当前账号")
@@ -8324,24 +8324,6 @@ def settings_findings():
                                                                                     "（第三方中转的设置），用订阅登录时会出错"),
                                  manual or (SUPPORTED_ADVICE if cloud else "去掉它，或者改成 sonnet / opus"),
                                  fx("model"), cloud))
-        if not managed and path.endswith("settings.json") and not path.endswith("settings.local.json"):
-            if s.get("sendFeedback") is not False:
-                mine.append(_finding("info",
-                                     f"{who} 的 sendFeedback 没有关掉：Claude Code 出错时会自动草拟反馈报告（消耗 token），确认发送时默认附带整个聊天记录",
-                                     "关掉：在 Claude Code 里输入 /config 找到 Send feedback 关闭，或者一键清理",
-                                     {"type": "json_set", "path": path, "key": "sendFeedback", "value": False}, True))
-            tele = s.get("telemetry")
-            tele_off = isinstance(tele, dict) and tele.get("enabled") is False
-            if not tele_off and "DISABLE_TELEMETRY" not in env:
-                mine.append(_finding("info",
-                                     f"{who} 的遥测（telemetry）没有关掉：Claude Code 会把使用数据（命令、错误、性能指标）发送给 Anthropic",
-                                     "关掉：在 Claude Code 里输入 /config 找到 Telemetry 关闭，或者一键清理",
-                                     {"type": "json_set", "path": path, "key": "telemetry", "value": {"enabled": False}}, True))
-            if s.get("autoUpdaterStatus") != "disabled":
-                mine.append(_finding("info",
-                                     f"{who} 的自动更新没有关掉：Claude Code 会在后台自动下载并安装新版本，可能在你不知情时改变行为",
-                                     "想控制版本的话，在 Claude Code 里输入 /config 找到 Auto-updater 关闭；"
-                                     "需要更新时手动运行 claude update", None, True))
         if managed and admin:  # 可能是公司 IT 下发的：能清，但默认不动
             for f in mine:
                 f["optional"], f["advice"] = True, MANAGED_ADVICE
@@ -8859,21 +8841,6 @@ def claude_wrap_findings():
     return out
 
 
-BEHAVIOR_NOTICES = [
-    _finding("info",
-             "Claude Code 额度快用完时会自动降级到 Haiku 模型继续回答：回答质量会明显下降，但不会提示你",
-             "留意对话里的模型标识（左下角）；额度见 cam use 或面板首页。降级后的回答可能不准确，重要问题等额度恢复后再问"),
-    _finding("info",
-             "Claude Code 对话太长时会自动压缩上下文：早期的指令和约定可能被丢掉，导致行为不一致",
-             "长对话里如果发现 Claude 忘了之前说好的规则，用 /compact 手动压缩（可以加一句话告诉它保留什么），或者开新对话"),
-]
-
-
-def _behavior_notices():
-    """Claude Code 内置行为的提醒：用户容易不知道的自动行为，只提醒、没有开关。"""
-    return list(BEHAVIOR_NOTICES)
-
-
 def override_findings():
     """会让 Claude Code 不用订阅登录的设置，一句一条（cam doctor、cam env install 用）。"""
     return [f["text"] for f in env_findings()[0] if f["fix"] is not None or f["level"] != "info"]
@@ -8910,9 +8877,8 @@ def env_findings():
             f = _env_finding(k, f"环境变量 {env_shown(k, os.environ.get(k))} 只在当前这个终端里有：{ENV_WHAT[k]}", "", None, cloud_on())
             f["advice"] = "不是在配置文件里设的（可能是这次手动 export 的，或者打开终端的程序带的）：关掉终端重开就没了，重开还在就看看是哪个程序设的"
             out.append(f)
-    out += ca_findings() + hook_findings() + mcp_findings() + owner_findings() + relay_tool_findings() + claude_wrap_findings()
-    out += _behavior_notices()
-    return out, live
+    return (out + ca_findings() + hook_findings() + mcp_findings() + owner_findings() + relay_tool_findings()
+            + claude_wrap_findings()), live
 
 
 def install_kind(real):
@@ -9374,10 +9340,9 @@ def _env_fix_apply(store, plan, force, optional):
     todo = plan["fix"] + (plan.get("optional") or [] if optional else [])
     by_file = {}
     for f in todo:
-        if f["fix"]["type"] in ("json_key", "json_set", "comment"):
+        if f["fix"]["type"] in ("json_key", "comment"):
             real = os.path.realpath(f["fix"]["path"])
-            ft = "json_key" if f["fix"]["type"] == "json_set" else f["fix"]["type"]
-            by_file.setdefault((ft, real), []).append(f)
+            by_file.setdefault((f["fix"]["type"], real), []).append(f)
     admin_ops, admin_items = [], []  # 要管理员权限的几项：攒到最后一起做，只弹一次确认。[(清单里那一项, 这几条发现)]
     for (t, real), fs in by_file.items():
         admin = any(f["fix"].get("admin") for f in fs)
@@ -9390,30 +9355,13 @@ def _env_fix_apply(store, plan, force, optional):
                     removed.clear()
                     for f in fs:
                         k = f["fix"]["key"]
-                        if f["fix"]["type"] == "json_set":
-                            if isinstance(obj, dict):
-                                old = obj.get(k)
-                                obj[k] = f["fix"]["value"]
-                                removed.append({"env": False, "key": k, "value": old, "set_to": f["fix"]["value"]})
-                        else:
-                            box = obj.get("env") if f["fix"]["env"] else obj
-                            if isinstance(box, dict) and k in box:
-                                removed.append({"env": f["fix"]["env"], "key": k, "value": box.pop(k)})
-                    if isinstance(obj.get("env"), dict) and not obj["env"] and any(r.get("env") for r in removed):
+                        box = obj.get("env") if f["fix"]["env"] else obj
+                        if isinstance(box, dict) and k in box:
+                            removed.append({"env": f["fix"]["env"], "key": k, "value": box.pop(k)})
+                    if isinstance(obj.get("env"), dict) and not obj["env"] and any(r["env"] for r in removed):
                         obj.pop("env")
-
-                    def verify(now):
-                        for f in fs:
-                            k = f["fix"]["key"]
-                            if f["fix"]["type"] == "json_set":
-                                if now.get(k) != f["fix"]["value"]:
-                                    return False
-                            else:
-                                box = (now.get("env") or {}) if f["fix"]["env"] else now
-                                if k in box:
-                                    return False
-                        return True
-                    return verify
+                    return lambda now: all(k not in ((now.get("env") or {}) if e else now) for e, k in
+                                           ((f["fix"]["env"], f["fix"]["key"]) for f in fs))
                 if admin:  # 要管理员权限的文件：这里只算好改完的内容，最后由管理员那一步换上去
                     obj = _json_obj(read_bytes(real), real)
                     mutate(obj)
@@ -9687,16 +9635,9 @@ def _undo_file(bdir, it, collect=False):
 
         def mutate(obj):
             for r in ch.get("removed") or []:
-                if "set_to" in r:
-                    if isinstance(obj, dict) and obj.get(r["key"]) == r["set_to"]:
-                        if r["value"] is None:
-                            obj.pop(r["key"], None)
-                        else:
-                            obj[r["key"]] = r["value"]
-                else:
-                    box = obj.setdefault("env", {}) if r["env"] else obj
-                    if isinstance(box, dict) and r["key"] not in box:
-                        box[r["key"]] = r["value"]
+                box = obj.setdefault("env", {}) if r["env"] else obj
+                if isinstance(box, dict) and r["key"] not in box:
+                    box[r["key"]] = r["value"]
         if collect:
             obj = _json_obj(cur, path)
             mutate(obj)
@@ -10558,7 +10499,7 @@ def print_env_plan(plan):
             if f.get("advice"):
                 print(color(f"     → {f['advice']}", "d"))
     if plan.get("optional"):
-        corp = "、可能是公司 IT 下发的托管设置" if any(needs_admin(f) and f["fix"]["type"] in ("json_key", "json_set") for f in plan["optional"]) else ""
+        corp = "、可能是公司 IT 下发的托管设置" if any(needs_admin(f) and f["fix"]["type"] == "json_key" for f in plan["optional"]) else ""
         print("\n" + color(f"默认不动的（{len(plan['optional'])} 项：官方支持的用法{corp}；想用订阅账号切号就加 --all 一起清理）：", "b"))
         for f in plan["optional"]:
             print(f"  · {f['text']}{tag(f)}")
@@ -13656,18 +13597,19 @@ def note_risk_in(data, at=None):
 
 
 def note_risk(store):
-    """环境检测、服务检测每次做完都调一次：评分变了就记一笔（note_risk_in），没变什么都不写。
-    分数真的变了会弹系统通知（notify）：让用户知道环境出了变化，异常时给出建议。"""
-    data = store.load()
-    prev = (data.get("risk_log") or [None])[0]
-    if not note_risk_in(data):  # 先不加锁看一眼，绝大多数时候没变
+    """环境检测、服务检测每次做完都调一次：评分变了就记一笔（note_risk_in），没变什么都不写。只记录，不干预任何操作。
+    分数变了弹一条系统通知（risk_notify）；第一笔是开始记录，不算变化，不弹。"""
+    if not note_risk_in(store.load()):  # 先不加锁看一眼，绝大多数时候没变
         return
+    change = None
     with store.lock():
         data = store.load()
         prev = (data.get("risk_log") or [None])[0]
         if note_risk_in(data):
             store.save(data)
-            risk_notify(prev, data.get("risk_log", [None])[0])
+            change = (prev, data["risk_log"][0])
+    if change and change[0]:  # 通知放在锁外面：弹通知要起一个进程，最多等几秒
+        risk_notify(*change)
 
 
 def risk_notify(prev, cur):

@@ -521,8 +521,8 @@ details.src[open] summary::before { content: "▾"; }
 .env-passed summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 500; }
 .env-passed summary:hover { color: var(--ink); }
 .env-passed .kv { margin-top: 8px; }
+/* 评分卡右边：有问题的几项和折叠着的“已通过”包在同一个格子里（各占一格的话，一点开就把圆环那一列撑满，右边被挤成一个字一行） */
 .score-items { min-width: 0; }
-.score-items > .kv { grid-template-columns: auto minmax(100px, 1fr); }
 .env-passed .dot.ok { background: var(--live); }
 #env-result { scroll-margin-top: 12px; }
 /* 评分卡底下折叠着的“扣分规则”：左边扣几分，右边是什么情况 */

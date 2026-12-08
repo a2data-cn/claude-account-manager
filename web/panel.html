@@ -534,8 +534,8 @@ details.src[open] summary::before { content: "▾"; }
 .env-passed summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 500; }
 .env-passed summary:hover { color: var(--ink); }
 .env-passed .kv { margin-top: 8px; }
+/* 评分卡右边：有问题的几项和折叠着的“已通过”包在同一个格子里（各占一格的话，一点开就把圆环那一列撑满，右边被挤成一个字一行） */
 .score-items { min-width: 0; }
-.score-items > .kv { grid-template-columns: auto minmax(100px, 1fr); }
 .env-passed .dot.ok { background: var(--live); }
 #env-result { scroll-margin-top: 12px; }
 /* 评分卡底下折叠着的“扣分规则”：左边扣几分，右边是什么情况 */
@@ -2281,7 +2281,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     return `<li>${when}<span class="delta ${cls}">${head}</span>${why}</li>`;
   }
   // 扣分规则（state.risk_rules，后台按实际扣分的那张表给的）：每个信号扣几分，哪些只提醒不扣分。折叠着，展开状态重画时保持
-  let rulesOpen = false;
+  let rulesOpen = false, passedOpen = false;  // “扣分规则”“已通过”展开着没有（页面定时重画时保持）
+  document.addEventListener("toggle", (e) => { if (e.target.classList && e.target.classList.contains("env-passed")) passedOpen = e.target.open; }, true);
   document.addEventListener("toggle", (e) => { if (e.target.classList && e.target.classList.contains("score-rules")) rulesOpen = e.target.open; }, true);
   function scoreRulesHtml(st) {
     const rr = st.risk_rules;
@@ -2336,12 +2337,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       const level = r.hits.reduce((m, x) => LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m, "ok");
       const hasIssue = r.hits.some((x) => x.level === "bad" || x.level === "warn" || (x.level === "info" && x.points));
       const body = r.hits.length ? r.hits.map((x) => `<div>${esc(x.text)}${ptsChip(x)}${x.advice ? `<span class="advice">${esc(x.advice)}</span>` : ""}</div>`).join("") : r.ok;
-      const svcNote = r.key === "service" && r.hits.length && r.hits.every((x) => x.notice)
-        ? `<div class="hint" style="margin-top:4px">Claude 服务的状况是 Anthropic 那边的，不是本机环境的问题，所以不影响上面的环境评分</div>` : "";
-      const html = `<dt>${r.title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}${svcNote}</span></dd>`;
+      const html = `<dt>${r.title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}</span></dd>`;
       if (hasIssue) flagged.push(html); else passed.push(html);
     }
-    const passedHtml = passed.length ? `<details class="env-passed"><summary>已通过 ${passed.length} 项检查</summary><dl class="kv">${passed.join("")}</dl></details>` : "";
+    const passedHtml = passed.length ? `<details class="env-passed"${passedOpen ? " open" : ""}><summary>已通过 ${passed.length} 项检查</summary><dl class="kv">${passed.join("")}</dl></details>` : "";
     return { flagged: flagged.join(""), passed: passedHtml };
   }
   function exitCard(reg) {
