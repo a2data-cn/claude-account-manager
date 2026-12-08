@@ -487,6 +487,8 @@ details.src[open] summary::before { content: "▾"; }
 .cmd-list small { color: var(--muted); font-size: 11.5px; }
 @media (max-width: 560px) { .cmd-list li { grid-template-columns: 1fr; } }
 .ecard .fix-all { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+/* 一键清理下面“Claude Code 默认开着的”那张卡：说明和清单之间留一点空 */
+.fix-defaults > .hint + .checks { margin-top: 10px; }
 .eico { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); flex: none; }
 .eico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .daybars { display: block; max-width: 100%; height: auto; }
@@ -530,13 +532,17 @@ details.src[open] summary::before { content: "▾"; }
 .score-log details ol { margin-top: 10px; }
 .score-log > .hint { margin: 0; font-size: 12px; line-height: 1.55; }
 .score-log > ol + .hint, .score-log > details + .hint { margin-top: 12px; }
-.env-passed { margin-top: 10px; border-top: 1px solid var(--track); padding-top: 8px; }
-.env-passed summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 500; }
+/* 折叠着的“已通过”：在圆环那一行下面，占满整张卡。不要放进 .score-row：它在里面自己占一格的话，
+   一点开就把圆环那一列撑满，右边被挤成一个字一行 */
+.env-passed { margin-top: 14px; border-top: 1px solid var(--track); padding-top: 10px; }
+.env-passed summary { cursor: pointer; color: var(--muted); font-size: 12.5px; font-weight: 500; }
 .env-passed summary:hover { color: var(--ink); }
-.env-passed .kv { margin-top: 8px; }
-/* 评分卡右边：有问题的几项和折叠着的“已通过”包在同一个格子里（各占一格的话，一点开就把圆环那一列撑满，右边被挤成一个字一行） */
-.score-items { min-width: 0; }
-.env-passed .dot.ok { background: var(--live); }
+.env-passed summary .n { font-weight: 400; }
+.env-passed .kv { margin-top: 10px; }
+/* 没有要处理的项时，圆环右边一句话 */
+.score-none { margin: 0; align-self: center; color: var(--muted); font-size: 13px; line-height: 1.55; }
+/* “已通过”展开时评分卡很高：左边的“分数变化”卡不跟着拉长，留它本来的高度 */
+.cards.env:has(.env-passed[open]) > .c-log { align-self: start; }
 #env-result { scroll-margin-top: 12px; }
 /* 评分卡底下折叠着的“扣分规则”：左边扣几分，右边是什么情况 */
 .score-rules { margin-top: 10px; font-size: 12.5px; }
@@ -1962,13 +1968,13 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const close = `<button class="btn quiet" data-act="env-fix-close"${dis}>收起</button>`;
     if (envFixRes) {
       const r = envFixRes;
-      const lines = [...(r.done || []).map((t) => ({ level: "ok", text: "已处理：" + t })),
+      const lines = [...(r.done || []).map((t) => ({ level: "ok", text: (r.only === "defaults" ? "" : "已处理：") + t })),
         ...(r.skipped || []).map((t) => ({ level: "info", text: "先跳过（有 claude 在运行，等它们退出再清理一次）：" + t })),
         ...(r.failed || []).map((x) => ({ level: "bad", text: `${x.text}：${x.error}` })),
         ...(r.next || []).map((t) => ({ level: "warn", text: t })),
         ...(r.restored || []).map((t) => ({ level: "ok", text: "改回去了：" + t })),
         ...(r.notes || []).map((t) => ({ level: "info", text: t }))];
-      const head = r.restored ? "已撤销上次清理" : "一键清理完成";
+      const head = r.restored ? "已撤销上次清理" : r.only === "defaults" ? "Claude Code 默认开着的 · 已关掉" : "一键清理完成";
       return `<div class="cards check-groups"><div class="panel ecard wide"><h3>${esc(head)}</h3>${rows(lines)}${purgeHtml()}
         ${r.backup && !r.restored ? `<p class="hint">改之前的样子备份在 ${esc(r.backup)}，点“撤销上次清理”或运行 cam env fix --undo 改回去。</p>` : ""}
         <div class="sec-acts">${close}</div></div></div>`;
@@ -1983,12 +1989,18 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     // 要管理员权限的几项（Windows 系统环境变量、托管设置、所有用户共用的 PowerShell 配置）：最后一起做，只弹一次确认
     const nAdmin = [...f.fix, ...(envFixAll ? opt : [])].filter((x) => x.admin).length;
     const uac = nAdmin ? `<p class="hint">有 ${nAdmin} 项要管理员权限：点“确认清理”后 Windows 会弹一次“是否允许此应用对你的设备进行更改”，点“是”。点“否”的话只是这几项不改，别的照常清理。</p>` : "";
+    // “Claude Code 默认开着的”几样（老版本后台不带）：不属于清理，单独一张卡、单独一个按钮，只关标着“可以一键关”的
+    const defs = f.defaults || [], nDef = defs.filter((x) => x.fixable).length;
+    const defCard = defs.length ? `<div class="panel ecard wide fix-defaults"><h3>Claude Code 默认开着的 <span class="chip">不算分</span></h3>
+      <p class="hint">不是问题，和登录、切号没关系；知道有这回事就行，想关的可以关。和上面的清理分开做，点上面的“确认清理”不会动这几项。</p>
+      <ul class="checks">${defs.map((x) => `<li class="${x.on === false ? "ok" : "info"}"><span class="mark">${x.on === false ? "已关" : x.on ? "开着" : "说明"}</span><span class="v">${esc(x.text)}${x.fixable ? ` <span class="chip">可以一键关</span>` : ""}${x.advice ? `<span class="advice">→ ${esc(x.advice)}</span>` : ""}</span></li>`).join("")}</ul>
+      ${nDef ? `<div class="sec-acts"><button class="btn" data-act="env-fix-defaults"${dis} title="只把标着“可以一键关”的写进 Claude Code 的 settings.json，不做上面的清理；改之前先备份，能撤销">${envFixBusy ? "正在处理…" : `关掉标着“可以一键关”的 ${nDef} 项（先备份）`}</button></div>` : ""}</div>` : "";
     return `<div class="cards check-groups"><div class="panel ecard wide"><h3>一键清理 · 本机 Claude Code 的配置</h3>
       <p class="hint">第三方中转、API Key 这类设置在哪、装了几份、版本、缓存。只提示，不打分；点“确认清理”才改，改之前都备份，能撤销。</p>
       ${f.fix.length ? `<h4>可以一键清理的（${f.fix.length} 项）</h4>${rows(f.fix)}` : `<p>✓ 没有第三方中转这类要清理的。</p>`}
       ${optHtml}
       ${f.manual.length ? `<h4>要你自己处理的（${f.manual.length} 项）</h4>${rows(f.manual)}` : ""}${slow}${uac}
-      <div class="sec-acts"><span class="purge-acts">${purge ? `<button class="btn quiet danger" data-act="purge-ask"${dis} title="把整个 Claude Code 配置移到备份目录，相当于重装，别处的中转设置也一起清掉；会先列出来再确认">彻底清理…</button>` : ""}${purge && purge.restore_at ? `<button class="btn quiet" data-act="purge-restore"${dis} title="把上一次彻底清理移走的配置放回去">恢复彻底清理前的样子（${esc(ago(purge.restore_at))}）</button>` : ""}${purge && purge.backups && purge.backups.count ? `<button class="btn quiet danger" data-act="purge-drop-only"${dis} title="把以前彻底清理留下的备份删掉，腾出空间；删了恢复不了">删除备份（${esc(purge.backups.count)} 份，${esc(purge.backups.size)}）…</button>` : ""}</span>${close}${undo}${go}</div>${purgeHtml()}</div></div>`;
+      <div class="sec-acts"><span class="purge-acts">${purge ? `<button class="btn quiet danger" data-act="purge-ask"${dis} title="把整个 Claude Code 配置移到备份目录，相当于重装，别处的中转设置也一起清掉；会先列出来再确认">彻底清理…</button>` : ""}${purge && purge.restore_at ? `<button class="btn quiet" data-act="purge-restore"${dis} title="把上一次彻底清理移走的配置放回去">恢复彻底清理前的样子（${esc(ago(purge.restore_at))}）</button>` : ""}${purge && purge.backups && purge.backups.count ? `<button class="btn quiet danger" data-act="purge-drop-only"${dis} title="把以前彻底清理留下的备份删掉，腾出空间；删了恢复不了">删除备份（${esc(purge.backups.count)} 份，${esc(purge.backups.size)}）…</button>` : ""}</span>${close}${undo}${go}</div>${purgeHtml()}</div>${defCard}</div>`;
   }
   // 面板自己的确认框（和“移除账号”“切换账号”一个样子），不用浏览器自带的 confirm。点“确定”得 true，取消 / Esc 得 false
   function askConfirm({ title, body, ok = "确定", danger = false, html = false }) {
@@ -2203,8 +2215,9 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     let reload = false;
     try {
       envFixRes = await api("POST", "/api/env-fix", body);
+      if (body.only) envFixRes.only = body.only;
       envFix = null;
-      toast(body.undo ? "已撤销上次清理" : (envFixRes.failed || []).length ? "有几项没清理成功，看下面的说明" : "清理完成");
+      toast(body.undo ? "已撤销上次清理" : (envFixRes.failed || []).length ? (body.only ? "有几项没关成，看下面的说明" : "有几项没清理成功，看下面的说明") : body.only ? "已关掉" : "清理完成");
       if (checkup) checkup = null;  // 体检结果过时了，收起来，要看再点一次
     } catch (err) { toast(err.message, true); reload = !body.undo; }
     finally { envFixBusy = false; render(); }
@@ -2332,16 +2345,17 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const other = risks.filter((r) => !used.has(r));
     if (other.length) rows.push({ key: "other", title: "其它", hits: other, ok: "" });
     const flagged = [], passed = [];
+    let noted = 0;  // 没扣分、但带着一条提醒的有几项
     for (const r of rows) {
       if (!r.hits.length && !r.ok) continue;
       const level = r.hits.reduce((m, x) => LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m, "ok");
       const hasIssue = r.hits.some((x) => x.level === "bad" || x.level === "warn" || (x.level === "info" && x.points));
       const body = r.hits.length ? r.hits.map((x) => `<div>${esc(x.text)}${ptsChip(x)}${x.advice ? `<span class="advice">${esc(x.advice)}</span>` : ""}</div>`).join("") : r.ok;
       const html = `<dt>${r.title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}</span></dd>`;
-      if (hasIssue) flagged.push(html); else passed.push(html);
+      if (hasIssue) flagged.push(html); else { passed.push(html); if (r.hits.length) noted++; }
     }
-    const passedHtml = passed.length ? `<details class="env-passed"${passedOpen ? " open" : ""}><summary>已通过 ${passed.length} 项检查</summary><dl class="kv">${passed.join("")}</dl></details>` : "";
-    return { flagged: flagged.join(""), passed: passedHtml };
+    const passedHtml = passed.length ? `<details class="env-passed"${passedOpen ? " open" : ""}><summary>已通过 ${passed.length} 项检查${noted ? `<span class="n">，其中 ${noted} 项带提醒（不扣分）</span>` : ""}</summary><dl class="kv">${passed.join("")}</dl></details>` : "";
+    return { flagged: flagged.join(""), passed: passedHtml, noted };
   }
   function exitCard(reg) {
     const h3 = (extra) => `<h3><span class="eico"><svg><use href="#i-globe"/></svg></span>出口 IP${extra || ""}</h3>`;
@@ -2377,14 +2391,16 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <circle class="rf" cx="46" cy="46" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - pct / 100)).toFixed(2)}"/>
       <text x="46" y="41" text-anchor="middle" dominant-baseline="central">${has ? esc(sc.score) : "–"}</text>
       <text class="lab" x="46" y="61" text-anchor="middle" dominant-baseline="central">${has ? esc(sc.label.split("，")[0]) : "还没检测"}</text></svg></div>`;
-    const rows = has ? (() => { const er = envRows(st); return `<div class="score-items"><dl class="kv">${er.flagged}</dl>${er.passed}</div>`; })()
+    const er = has ? envRows(st) : null;
+    const rows = has ? (er.flagged ? `<dl class="kv">${er.flagged}</dl>`
+        : `<p class="score-none">没有要处理的问题。${er.passed ? `${er.noted ? `有 ${er.noted} 项提醒（不扣分），` : ""}每一项的结果点开下面的“已通过”看。` : ""}</p>`)
       : `<p class="hint" style="margin:0">检测过一次后这里按项列出：出口地区、IP 深度分析、泄漏探测（UDP / DNS / DoH）、网络诊断（延迟 / MTU / TTL / TLS / 代理头）、代理 / VPN、本机环境（时区 / 语言 / 键盘 / 会话）、安全、Claude 服务。有问题的列在上面，已通过的收起来。</p>`;
     // 圆环下面一句合计：共扣几分、几项（旧版后台不带 points 和 risk_log，不写）
     const lost = (st.risks || []).filter((x) => x.points > 0), total = lost.reduce((n, x) => n + x.points, 0);
     const sum = has && st.risk_log
       ? `<div class="score-sum"><b>${total ? `共扣 ${esc(total)} 分` : "没有扣分项"}</b>${total ? `${lost.length} 项` : ""}<span class="lbl">${esc(sc.label)}</span></div>` : "";
     return `<div class="panel ecard c-score"><h3><span class="eico"><svg><use href="#i-shield"/></svg></span>环境评分 <span class="chip">只提醒，不拦任何操作</span></h3>
-      <div class="score-row"><div class="score-side">${ring}${sum}</div>${rows}</div>
+      <div class="score-row"><div class="score-side">${ring}${sum}</div>${rows}</div>${er ? er.passed : ""}
       <p class="hint">100 分起扣，每条后面标着扣几分；90 以上低风险，70–89 有风险，70 以下高风险。${has ? esc(sc.advice) : ""}</p>
       ${scoreRulesHtml(st)}</div>`;
   }
@@ -3975,6 +3991,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (e.target.closest("[data-act=env-fix-go]")) { runEnvFix({ apply: true, optional: envFixAll, digest: envFix && envFix.digest, digest_optional: envFix && envFix.digest_optional }); return; }
     if (e.target.closest("[data-act=env-fix-all]")) { envFixAll = e.target.closest("[data-act=env-fix-all]").checked; render(); return; }
     if (e.target.closest("[data-act=env-fix-undo]")) { runEnvFix({ undo: true }); return; }
+    if (e.target.closest("[data-act=env-fix-defaults]")) { runEnvFix({ apply: true, only: "defaults", digest_defaults: envFix && envFix.digest_defaults }); return; }
     if (e.target.closest("[data-act=purge-ask]")) { purgeAsk = true; purgeRes = null; purgeDrop = false; purgeNoBackup = false; loadPurge(); return; }
     if (e.target.closest("[data-act=purge-cancel]")) { purgeAsk = false; render(); return; }
     if (e.target.closest("[data-act=purge-drop]")) { purgeDrop = e.target.closest("[data-act=purge-drop]").checked; render(); return; }

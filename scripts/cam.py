@@ -6587,7 +6587,8 @@ def make_handler(store, token):
                     return self._send(200, env_plan_view(store, env_fix_plan(latest, auto_install=False)))
                 if method == "POST" and parts == ["env-fix"]:
                     # {"apply": true, "digest", "force"?, "optional"?}：当场重新算一遍要改什么（不信请求里的），和面板上确认过的那份
-                    # （digest）不一样就不改，让人重新看；{"undo": true} 撤销上一次
+                    # （digest）不一样就不改，让人重新看；{"apply": true, "only": "defaults", "digest_defaults"}：只关默认开着的那几项；
+                    # {"undo": true} 撤销上一次
                     b = self._body()
                     if b.get("undo"):
                         return self._send(200, env_fix_undo(store))
@@ -6595,6 +6596,10 @@ def make_handler(store, token):
                         raise CamError("要改请带 apply: true")
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                     plan = env_fix_plan(None if (q.get("offline") or [""])[0] else _quiet(latest_claude_version)[0], auto_install=False)
+                    if b.get("only") == "defaults":  # 只关“Claude Code 默认开着的”里能关的几项，不做清理
+                        if b.get("digest_defaults") != plan["digest_defaults"]:
+                            raise CamError("要改的东西和你刚才看到的不一样了（有人改了配置），重新点一次“一键清理”看清单")
+                        return self._send(200, env_fix_apply(store, plan, only="defaults"))
                     if b.get("digest") != plan["digest"] or (b.get("optional") is True and b.get("digest_optional") != plan["digest_optional"]):
                         raise CamError("要改的东西和你刚才看到的不一样了（比如刚查到新版本、有人改了配置），重新点一次“一键清理”看清单")
                     res = env_fix_apply(store, plan, force=bool(b.get("force")), optional=b.get("optional") is True)
@@ -9013,8 +9018,113 @@ def cache_finding():
                      "和 cam env clean 一样，会话记录、设置不动（可选，默认不清）", {"type": "cache", "paths": cache}, True)]
 
 
+# ---- Claude Code 默认开着的几样：不是问题、不算分，和登录也没关系。列出来让人知道有这回事、这台电脑上现在开着没有、想关怎么关。
+# 设置名和判断都对着 Claude Code 2.1.337 的程序核过（设置说明里的原话、读环境变量的那几行），以后的版本改了名字这里要跟着改；
+# 核不到的不写。能用一个官方设置关掉的两样（起草反馈、使用数据上报）可以替人写进用户的 settings.json：
+# cam env fix --defaults，和“一键清理”分开做、改前备份、--undo 能撤销；别的只说明
+def _env_flag_on(name, value):
+    """这个环境变量算不算“设了”，照 Claude Code 自己的判断：DISABLE_TELEMETRY、CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+    只要不是空的就算；别的（DO_NOT_TRACK、DISABLE_AUTOUPDATER 这类）写成 0 / false / no / off 不算。"""
+    v = "" if value is None or value is False else "1" if value is True else str(value).strip()
+    if name in ("DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
+        return bool(v)
+    return bool(v) and v.lower() not in ("0", "false", "no", "off")
+
+
+def default_findings():
+    """Claude Code 默认开着的几样，这台电脑上的情况：[{"key", "on", "text", "advice", "fix", "done"}]。
+    on：True 开着，False 已经关了，None 没有开关（只是说明）。fix：cam 能替人关的才有（往用户的 settings.json 写一项），
+    done 是关完之后说的那句。只看托管设置和用户的 settings.json（各个项目自己的设置这里看不到）、当前进程带的环境变量。"""
+    cfg = claude_config_dir()
+    user = os.path.join(cfg, "settings.json")
+    layers, writable = [], os.path.isdir(cfg)  # [(写在哪, 是不是托管设置, 内容)]，托管的优先级高，排前面
+    for path, managed in [(p, True) for p in managed_settings_paths()] + [(user, False)]:
+        if not os.path.isfile(path):
+            continue
+        try:
+            st = read_json(path, {})
+        except CamError:
+            writable = writable and managed  # 用户的 settings.json 写坏了：不往里写（“一键清理”那边会报）
+            continue
+        if isinstance(st, dict):
+            layers.append((f"系统级托管设置 {path}" if managed else short_path(path), managed, st))
+    try:
+        cj = read_json(claude_json_file(), {}) or {}
+    except CamError:
+        cj = {}
+    cj = cj if isinstance(cj, dict) else {}
+
+    def setting(key):
+        """这一项设置最后算数的是哪一层的：(值, 写在哪, 是不是托管设置)；都没写是 (None, "", False)。"""
+        return next(((st[key], who, managed) for who, managed, st in layers if key in st), (None, "", False))
+
+    def env_hit(*names):
+        """这几个环境变量有没有哪个设了：先看 settings 的 env，再看当前进程带的。(变量名, "在哪里") 或 None。"""
+        for who, _, st in layers:
+            env = st.get("env") if isinstance(st.get("env"), dict) else {}
+            for n in names:
+                if _env_flag_on(n, env.get(n)):
+                    return n, f"{who} 的 env 里"
+        return next(((n, "当前环境变量里") for n in names if _env_flag_on(n, os.environ.get(n))), None)
+
+    out = []
+
+    def add(key, on, text, advice="", fix=None, done=""):
+        out.append({"key": key, "on": on, "level": "info", "text": text, "advice": advice, "fix": fix if writable else None, "done": done})
+
+    def set_fix(key, value, env=False):
+        return {"type": "json_set", "path": user, "env": env, "key": key, "value": value}
+
+    # 1. 起草反馈。程序里的原话：Drafts live only on this machine and are never sent without you. Unsent drafts expire after 30 days.
+    v, who, managed = setting("feedbackDrafts")
+    if v == "off":
+        add("feedback", False, f"替你起草反馈（Claude-drafted feedback）：已经关了，{who} 里 feedbackDrafts 是 off")
+    else:
+        add("feedback", True, "Claude Code 会替你起草反馈报告（Claude-drafted feedback）：草稿只存在这台电脑上，你点了发送才会发给 Anthropic，30 天没发的自动过期",
+            f"这一项是 {who} 定的，要管理员改" if managed else
+            "不想让它起草：在 Claude Code 里输入 /config，把 Claude-drafted feedback 关掉；让 cam 关的话，是把 settings.json 里的 feedbackDrafts 设成 off",
+            None if managed else set_fix("feedbackDrafts", "off"), f"关掉了替你起草反馈：{short_path(user)} 里 feedbackDrafts 设成了 off")
+    # 2. 使用数据上报。DISABLE_TELEMETRY / DO_NOT_TRACK 设了以后功能开关也不再从服务器取，远程发起的会话接不了（程序里的提示原话）
+    hit = env_hit("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DO_NOT_TRACK")
+    if hit:
+        add("telemetry", False, f"使用数据上报（遥测）：已经关了，{hit[1]}设了 {hit[0]}")
+    else:
+        add("telemetry", True, "Claude Code 默认向 Anthropic 上报使用数据（遥测）",
+            "想关掉：设环境变量 DISABLE_TELEMETRY=1；让 cam 关的话，是写进 settings.json 的 env 里。连带影响：关掉后功能开关也不再从服务器取，"
+            "从别的设备远程发起、在这台电脑上跑的会话可能接不了，在意这个就留着",
+            set_fix("DISABLE_TELEMETRY", "1", env=True), f"关掉了使用数据上报：{short_path(user)} 的 env 里加了 DISABLE_TELEMETRY=1")
+    # 3. 自动更新：只说明。关的办法有，但版本会停在旧的，不替人关
+    hit = env_hit("DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
+    if not hit and cj.get("autoUpdates") is False and (cj.get("installMethod") != "native" or cj.get("autoUpdatesProtectedForNative") is not True):
+        hit = ("autoUpdates=false", f"{short_path(claude_json_file())} 里")
+    if hit:
+        add("update", False, f"自动更新：已经关了，{hit[1]}设了 {hit[0]}，版本会一直停在现在这个")
+    else:
+        add("update", True, "Claude Code 会自己更新到新版本" + ("（现在跟的是 stable 稳定通道）" if setting("autoUpdatesChannel")[0] == "stable" else ""),
+            "一般留着。想晚一点再拿到新版本：settings.json 里把 autoUpdatesChannel 设成 stable；完全关掉是环境变量 DISABLE_AUTOUPDATER=1，"
+            "版本会一直停在旧的，不建议")
+    # 4. 自动压缩上下文：只说明。设置说明原话：Automatically compact conversation when context fills
+    hit = env_hit("DISABLE_COMPACT", "DISABLE_AUTO_COMPACT")
+    v, who, _ = setting("autoCompactEnabled")
+    if not hit and v is False:
+        hit = ("autoCompactEnabled=false", f"{who} 里")
+    if not hit and v is None and cj.get("autoCompactEnabled") is False:  # 老版本存在 ~/.claude.json 里的
+        hit = ("autoCompactEnabled=false", f"{short_path(claude_json_file())} 里")
+    if hit:
+        add("compact", False, f"自动压缩上下文（Auto-compact）：已经关了，{hit[1]}设了 {hit[0]}")
+    else:
+        add("compact", True, "对话快把上下文占满时，Claude Code 会自动压缩前面的内容（Auto-compact）：压缩之后，早先的细节只剩一份摘要",
+            "为的是长对话能接着聊，一般留着。想自己决定什么时候压缩：在 Claude Code 里输入 /config 关掉 Auto-compact，需要时手动输入 /compact")
+    # 5. 小模型：没有开关，只说明。工具说明原话：using a small fast model；钩子说明：If not specified, uses the default small fast model
+    add("smallmodel", None, "有些小任务用的不是你选的主模型，是一个小而快的模型：WebFetch 读网页内容、prompt 类型的钩子默认都是",
+        "这是本来的设计，不是把你的对话悄悄降级；主对话现在用哪个模型，在 Claude Code 里输入 /model 看。"
+        "另外，启动时加 --fallback-model 可以指定主模型繁忙时换用哪个备用模型")
+    return out
+
+
 def env_fix_plan(latest=None, with_cache=True, auto_install=True):
     """一键清理要做什么：{"fix": [默认就改的], "optional": [官方支持的用法、缓存，勾上才改], "manual": [要人自己处理的],
+    "defaults": [Claude Code 默认开着的几样，见 default_findings；不属于清理，单独做],
     "live": [当前进程里还带着的变量], "running": 在跑的 claude 数（查不出来是 None，当作有）, "digest": 清单的指纹}。
     每条 {"level", "text", "advice", "fix", "optional"}，fix 是怎么改（不含任何值）。auto_install 见 install_findings。"""
     items, live = env_findings()
@@ -9025,6 +9135,8 @@ def env_fix_plan(latest=None, with_cache=True, auto_install=True):
             "manual": [i for i in items if not i["fix"] and i["level"] != "ok"],
             "live": live, "running": None if isinstance(procs, ProcsUnknown) else len(procs)}
     plan["digest"], plan["digest_optional"] = env_plan_digest(plan["fix"]), env_plan_digest(plan["optional"])
+    plan["defaults"] = default_findings()
+    plan["digest_defaults"] = env_plan_digest([f for f in plan["defaults"] if f["fix"]])
     return plan
 
 
@@ -9293,8 +9405,8 @@ def _sha(data):
 ENV_FIX_KEEP = 10  # 一键清理的备份留最近几次（里面有整份配置文件，可能带着别的密钥，不一直攒着）
 
 
-def env_fix_apply(store, plan, force=False, optional=False):
-    """按 env_fix_plan 的结果改，同一时间只让一个清理在跑。
+def env_fix_apply(store, plan, force=False, optional=False, only=None):
+    """按 env_fix_plan 的结果改，同一时间只让一个清理在跑。only="defaults"：不清理，只把“Claude Code 默认开着的”里能关的几项关掉。
 
     改之前把要动的文件原样存进 cam 的 env-backups/时间-fix/（只有自己能读），清单 manifest.json 每做完一步就写一次
     （中途断电、被结束也撤销得了）：文件记改完后的指纹和改了哪几处（去掉的键和原值、加了标记的行），环境变量记原值；
@@ -9305,12 +9417,12 @@ def env_fix_apply(store, plan, force=False, optional=False):
     if not lock.try_acquire():
         raise CamError("另一个一键清理正在进行，等它做完再试")
     try:
-        return _env_fix_apply(store, plan, force, optional)
+        return _env_fix_apply(store, plan, force, optional, only)
     finally:
         lock.release()
 
 
-def _env_fix_apply(store, plan, force, optional):
+def _env_fix_apply(store, plan, force, optional, only=None):
     # 目录名带到微秒：一秒里清理两次也各是各的备份（同名的话后一次会盖掉前一次的清单，前一次就撤销不了了）
     bdir = os.path.join(store.root, "env-backups", dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-fix")
     os.makedirs(bdir)
@@ -9333,14 +9445,18 @@ def _env_fix_apply(store, plan, force, optional):
         if not IS_WIN:
             os.chmod(os.path.join(bdir, saved), 0o600)
         item = {"type": "file", "path": real, "saved": saved, "before": _sha(data)}
+        if data is None:
+            item["absent"] = True  # 改之前没有这个文件：撤销时删掉，不留一个空文件
         manifest["items"].append(item)
         save()
         return item
 
-    todo = plan["fix"] + (plan.get("optional") or [] if optional else [])
+    todo = [f for f in plan.get("defaults") or [] if f["fix"]] if only == "defaults" else \
+        plan["fix"] + (plan.get("optional") or [] if optional else [])
+    said = lambda f: f.get("done") or f["text"]  # noqa: E731  做完之后说的那句
     by_file = {}
     for f in todo:
-        if f["fix"]["type"] in ("json_key", "comment"):
+        if f["fix"]["type"] in ("json_key", "json_set", "comment"):
             real = os.path.realpath(f["fix"]["path"])
             by_file.setdefault((f["fix"]["type"], real), []).append(f)
     admin_ops, admin_items = [], []  # 要管理员权限的几项：攒到最后一起做，只弹一次确认。[(清单里那一项, 这几条发现)]
@@ -9369,6 +9485,23 @@ def _env_fix_apply(store, plan, force, optional):
                 else:
                     update_json_file(real, mutate)
                 item["changes"] = {"kind": "json", "removed": removed}
+            elif t == "json_set":  # 往里写一项（原来有值就记下原值）；撤销时只在还是这个值的时候改回去
+                was = []
+
+                def mutate(obj, fs=fs, was=was):
+                    was.clear()
+                    for f in fs:
+                        fx = f["fix"]
+                        box = obj.setdefault("env", {}) if fx["env"] else obj
+                        if not isinstance(box, dict):
+                            raise CamError("里面的 env 不是一组键值，没改")
+                        was.append(dict({"env": fx["env"], "key": fx["key"], "value": fx["value"]},
+                                        **({"old": box[fx["key"]]} if fx["key"] in box else {})))
+                        box[fx["key"]] = fx["value"]
+                    return lambda now: all(isinstance(b, dict) and b.get(w["key"]) == w["value"] for w, b in
+                                           ((w, now.get("env") if w["env"] else now) for w in was))
+                update_json_file(real, mutate)
+                item["changes"] = {"kind": "json", "removed": [], "set": was}
             else:
                 text, fmt = read_text_file(real)
                 if text is None:
@@ -9397,12 +9530,12 @@ def _env_fix_apply(store, plan, force, optional):
                 continue
             item["after"] = _sha(read_bytes(real))
             save()
-            done += [f["text"] for f in fs]
+            done += [said(f) for f in fs]
         except (OSError, CamError, UnicodeError) as e:
             failed += [{"text": f["text"], "error": str(e) or type(e).__name__} for f in fs]
     for f in todo:
         t, fx = f["fix"]["type"], f["fix"]
-        if t in ("json_key", "comment"):
+        if t in ("json_key", "json_set", "comment"):
             continue
         if busy and t in ENV_FIX_SLOW:
             skipped.append(f["text"])
@@ -9491,7 +9624,7 @@ def _env_fix_apply(store, plan, force, optional):
         shutil.rmtree(bdir, ignore_errors=True)
     prune_env_fix_backups(store)
     nxt = []
-    if [k for k in plan.get("live") or [] if os.environ.get(k)] and done:
+    if only != "defaults" and [k for k in plan.get("live") or [] if os.environ.get(k)] and done:
         nxt.append("这个终端里还带着旧的设置：新开一个终端再用 claude")
     if plan.get("running") is None or plan.get("running"):
         nxt.append("正在跑的 claude 要退出重开才用新设置" + ("；卸载、升级、清缓存等它们都退出后再运行一次 cam env fix" if skipped else ""))
@@ -9628,16 +9761,30 @@ def _undo_file(bdir, it, collect=False):
     if not it.get("after"):  # 那次这个文件没改成（中途出错）：没东西要撤销，也不能拿旧备份盖掉现在的内容
         return put(None, f"{short_path(path)}（那次没改成，不用撤销）")
     if cur is None or _sha(cur) == it["after"]:
+        if it.get("absent") and not collect:  # 改之前没有这个文件：删掉它，不留一个空文件
+            if cur is not None:
+                os.unlink(path)
+            return short_path(path)
         with open(saved, "rb") as f:
             return put(f.read(), short_path(path))
     if ch.get("kind") == "json":
-        desc = f"{short_path(path)}（文件清理后又改过：只把去掉的几项放回去，你后来的改动留着）"
+        desc = f"{short_path(path)}（文件" + ("之后又改过：只把 cam 写进去的几项改回去" if ch.get("set") else "清理后又改过：只把去掉的几项放回去") + "，你后来的改动留着）"
 
         def mutate(obj):
             for r in ch.get("removed") or []:
                 box = obj.setdefault("env", {}) if r["env"] else obj
                 if isinstance(box, dict) and r["key"] not in box:
                     box[r["key"]] = r["value"]
+            for w in ch.get("set") or []:  # cam 写进去的：还是那个值才动（之后被人改成别的了就留着）
+                box = obj.get("env") if w["env"] else obj
+                if not isinstance(box, dict) or w["key"] not in box or box[w["key"]] != w["value"]:
+                    continue
+                if "old" in w:
+                    box[w["key"]] = w["old"]
+                else:
+                    box.pop(w["key"])
+                    if w["env"] and not box:
+                        obj.pop("env")
         if collect:
             obj = _json_obj(cur, path)
             mutate(obj)
@@ -10518,6 +10665,26 @@ def print_env_plan(plan):
         print(color(f"\n{who}：卸载、升级、清缓存这几项先跳过（确认都退出了可以加 --force 照做），别的照常改", "y"))
 
 
+DEFAULTS_TITLE = "Claude Code 默认开着的"
+DEFAULTS_NOTE = "不是问题，不算分，和登录、切号没关系；知道有这回事就行，想关的可以关"
+
+
+def print_env_defaults(plan, hint=True):
+    """“Claude Code 默认开着的”那一组：每条现在开着没有、想关怎么关。能让 cam 关的标出来，hint 时末尾说一句怎么关。"""
+    items = plan.get("defaults") or []
+    if not items:
+        return
+    print("\n" + color(f"{DEFAULTS_TITLE}（{len(items)} 项：{DEFAULTS_NOTE}）：", "b"))
+    for f in items:
+        mark = color("  [可以一键关]", "y") if f["fix"] else ""
+        print(f"  · {f['text']}{mark}")
+        if f.get("advice"):
+            print(color(f"     → {f['advice']}", "d"))
+    n = sum(1 for f in items if f["fix"])
+    if hint and n:
+        print(color(f"\n标着“可以一键关”的 {n} 项：cam env fix --defaults（只关这几项，不做上面的清理；改前备份，--undo 能改回去）", "d"))
+
+
 def cmd_env_fix(store, args):
     """一键清理本机 Claude Code 的环境：第三方中转、API Key 这类设置，多装的几份，旧版本，缓存。默认只列出来；
     交互终端里问一句再改，--apply 直接改。改之前都备份，--undo 改回去。"""
@@ -10539,7 +10706,34 @@ def cmd_env_fix(store, args):
     if args.check:  # 给安装脚本用：有可以一键清理的就退出码 1
         print(len(plan["fix"]))
         return 1 if plan["fix"] else 0
+    if args.defaults:  # 只管“Claude Code 默认开着的”那一组，不做清理
+        todo = [f for f in plan["defaults"] if f["fix"]]
+        print_env_defaults(plan, hint=False)
+        if not todo:
+            print(color("\n这一组里现在没有能一键关的（已经关了，或者只是说明）", "d"))
+            return 0
+        if not args.apply and not confirm(f"\n把标着“可以一键关”的 {len(todo)} 项关掉吗？改之前会先备份，cam env fix --undo 能改回去"):
+            print(color("\n没有改任何东西。要关就运行 cam env fix --defaults --apply", "y"))
+            return 0
+        res = env_fix_apply(store, plan, only="defaults")
+        print()
+        for x in res["done"]:
+            print(color("✓ ", "g") + x)
+        for x in res["failed"]:
+            print(color("✗ ", "r") + f"{x['text']}：{x['error']}")
+        if res["backup"]:
+            print(color(f"\n改之前的样子备份在 {res['backup']}，要改回去：cam env fix --undo", "d"))
+        for x in res["next"]:
+            print(color("→ ", "y") + x)
+        return 1 if res["failed"] else 0
     print_env_plan(plan)
+    # “Claude Code 默认开着的”那一组放在最后说：清理问完、做完之后（放前面的话“现在清理吗”像是也在问它们）
+    code = _cmd_env_fix_clean(store, args, plan)
+    print_env_defaults({"defaults": default_findings()})  # 重新看一遍：清理可能刚去掉了其中一项的设置（比如 DISABLE_AUTOUPDATER）
+    return code
+
+
+def _cmd_env_fix_clean(store, args, plan):
     if not plan["fix"] and not (args.all and plan.get("optional")):
         if plan.get("optional") and not args.all:
             print(color("\n默认要清理的没有。官方支持的那几项想去掉的话：cam env fix --all", "d"))
@@ -10580,7 +10774,10 @@ def env_plan_view(store, plan):
     undo = next((m.get("at") for _, m in env_fix_backups(store) if not m.get("undone_at")), None)
     return {"fix": [one(f) for f in plan["fix"]], "optional": [one(f) for f in plan.get("optional") or []],
             "manual": [one(f) for f in plan["manual"]], "running": plan["running"], "undo_at": undo,
-            "digest": plan["digest"], "digest_optional": plan["digest_optional"]}
+            "digest": plan["digest"], "digest_optional": plan["digest_optional"],
+            "defaults": [{"key": f["key"], "on": f["on"], "text": f["text"], "advice": f.get("advice") or "", "fixable": bool(f["fix"])}
+                         for f in plan.get("defaults") or []],
+            "digest_defaults": plan.get("digest_defaults") or ""}
 
 
 def cmd_env_clean(store, args):
@@ -16294,6 +16491,8 @@ def main(argv=None):
     e.add_argument("--force", action="store_true", help="有 claude 正在运行时也卸载、升级、清缓存")
     e.add_argument("--undo", action="store_true", help="把上一次一键清理改回去")
     e.add_argument("--all", action="store_true", help="官方支持的用法（API Key、长期令牌、云厂商）也一起清理（默认不动）")
+    e.add_argument("--defaults", action="store_true",
+                   help="不清理，只看“Claude Code 默认开着的”那一组（起草反馈、使用数据上报、自动更新、自动压缩上下文、小模型），能一键关的问一句再关")
     e.add_argument("--offline", action="store_true", help="不联网（不查新版本）")
     e.add_argument("--check", action="store_true", help="只输出能一键清理的项数，有的话退出码 1（给安装脚本用）")
     e.add_argument("--json", action="store_true", help="输出 JSON（不含任何密钥）")

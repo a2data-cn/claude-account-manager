@@ -6325,6 +6325,98 @@ foreach ($dark in @($false, $true)) {{
             d2 = cam.env_fix_plan(None)
         self.assertEqual((d1["digest"], d1["digest_optional"]), (d2["digest"], d2["digest_optional"]))
 
+    def test_env_fix_defaults_group_is_separate_and_undoable(self):
+        """“Claude Code 默认开着的”那一组：只列出来说明，不混进清理的几组；--defaults 只把能关的两项写进用户的 settings.json
+        （别的设置不动），撤销改回去；关了以后有人又改过的留着；已经关了的、管理员定的认得出来。"""
+        cam = self.cam
+        cfg = os.path.join(self.tmp, ".claude")
+        os.makedirs(cfg, exist_ok=True)
+        st_path = os.path.join(cfg, "settings.json")
+        with open(st_path, "w", encoding="utf-8") as f:
+            json.dump({"permissions": {"allow": ["Bash(ls)"]}, "env": {"FOO": "1"}}, f)
+        before = _rb(st_path)
+        managed = os.path.join(self.tmp, "managed-defaults.json")
+        clean = {k: "" for k in ("DISABLE_TELEMETRY", "DO_NOT_TRACK", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER",
+                                 "DISABLE_UPDATES", "DISABLE_COMPACT", "DISABLE_AUTO_COMPACT")}
+        patcher = mock.patch.dict(os.environ, dict(clean, CAM_MANAGED_SETTINGS=managed))  # 托管设置的文件先不建
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        def load():
+            with open(st_path, encoding="utf-8") as f:
+                return json.load(f)
+
+        plan = cam.env_fix_plan(None, with_cache=False)
+        d = {f["key"]: f for f in plan["defaults"]}
+        self.assertEqual(list(d), ["feedback", "telemetry", "update", "compact", "smallmodel"])
+        self.assertEqual([f["on"] for f in d.values()], [True, True, True, True, None])
+        self.assertEqual([k for k in d if d[k]["fix"]], ["feedback", "telemetry"])  # 能替人关的只有这两样
+        self.assertNotIn("json_set", [f["fix"]["type"] for f in plan["fix"] + plan["optional"]])  # 不混进清理的几组
+        view = cam.env_plan_view(cam.Store(), plan)
+        self.assertEqual([x["fixable"] for x in view["defaults"]], [True, True, False, False, False])
+        self.assertNotIn("fix", view["defaults"][0])
+        self.assertEqual(view["digest_defaults"], plan["digest_defaults"])
+        # 只列出来不改
+        code, out = self.run_cam_out("env", "fix", "--offline")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Claude Code 默认开着的", out)
+        self.assertIn("cam env fix --defaults", out)
+        self.assertEqual(_rb(st_path), before)
+        # 关掉：只写那两项，别的原样
+        code, out = self.run_cam_out("env", "fix", "--offline", "--defaults", "--apply")
+        self.assertEqual(code, 0, out)
+        self.assertIn("cam env fix --undo", out)
+        now = load()
+        self.assertEqual(now["feedbackDrafts"], "off")
+        self.assertEqual(now["env"], {"FOO": "1", "DISABLE_TELEMETRY": "1"})
+        self.assertEqual(now["permissions"], {"allow": ["Bash(ls)"]})
+        again = {f["key"]: f for f in cam.default_findings()}
+        self.assertEqual((again["feedback"]["on"], again["telemetry"]["on"]), (False, False))
+        self.assertFalse(any(f["fix"] for f in again.values()))
+        code, out = self.run_cam_out("env", "fix", "--offline", "--defaults", "--apply")  # 没有能关的了：不改、不留备份
+        self.assertEqual(code, 0, out)
+        self.assertIn("没有能一键关的", out)
+        # 没再改过：撤销整份放回
+        r = cam.env_fix_undo(cam.Store())
+        self.assertEqual(r["failed"], [])
+        self.assertEqual(_rb(st_path), before)
+        # 关了之后文件又被改过，其中一项被人改成了别的值：撤销只动还是 cam 写的那个值的，人改的留着
+        res = cam.env_fix_apply(cam.Store(), cam.env_fix_plan(None, with_cache=False), only="defaults")
+        self.assertEqual((res["failed"], len(res["done"])), ([], 2))
+        now = load()
+        now["feedbackDrafts"], now["model"] = "quiet", "opus"
+        with open(st_path, "w", encoding="utf-8") as f:
+            json.dump(now, f)
+        r = cam.env_fix_undo(cam.Store())
+        self.assertEqual(r["failed"], [])
+        self.assertTrue(any("又改过" in x for x in r["restored"]))
+        back = load()
+        self.assertEqual((back["feedbackDrafts"], back["model"]), ("quiet", "opus"))
+        self.assertEqual(back["env"], {"FOO": "1"})  # cam 加的去掉了，原来的还在
+        # 原来没有 settings.json：关的时候建出来，撤销时删掉，不留空文件
+        os.unlink(st_path)
+        res = cam.env_fix_apply(cam.Store(), cam.env_fix_plan(None, with_cache=False), only="defaults")
+        self.assertEqual(res["failed"], [])
+        self.assertEqual(load(), {"feedbackDrafts": "off", "env": {"DISABLE_TELEMETRY": "1"}})
+        self.assertEqual(cam.env_fix_undo(cam.Store())["failed"], [])
+        self.assertFalse(os.path.exists(st_path))
+        # 环境变量里关了的认得出来；写成 0 的不算关
+        with mock.patch.dict(os.environ, {"DO_NOT_TRACK": "1", "DISABLE_AUTOUPDATER": "0", "DISABLE_COMPACT": "true"}):
+            e = {f["key"]: f for f in cam.default_findings()}
+        self.assertEqual((e["telemetry"]["on"], e["update"]["on"], e["compact"]["on"]), (False, True, False))
+        self.assertIsNone(e["telemetry"]["fix"])
+        # 管理员下发的设置定了的：不替人改；settings.json 写坏了：不往里写
+        with open(managed, "w", encoding="utf-8") as f:
+            json.dump({"feedbackDrafts": "notify", "env": {"DISABLE_TELEMETRY": "1"}, "autoCompactEnabled": False}, f)
+        m = {f["key"]: f for f in cam.default_findings()}
+        self.assertEqual((m["feedback"]["on"], m["feedback"]["fix"]), (True, None))
+        self.assertIn("管理员", m["feedback"]["advice"])
+        self.assertEqual((m["telemetry"]["on"], m["compact"]["on"]), (False, False))
+        os.unlink(managed)
+        with open(st_path, "w", encoding="utf-8") as f:
+            f.write("{broken")
+        self.assertFalse(any(f["fix"] for f in cam.default_findings()))
+
     @unittest.skipIf(os.name == "nt", "假的 claude 是 shell 脚本")
     def test_claude_version_card_and_update(self):
         """面板的 Claude Code 版本卡片：装的哪份、什么版本、最新版本（存起来，几个小时内不再联网）；官方装的能一键 claude update。"""
@@ -7049,6 +7141,23 @@ foreach ($dark in @($false, $true)) {{
             self.assertEqual((st, res["failed"]), (200, []))
             self.assertNotEqual(_rb(files["settings"]), before)
             self.assertTrue(call("GET", "/api/env-fix?offline=1")[1]["undo_at"])
+            st, res = call("POST", "/api/env-fix", {"undo": True})
+            self.assertEqual((st, res["failed"]), (200, []))
+            self.assertEqual(_rb(files["settings"]), before)
+            # “Claude Code 默认开着的”单独做：指纹不对不改；对了只写能关的那项，中转设置不动；撤销改回去。
+            # 这套配置的 settings.json 里本来就有 DISABLE_TELEMETRY=1：使用数据上报认成已经关了，能关的只剩起草反馈
+            plan = call("GET", "/api/env-fix?offline=1")[1]
+            self.assertEqual({x["key"]: x["on"] for x in plan["defaults"]}["telemetry"], False)
+            self.assertEqual([x["key"] for x in plan["defaults"] if x["fixable"]], ["feedback"])
+            st, res = call("POST", "/api/env-fix?offline=1", {"apply": True, "only": "defaults", "digest_defaults": "0" * 16})
+            self.assertEqual(st, 400)
+            self.assertEqual(_rb(files["settings"]), before)
+            st, res = call("POST", "/api/env-fix?offline=1", {"apply": True, "only": "defaults", "digest_defaults": plan["digest_defaults"]})
+            self.assertEqual((st, res["failed"], len(res["done"])), (200, [], 1))
+            with open(files["settings"], encoding="utf-8") as f:
+                now = json.load(f)
+            self.assertEqual(now["feedbackDrafts"], "off")
+            self.assertEqual(now["env"]["ANTHROPIC_AUTH_TOKEN"], "SECRET-1")  # 清理那几组的没动
             st, res = call("POST", "/api/env-fix", {"undo": True})
             self.assertEqual((st, res["failed"]), (200, []))
             self.assertEqual(_rb(files["settings"]), before)

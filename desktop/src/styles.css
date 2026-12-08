@@ -474,6 +474,8 @@ details.src[open] summary::before { content: "▾"; }
 .cmd-list small { color: var(--muted); font-size: 11.5px; }
 @media (max-width: 560px) { .cmd-list li { grid-template-columns: 1fr; } }
 .ecard .fix-all { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+/* 一键清理下面“Claude Code 默认开着的”那张卡：说明和清单之间留一点空 */
+.fix-defaults > .hint + .checks { margin-top: 10px; }
 .eico { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); flex: none; }
 .eico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .daybars { display: block; max-width: 100%; height: auto; }
@@ -517,13 +519,17 @@ details.src[open] summary::before { content: "▾"; }
 .score-log details ol { margin-top: 10px; }
 .score-log > .hint { margin: 0; font-size: 12px; line-height: 1.55; }
 .score-log > ol + .hint, .score-log > details + .hint { margin-top: 12px; }
-.env-passed { margin-top: 10px; border-top: 1px solid var(--track); padding-top: 8px; }
-.env-passed summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 500; }
+/* 折叠着的“已通过”：在圆环那一行下面，占满整张卡。不要放进 .score-row：它在里面自己占一格的话，
+   一点开就把圆环那一列撑满，右边被挤成一个字一行 */
+.env-passed { margin-top: 14px; border-top: 1px solid var(--track); padding-top: 10px; }
+.env-passed summary { cursor: pointer; color: var(--muted); font-size: 12.5px; font-weight: 500; }
 .env-passed summary:hover { color: var(--ink); }
-.env-passed .kv { margin-top: 8px; }
-/* 评分卡右边：有问题的几项和折叠着的“已通过”包在同一个格子里（各占一格的话，一点开就把圆环那一列撑满，右边被挤成一个字一行） */
-.score-items { min-width: 0; }
-.env-passed .dot.ok { background: var(--live); }
+.env-passed summary .n { font-weight: 400; }
+.env-passed .kv { margin-top: 10px; }
+/* 没有要处理的项时，圆环右边一句话 */
+.score-none { margin: 0; align-self: center; color: var(--muted); font-size: 13px; line-height: 1.55; }
+/* “已通过”展开时评分卡很高：左边的“分数变化”卡不跟着拉长，留它本来的高度 */
+.cards.env:has(.env-passed[open]) > .c-log { align-self: start; }
 #env-result { scroll-margin-top: 12px; }
 /* 评分卡底下折叠着的“扣分规则”：左边扣几分，右边是什么情况 */
 .score-rules { margin-top: 10px; font-size: 12.5px; }
