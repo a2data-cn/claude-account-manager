@@ -1,5 +1,5 @@
 {
-  "_说明": "note_account_region：账号用过的出口地区。每条 case 从 regions（和 moves：已有的换地区记录，没写就是没有）开始，按 calls 依次记（loc 地区、reg 当时的出口检测结果，可以是 null），expect 是记完以后每个地区的 loc、times、ip、ips、org（没有的字段不写；at / first_at 是当时的时间，不比）。同一地区只留一条、次数累加；ips 是这个地区最近用过的 IP，新的在前、不重复，最多 6 个；老版本只记了 ip 的，当成 ips 的第一个。expect_moves 是记完以后的换地区记录（region_moves，只比 from、to，新的在前）：和上次用的地区（regions 最前面那条）不一样才记一笔，最多留 moves_keep 次；expect_last_at 有的话，是最新那笔的 last_at（上次在原地区的时间）。Python 与 Rust 两边按同一份数据跑。",
+  "_说明": "note_account_region：账号用过的出口地区。每条 case 从 regions（和 moves：已有的换地区记录，没写就是没有）开始，按 calls 依次记（loc 地区、reg 当时的出口检测结果，可以是 null），expect 是记完以后每个地区的 loc、times、ip、ips、org（没有的字段不写；at / first_at 是当时的时间，不比）。同一地区只留一条、次数累加；ips 是这个地区最近用过的 IP，新的在前、不重复，最多 6 个；老版本只记了 ip 的，当成 ips 的第一个。expect_moves 是记完以后的换地区记录（region_moves，只比 from、to，新的在前）：和上次用的地区（regions 最前面那条）不一样才记一笔，最多留 moves_keep 次；expect_last_at 有的话，是最新那笔的 last_at（上次在原地区的时间）。Python 与 Rust 两边按同一份数据跑。 recent 是 account_recent_regions：账号最近 7 天用过的出口地区（环境评分的“当前账号多地区”和环境页“各账号”卡用）。regions 里的 $h1、$d6、$d8 分别换成 1 小时前、6 天前、8 天前；expect_locs 是窗口里的地区（按记的顺序，最近用的在前），expect_last_at 是最近一次的时间（没有是 null）。",
   "keys": [
     "loc",
     "times",
@@ -579,5 +579,106 @@
       ]
     }
   ],
-  "moves_keep": 20
+  "moves_keep": 20,
+  "recent_days": 7,
+  "recent": [
+    {
+      "name": "没有记录",
+      "regions": [],
+      "expect_locs": [],
+      "expect_last_at": null
+    },
+    {
+      "name": "没有 regions 这一项",
+      "expect_locs": [],
+      "expect_last_at": null
+    },
+    {
+      "name": "只在一个地区用过",
+      "regions": [
+        {
+          "loc": "US",
+          "at": "$h1",
+          "times": 3
+        }
+      ],
+      "expect_locs": [
+        "US"
+      ],
+      "expect_last_at": "$h1"
+    },
+    {
+      "name": "7 天内两个地区：都算，最近用的在前",
+      "regions": [
+        {
+          "loc": "SG",
+          "at": "$h1"
+        },
+        {
+          "loc": "US",
+          "at": "$d6"
+        }
+      ],
+      "expect_locs": [
+        "SG",
+        "US"
+      ],
+      "expect_last_at": "$h1"
+    },
+    {
+      "name": "超过 7 天的不算",
+      "regions": [
+        {
+          "loc": "US",
+          "at": "$d6"
+        },
+        {
+          "loc": "JP",
+          "at": "$d8"
+        }
+      ],
+      "expect_locs": [
+        "US"
+      ],
+      "expect_last_at": "$d6"
+    },
+    {
+      "name": "都超过 7 天：没有",
+      "regions": [
+        {
+          "loc": "JP",
+          "at": "$d8"
+        }
+      ],
+      "expect_locs": [],
+      "expect_last_at": null
+    },
+    {
+      "name": "没有地区代码、时间看不懂的不算",
+      "regions": [
+        {
+          "loc": "",
+          "at": "$h1"
+        },
+        {
+          "at": "$h1"
+        },
+        {
+          "loc": "US",
+          "at": "不是时间"
+        },
+        {
+          "loc": "DE"
+        },
+        {
+          "loc": "GB",
+          "at": "$d6"
+        }
+      ],
+      "expect_locs": [
+        "GB"
+      ],
+      "expect_last_at": "$d6"
+    }
+  ]
 }

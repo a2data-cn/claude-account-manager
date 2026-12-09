@@ -626,6 +626,103 @@ fn old_session_writing_back_refreshed_token_is_verified_by_profile() {
     assert_eq!(e.data()["active"]["claude_code"], json!(a));
 }
 
+/// 当前登录的号也移得掉：退出它在 Claude Code 里的登录再移除，不用先切到别的号（号已经失效、有会话在跑切不走时就靠这个）。
+/// 凭据和退出前的登录都在备份目录里；别的号、~/.claude.json 别的内容不动。与 cam.py 的同名测试一致。
+#[test]
+fn remove_current_account_logs_out_first() {
+    let e = Env::new();
+    let (a, b) = e.two_accounts(later()); // 当前登录是 B
+    let store = Store::new();
+    // 不说退出登录：照旧不让移除，什么都没动
+    let (code, body) = route(
+        &store,
+        "DELETE",
+        &format!("/api/accounts/{}", b),
+        &json!({}),
+    );
+    assert_eq!(code, 400);
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("cam rm 名字 --logout"));
+    assert_eq!(e.live().0["refreshToken"], "rt-B1");
+    // 这份登录还暂存着等核对：移除时一起丢掉
+    store
+        .save_secret(
+            PENDING_ID,
+            &json!({"claudeAiOauth": {"accessToken": "at-B9", "refreshToken": "rt-B9"}, "candidate": b}),
+        )
+        .unwrap();
+    fake_sessions("11,12");
+    let (code, body) = route(
+        &store,
+        "DELETE",
+        &format!("/api/accounts/{}?logout=1", b),
+        &json!({}),
+    );
+    fake_sessions("");
+    assert_eq!(code, 200, "{}", body);
+    assert_eq!(body["removed"]["logged_out"], true);
+    assert_eq!(body["removed"]["running"], 2);
+    let msg = body["removed"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("退出了它在 Claude Code 里的登录")
+            && msg.contains("还有 2 个 Claude Code 会话开着")
+    );
+    let d = e.data();
+    let ids: Vec<&str> = d["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![a.as_str()]);
+    assert!(d["active"]["claude_code"].is_null());
+    assert!(pending_empty(&store));
+    assert!(!e.creds().exists()); // Claude Code 里的登录退出了
+    let cj = read_json(&e.cj()).unwrap().unwrap();
+    assert!(cj.get("oauthAccount").is_none());
+    let backup = std::fs::read_dir(store.backups_dir())
+        .unwrap()
+        .filter_map(|x| x.ok())
+        .map(|x| x.path())
+        .find(|p| p.to_string_lossy().contains(&format!("removed-{}", b)))
+        .unwrap();
+    let sec = read_json(&backup.join("secret.json")).unwrap().unwrap();
+    assert_eq!(sec["claudeAiOauth"]["refreshToken"], "rt-B1");
+    let live = read_json(&backup.join("credentials.json"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(live["data"]["claudeAiOauth"]["refreshToken"], "rt-B1"); // 退出前的登录
+    assert!(backup.join("account.json").exists() && backup.join("claude.json").exists());
+    assert_eq!(e.secret_rt(&a), "rt-A1"); // 别的号不动
+                                          // 之后切到别的号就能接着用
+    switch_account(&store, &a, true).unwrap();
+    assert_eq!(e.live().0["refreshToken"], "rt-A1");
+    assert_eq!(e.data()["active"]["claude_code"], a.as_str());
+}
+
+/// cam 记着当前是 B，Claude Code 里实际登录的已经是 A：移除 B 时那份登录不动。
+#[test]
+fn remove_with_logout_keeps_a_login_that_is_someone_elses() {
+    let e = Env::new();
+    let (a, b) = e.two_accounts(later());
+    let store = Store::new();
+    e.login("at-A1", "rt-A1", "uuid-A", "a@x.com", later()); // 引擎还没看到
+    assert_eq!(e.data()["active"]["claude_code"], b.as_str());
+    let (code, body) = route(
+        &store,
+        "DELETE",
+        &format!("/api/accounts/{}?logout=1", b),
+        &json!({}),
+    );
+    assert_eq!(code, 200, "{}", body);
+    assert_eq!(body["removed"]["logged_out"], false);
+    assert_eq!(e.live().0["refreshToken"], "rt-A1");
+    assert_eq!(e.data()["active"]["claude_code"], a.as_str());
+    assert_eq!(e.data()["accounts"].as_array().unwrap().len(), 1);
+}
+
 fn pending_empty(store: &Store) -> bool {
     store
         .load_secret(PENDING_ID)

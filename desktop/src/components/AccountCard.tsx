@@ -3,6 +3,7 @@ import { Ico } from "./Icon";
 import { BREAKDOWN, KIND, PLAN, WINDOW_KEYS, WINDOW_MS, WINDOW_NAME, ago, dur, noReset, planTier, resetText, usd, wan } from "../format";
 import { maskMail, usePrefs } from "../prefs";
 import { copyText, shellArg } from "../clipboard";
+import { api } from "../api";
 import { useState } from "react";
 import { PaceCard, PaceSvg, RingBox, SessionLine, expiryLine, quotaRings, verdict, whenShort, type Points } from "./Pace";
 
@@ -144,7 +145,15 @@ export function loginInfo(a: Account) {
   if (n <= 0) return { n, cls: "hot", tile: "登录到期了，要重新登录", text: `已经到期${when ? `（${when}）` : ""}，要重新登录才能用` };
   return { n, cls: n <= LOGIN_SOON_DAYS ? "warn" : "", tile: `登录还剩 ${n} 天`, text: `还剩 ${n} 天${when ? `（${when} 到期）` : ""}` };
 }
-const reloginCmd = (a: Account) => `cam login ${shellArg(a.label || a.id)}`;
+export const reloginCmd = (a: Account) => `cam login ${shellArg(a.label || a.id)}`;
+
+/** 账号被停用时看原因、申诉的地方（要用那个号登录着才看得到）和 Anthropic 帮助中心的说明；和后端的 APPEAL_URL / APPEAL_DOC_URL 一样 */
+const APPEAL_URL = "https://claude.ai/restricted";
+const APPEAL_DOC_URL = "https://support.claude.com/en/articles/8241253-safeguards-warnings-and-appeals";
+/** 用系统浏览器打开官方地址（后端只认 Claude / Anthropic 的 HTTPS 地址）；后端没有这个接口时在新窗口打开 */
+const openOfficial = (url: string) => {
+  api("POST", "/api/open-external", { url }).catch(() => window.open(url, "_blank", "noopener"));
+};
 
 /** “重新登录”：浏览器登录要在终端里跑，点一下复制好命令，按钮上说一声 */
 function ReloginButton({ a, primary }: { a: Account; primary: boolean }) {
@@ -397,7 +406,26 @@ export function AccountDetail({ a, points, desktopApp, busy, onSwitch, onOpen, o
           {issues.map((i) => (
             <li key={i.kind} className={`issue ${i.level}`}>
               <b>{i.text}</b>
-              <span className="advice">{i.advice}</span>
+              {/* 带 steps 的问题（登录已失效、访问被拒绝）：一步步怎么办列成 1、2、3，下面是 Anthropic 的申诉页和说明；别的还是那一句建议 */}
+              {i.steps?.length ? (
+                <>
+                  <ol className="steps">
+                    {i.steps.map((t) => (
+                      <li key={t}>{t.split("cam login 名字").join(maskMail(reloginCmd(a), mask) || reloginCmd(a))}</li>
+                    ))}
+                  </ol>
+                  <span className="issue-links">
+                    <a href={APPEAL_URL} onClick={(e) => (e.preventDefault(), openOfficial(APPEAL_URL))}>
+                      打开申诉页 claude.ai/restricted
+                    </a>
+                    <a href={APPEAL_DOC_URL} onClick={(e) => (e.preventDefault(), openOfficial(APPEAL_DOC_URL))}>
+                      Anthropic 的说明（英文）
+                    </a>
+                  </span>
+                </>
+              ) : (
+                <span className="advice">{i.advice}</span>
+              )}
               {i.detail && <span className="raw">{i.detail}</span>}
             </li>
           ))}

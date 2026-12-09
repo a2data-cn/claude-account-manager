@@ -1675,6 +1675,11 @@ const AUTO_RUN_ADVICE: &str = "钩子会在 Claude Code 的特定时刻自动运
     MCP 服务器用 claude mcp list 查、claude mcp remove 名字 删。只列出来，不扣分。";
 const REMOTE_APP_ADVICE: &str = "远程控制软件开着时，别人拿到设备代码和密码就能连进来，直接用你登录着的 Claude 网页和 Claude Code。不用时退出，\
     别把代码和密码告诉别人；自称客服、要你装远程软件“帮你处理”的，多半是骗子。只列出来，不扣分。";
+/// 评分卡上最多写出几条本机设置，其余只说个数；完整清单在“一键清理”里（只有脚本版有）
+pub const CC_SETTINGS_SHOWN: usize = 3;
+const CC_SETTINGS_ADVICE: &str = "第三方中转、API Key 这类设置会让 Claude Code 不用订阅登录、或者把请求发到别处，切换账号可能看起来不生效；\
+    多装的 claude 容易出现“升级了却没生效”。完整清单在环境页的“一键清理”里（命令行：cam env fix），默认只列出来，\
+    确认了才改。是你自己设的（公司网关、按量计费的 API Key）就不用管。";
 
 /// 一行里的 Claude 密钥（sk-ant-种类[0-3 位数字]-至少 16 个字母数字_-）的种类，从左往右、不重叠。与 cam.py 的 KEY_RE 一致。
 fn key_kinds_in(line: &str) -> Vec<String> {
@@ -2983,6 +2988,28 @@ pub fn default_route_tunnel() -> Option<(String, &'static str)> {
     tunnel_kind(&name, &desc).map(|k| (name, k))
 }
 
+/// 这个账号最近 ACCOUNT_REGION_DAYS 天用过的出口地区：{days, locs: [地区代码，最近用的在前], last_at: 最近一次的时间}。
+/// 环境评分里“当前账号在多个地区用过”和环境页的“各账号”卡用的是这同一份。
+/// 与 cam.py 的 account_recent_regions 一致（tests/shared/account_regions.json 的 recent）。
+pub fn account_recent_regions(acc: &Value, now: chrono::DateTime<chrono::Utc>) -> Value {
+    let cutoff = now - chrono::Duration::days(ACCOUNT_REGION_DAYS);
+    let hits: Vec<&Value> = acc
+        .get("regions")
+        .and_then(|r| r.as_array())
+        .map(|rs| {
+            rs.iter()
+                .filter(|r| s(r, "loc").is_some())
+                .filter(|r| s(r, "at").and_then(parse_time).is_some_and(|t| t >= cutoff))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "days": ACCOUNT_REGION_DAYS,
+        "locs": hits.iter().filter_map(|r| s(r, "loc")).collect::<Vec<_>>(),
+        "last_at": hits.first().and_then(|r| r.get("at")).cloned().unwrap_or(Value::Null),
+    })
+}
+
 /// 记一笔“这个账号在这个出口地区用过”，给风险提示和诊断导出用（每个账号只留最近几个地区）。
 ///
 /// reg 是当时的出口检测结果，有的话把 IP、运营商、城市、IP 类型一起记下；同一地区只留一条，次数累加、首次时间不变。
@@ -3095,7 +3122,7 @@ pub fn region_view(data: &Value) -> Value {
                       "message": "还没有检测过出口地区", "advice": "", "warp": false, "prev_loc": null, "changed_at": null,
                       "org": null, "asn": null, "city": null, "ip_type": null, "reg_loc": null, "reg_loc_name": null,
                       "meta_source": null, "lookup_mode": null, "failed_at": null, "fail_count": 0,
-                      "plain_http": null, "wifi": null, "domains": []});
+                      "plain_http": null, "wifi": null, "cc_settings": null, "domains": []});
     };
     let loc = s(&c, "loc").map(String::from);
     let status = region_status(loc.as_deref());
@@ -3114,6 +3141,8 @@ pub fn region_view(data: &Value) -> Value {
         // 连着的 Wi-Fi：{ssid, security: open / wep / wpa}；有线、没查到是 null
         "wifi": c.get("env").and_then(|e| e.get("wifi")).filter(|w| s(w, "security").is_some())
             .map(|w| json!({"ssid": w.get("ssid"), "security": w.get("security")})),
+        // 本机的 Claude Code 设置里有几项要留意（第三方中转、API Key、多装的 claude）：0 是查了没有，null 是没查（桌面版引擎不查）
+        "cc_settings": c.get("env").and_then(|e| e.get("cc_settings")).and_then(|v| v.get("n")).and_then(|n| n.as_u64()),
         // Claude Code 用的 API、续登录的地址各自看到的出口：[{host, ip, loc, status}]，没问到是 []
         "domains": region_domains(&c).iter().map(|d| {
             let mut d = d.clone();
@@ -3698,6 +3727,49 @@ fn security_items(env: Option<&Value>, env_old: &str, add: &dyn Fn(&str, &str, S
     }
 }
 
+/// 本机的 Claude Code 设置（第三方中转、API Key、多装的 claude）那一条：只列出来，算“说明”，不扣分——是用户自己设的就没事，
+/// 一直在的设置也不该盖过别的提醒。lines：前几条各是什么（界面上一条一行），写不下的只说个数；完整清单在“一键清理”里。
+/// 扫描只有脚本版做（cam.py 的 cc_settings_summary），桌面版引擎自己测的缓存里没有这一项，读到了照样显示。
+/// 与 cam.py 的 risk_items 里这一段一致（tests/shared/environment_risk.json）。
+fn cc_settings_item(env: &Value, env_old: &str) -> Option<Value> {
+    let cs = env.get("cc_settings").filter(|c| c.is_object())?;
+    let n = cs.get("n").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    if n == 0 {
+        return None;
+    }
+    let relay = cs.get("relay").and_then(|v| v.as_u64()).unwrap_or(0);
+    let mut lines: Vec<String> = cs
+        .get("texts")
+        .and_then(|t| t.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    if n > lines.len() {
+        lines.push(if lines.is_empty() {
+            format!("共 {} 项", n)
+        } else {
+            format!("另有 {} 项", n - lines.len())
+        });
+    }
+    let mut text = format!("本机的 Claude Code 设置里有 {} 项要留意", n);
+    if relay > 0 {
+        text.push_str(&format!("，其中 {} 项是第三方中转这类", relay));
+    }
+    text.push_str(env_old);
+    Some(json!({
+        "kind": "cc_settings",
+        "level": "info",
+        "text": text,
+        "lines": lines,
+        "advice": CC_SETTINGS_ADVICE,
+    }))
+}
+
 pub fn risk_items(data: &Value, include_region: bool, note_age: bool) -> Vec<Value> {
     let now = chrono::Utc::now();
     let reg = data.get("region").cloned().unwrap_or_else(|| json!({}));
@@ -4056,6 +4128,9 @@ pub fn risk_items(data: &Value, include_region: bool, note_age: bool) -> Vec<Val
         );
     }
     security_items(env.as_ref(), &env_old, &add_plain);
+    if let Some(item) = env.as_ref().and_then(|e| cc_settings_item(e, &env_old)) {
+        out.borrow_mut().push(item);
+    }
     if reg.get("warp").and_then(|v| v.as_bool()).unwrap_or(false) {
         add(
             "warp",
@@ -4145,21 +4220,10 @@ pub fn risk_items(data: &Value, include_region: bool, note_age: bool) -> Vec<Val
     }
     let act = active_code_id(data);
     if let Some(acc) = accounts(data).iter().find(|a| s(a, "id") == act.as_deref()) {
-        let cutoff = now - chrono::Duration::days(ACCOUNT_REGION_DAYS);
-        let locs: Vec<String> = acc
-            .get("regions")
-            .and_then(|r| r.as_array())
-            .map(|rs| {
-                rs.iter()
-                    .filter(|r| {
-                        s(r, "at")
-                            .and_then(parse_time)
-                            .map(|t| t >= cutoff)
-                            .unwrap_or(false)
-                    })
-                    .filter_map(|r| s(r, "loc").map(String::from))
-                    .collect()
-            })
+        let recent = account_recent_regions(acc, now);
+        let locs: Vec<&str> = recent["locs"]
+            .as_array()
+            .map(|l| l.iter().filter_map(|x| x.as_str()).collect())
             .unwrap_or_default();
         if locs.len() > 1 {
             add_plain(
@@ -4281,7 +4345,6 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("usage_time", "info", 0),
     ("sessions_many", "warn", 10),
     ("sessions_many", "info", 0),
-    ("accounts", "warn", 10),
     ("vpn_process", "info", 0),
     ("virtual_nic", "info", 0),
     ("keyboard", "info", 0),
@@ -4303,6 +4366,7 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("config_perm", "info", 0),
     ("auto_run", "info", 0),
     ("remote_app", "info", 0),
+    ("cc_settings", "info", 0),
 ];
 /// (最低分, 档位, 说明)
 const RISK_GRADES: &[(i64, &str, &str)] = &[
@@ -4572,7 +4636,6 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "warn",
         "同时运行的 Claude Code 会话数量异常多",
     ),
-    ("accounts", "warn", "本机保存的 Claude Code 账号数量较多"),
     ("vpn", "info", "默认路由走 VPN / 隧道"),
     ("web", "bad", "claude.ai 连不上，或者拒绝访问"),
     ("proxy", "info", "设了代理（环境变量或系统代理）"),
@@ -4604,6 +4667,8 @@ const RISK_NOTICES: &[&str] = &[
     "cam 面板开着局域网访问（Wi-Fi 有加密时）、本机代理对局域网开放、~/.claude.json 别的用户也读得到",
     "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件（只列出来，看看有没有不是你装的）",
     "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
+    "本机保存了几个 Claude Code 账号（几个都不扣分；账号不能给别人用）",
+    "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）",
 ];
 
 /// 给人看的扣分规则：{rules: [{points, text}]（扣得多的在前，同分按表里的顺序）, notices: [只提醒不扣分的]}。

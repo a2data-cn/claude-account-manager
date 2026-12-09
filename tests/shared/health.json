@@ -1,5 +1,21 @@
 {
   "_说明": "账号健康状态：account_health(账号, 有没有保存凭据, 剩余天数) → level（ok / info / warn / error）、label（正常 / 注意 / 异常）和问题种类。Claude Code 号带着 login_days_left（登录还剩几天，0 是到期了，由 with_login_expiry 算好）时也看登录有效期。Python 与 Rust 两边按同一份数据跑。",
+  "steps_说明": "steps：出了事之后一步步怎么办（账号详情里列成 1、2、3），只有这几种问题有，issue 里多一个 steps；别的问题没有这个键。申诉入口 appeal_url、说明 appeal_doc_url 是 Anthropic 帮助中心《Safeguards warnings and appeals》里给的（2026-12-09 核对），两个版本用同一份。",
+  "appeal_url": "https://claude.ai/restricted",
+  "appeal_doc_url": "https://support.claude.com/en/articles/8241253-safeguards-warnings-and-appeals",
+  "steps": {
+    "login_invalid": [
+      "先重新登录一次：终端运行 cam login 名字；正在用的号也可以直接在 claude 里 /login。大多数时候只是登录过期了，登上就好。",
+      "登录时网页说账号被停用、登不上：用这个号在浏览器登录 claude.ai，再打开 claude.ai/restricted 看情况；觉得停用有误，在那一页填申诉表（要登录着才看得到）。",
+      "这个号不打算用了：点“移除”。它是当前登录的号也能移除，会先退出它的登录。"
+    ],
+    "forbidden": [
+      "先分清是哪一种：账号或组织被停用，出口在不支持的地区，还是这台电脑的网络出口被拦。用这个号在浏览器登录 claude.ai，再打开 claude.ai/restricted。",
+      "那一页写着账号被停用：觉得有误就在那一页填申诉表（要登录着才看得到）；写的是组织被暂停，点那个组织的“Request a review”。Anthropic 说明过现在回复比平时慢。这个号的详情里记着出事时间和当时的出口，填的时候可以对着写。",
+      "网页里一切正常：多半是网络出口的问题。到“环境”页看出口地区，换个网络后回来点“刷新”。",
+      "这个号不打算用了：点“移除”。它是当前登录的号也能移除，会先退出它的登录。"
+    ]
+  },
   "cases": [
     {
       "name": "Claude Code 正常",

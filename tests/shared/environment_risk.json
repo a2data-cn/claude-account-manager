@@ -340,6 +340,231 @@
         },
         "score": 100
       }
+    },
+    {
+      "name": "本机保存 4 个 Claude Code 账号：只提醒，不扣分（网页号不算在内）",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now"
+        },
+        "active": {
+          "claude_code": "a"
+        },
+        "accounts": [
+          {
+            "id": "a",
+            "kind": "claude_code",
+            "label": "号1"
+          },
+          {
+            "id": "b",
+            "kind": "claude_code",
+            "label": "号2"
+          },
+          {
+            "id": "c",
+            "kind": "claude_code",
+            "label": "号3"
+          },
+          {
+            "id": "d",
+            "kind": "claude_code",
+            "label": "号4"
+          },
+          {
+            "id": "w",
+            "kind": "claude_web",
+            "label": "网页号"
+          }
+        ]
+      },
+      "expect": {
+        "levels": {
+          "accounts": "info"
+        },
+        "score": 100,
+        "contains": {
+          "accounts": "本机保存了 4 个 Claude Code 账号"
+        }
+      }
+    },
+    {
+      "name": "本机设置里有第三方中转：只列出来，不扣分",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now",
+          "env": {
+            "proxy": [],
+            "tunnel": null,
+            "cc_settings": {
+              "n": 2,
+              "texts": [
+                "~/.claude/settings.json 的 env 里设置了 ANTHROPIC_BASE_URL（指向 relay.example.com）：把请求发到别的地址（第三方中转常用）",
+                "~/.claude/settings.json 的 env 里设置了 ANTHROPIC_AUTH_TOKEN：用这个令牌代替订阅登录（第三方中转常用）"
+              ],
+              "relay": 2
+            }
+          }
+        }
+      },
+      "expect": {
+        "levels": {
+          "cc_settings": "info"
+        },
+        "score": 100,
+        "contains": {
+          "cc_settings": "本机的 Claude Code 设置里有 2 项要留意，其中 2 项是第三方中转这类"
+        },
+        "lines": {
+          "cc_settings": [
+            "~/.claude/settings.json 的 env 里设置了 ANTHROPIC_BASE_URL（指向 relay.example.com）：把请求发到别的地址（第三方中转常用）",
+            "~/.claude/settings.json 的 env 里设置了 ANTHROPIC_AUTH_TOKEN：用这个令牌代替订阅登录（第三方中转常用）"
+          ]
+        }
+      }
+    },
+    {
+      "name": "本机设置里只有官方支持的用法（API Key）：只提醒，不扣分",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now",
+          "env": {
+            "proxy": [],
+            "tunnel": null,
+            "cc_settings": {
+              "n": 1,
+              "texts": [
+                "~/.bashrc 第 1 行设置了 ANTHROPIC_API_KEY：用 API Key 代替订阅登录（按量计费）"
+              ],
+              "relay": 0
+            }
+          }
+        }
+      },
+      "expect": {
+        "levels": {
+          "cc_settings": "info"
+        },
+        "score": 100,
+        "contains": {
+          "cc_settings": "本机的 Claude Code 设置里有 1 项要留意"
+        },
+        "lines": {
+          "cc_settings": [
+            "~/.bashrc 第 1 行设置了 ANTHROPIC_API_KEY：用 API Key 代替订阅登录（按量计费）"
+          ]
+        }
+      }
+    },
+    {
+      "name": "本机设置超过写得下的条数：其余只说个数",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now",
+          "env": {
+            "proxy": [],
+            "tunnel": null,
+            "cc_settings": {
+              "n": 5,
+              "texts": [
+                "~/.claude/settings.json 的 env 里设置了 ANTHROPIC_BASE_URL（指向 relay.example.com）：把请求发到别的地址（第三方中转常用）",
+                "~/.claude/settings.json 的 env 里设置了 ANTHROPIC_AUTH_TOKEN：用这个令牌代替订阅登录（第三方中转常用）",
+                "~/.bashrc 第 1 行设置了 ANTHROPIC_API_KEY：用 API Key 代替订阅登录（按量计费）"
+              ],
+              "relay": 3
+            }
+          }
+        }
+      },
+      "expect": {
+        "levels": {
+          "cc_settings": "info"
+        },
+        "score": 100,
+        "contains": {
+          "cc_settings": "本机的 Claude Code 设置里有 5 项要留意，其中 3 项是第三方中转这类"
+        },
+        "lines": {
+          "cc_settings": [
+            "~/.claude/settings.json 的 env 里设置了 ANTHROPIC_BASE_URL（指向 relay.example.com）：把请求发到别的地址（第三方中转常用）",
+            "~/.claude/settings.json 的 env 里设置了 ANTHROPIC_AUTH_TOKEN：用这个令牌代替订阅登录（第三方中转常用）",
+            "~/.bashrc 第 1 行设置了 ANTHROPIC_API_KEY：用 API Key 代替订阅登录（按量计费）",
+            "另有 2 项"
+          ]
+        }
+      }
+    },
+    {
+      "name": "本机设置查了没有：不提",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now",
+          "env": {
+            "proxy": [],
+            "tunnel": null,
+            "cc_settings": {
+              "n": 0,
+              "texts": [],
+              "relay": 0
+            }
+          }
+        }
+      },
+      "expect": {
+        "levels": {},
+        "score": 100
+      }
+    },
+    {
+      "name": "本机设置没查成（扫描出错）：不提",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now",
+          "env": {
+            "proxy": [],
+            "tunnel": null,
+            "cc_settings": null
+          }
+        }
+      },
+      "expect": {
+        "levels": {},
+        "score": 100
+      }
+    },
+    {
+      "name": "本机设置只有个数、没有说明（旧数据）：只说共几项",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now",
+          "env": {
+            "proxy": [],
+            "tunnel": null,
+            "cc_settings": {
+              "n": 2,
+              "relay": 0
+            }
+          }
+        }
+      },
+      "expect": {
+        "levels": {
+          "cc_settings": "info"
+        },
+        "score": 100,
+        "lines": {
+          "cc_settings": [
+            "共 2 项"
+          ]
+        }
+      }
     }
   ],
   "proxy_display": [

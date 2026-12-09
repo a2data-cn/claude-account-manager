@@ -79,6 +79,10 @@ export interface Account {
   pace?: Pace | null;
   /** 接口给的订阅信息；subscription_expires_at 是没手动填到期日时用的到期时间 */
   auto?: { subscription_expires_at?: string | null } | null;
+  /** claude_code：最近 days 天用过的出口地区（地区代码，最近用的在前）和最近一次的时间；环境页“各账号”卡用。旧版后台没有 */
+  recent_regions?: { days: number; locs: string[]; last_at: string | null } | null;
+  /** 上次出问题的现场摘要：什么时候、什么问题、当时的出口 */
+  last_incident?: { at: string; text: string; loc?: string | null; ip?: string | null; org?: string | null } | null;
 }
 
 /** 7 天额度的节奏（usage_pace）：时间都是 Unix 秒。state：out 重置前就用完 / ok 用不完 / full 用满了 / null 窗口刚开始还不好估 */
@@ -117,6 +121,7 @@ export interface HealthIssue {
   text: string;
   advice: string;
   detail: string | null; // 原始报错
+  steps?: string[]; // 登录已失效、访问被拒绝才有：一步步怎么办
 }
 
 export interface AccountHealth {
@@ -210,6 +215,7 @@ export interface State {
   risk_rules?: RiskRules | null; // 扣分规则：每个信号扣几分，哪些只提醒不扣分（后台按实际扣分的那张表给的）
   regions?: RegionsInfo | null; // 支持地区卡：Anthropic 支持的国家和地区名单、说明（旧版后台没有）
   sessions?: SessionsBrief | null; // 本机开着的 claude 会话：几个、有没有在执行、几个在回答 / 等你确认（标题旁的红绿灯用）
+  removed?: { logged_out: boolean; running: number; message: string }; // 只在移除账号那一次的回话里：退没退出 Claude Code 的登录、还有几个会话开着
   attention?: { count: number; text: string; since?: string | null } | null; // Claude Code 弹着权限确认在等你（cam 的钩子记的）
   desktop_app?: DesktopApp | null; // 有桌面版的号时才有
 }
@@ -240,9 +246,19 @@ export interface RiskChange {
   exit_note: string; // 这两次之间出口换了的那一句，没换是空的
 }
 
+/** 一种检查怎么测的：管哪几种提醒、怎么测、判断的依据（官方写明的 / 本机实测的 / 经验判断）、什么时候测（环境检测时 / 每次现看） */
+export interface RiskMethod {
+  kinds: string[];
+  name: string;
+  how: string;
+  basis: "official" | "measured" | "judgement";
+  when: "env" | "live";
+}
+
 export interface RiskRules {
   rules: { points: number; text: string }[]; // 扣得多的在前
   notices: string[]; // 只提醒、不扣分的
+  methods?: RiskMethod[]; // 每种检查怎么测的（评分卡每一行展开看）
 }
 
 export interface RiskLog {
@@ -277,6 +293,7 @@ export interface ServiceCheckItem {
   text: string;
   advice: string; // 这意味着什么 / 建议怎么做，可能为空
   points?: number; // /api/state 的 risks 里才有：这一条从环境评分里扣几分
+  lines?: string[]; // 这一条带的小清单，一条一行（本机设置的前几条）
   notice?: boolean; // 关注项：Anthropic 那边的状况（官方状态页的公告、限流、过载、服务端错误），标出来但不扣分
   score?: number; // 只有 summary 项有：实测后的评分和档位
   grade?: "low" | "medium" | "high";
@@ -299,6 +316,7 @@ export interface RegionInfo {
   org?: string | null; // 出口 IP 的运营商
   plain_http?: boolean | null; // 没加密的网页有没有被中途改动：true 没被改，false 被改了，null 没测
   wifi?: { ssid?: string | null; security: "open" | "wep" | "wpa" } | null; // 连着的 Wi-Fi 加没加密；有线、没查到是 null
+  cc_settings?: number | null; // 本机的 Claude Code 设置里有几项要留意（第三方中转、API Key、多装的 claude）：0 查了没有，null 没查（桌面版引擎不查）
   domains?: { host: string; ip?: string | null; loc: string; status: "supported" | "unsupported" }[]; // Claude Code 用的 API、续登录的地址各自看到的出口
   city?: string | null;
   ip_type?: "residential" | "hosting" | "proxy" | "tor" | "mobile" | null; // 数据库判定的 IP 类型，null = 数据源没有标记

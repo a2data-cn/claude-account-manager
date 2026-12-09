@@ -364,7 +364,11 @@ fn login_expiry_cases() {
 
 #[test]
 fn health_cases() {
-    for c in cases(&fixture("health.json"), "cases") {
+    let fx = fixture("health.json");
+    assert_eq!(fx["appeal_url"], cam_engine::api::APPEAL_URL);
+    assert_eq!(fx["appeal_doc_url"], cam_engine::api::APPEAL_DOC_URL);
+    let mut seen = std::collections::BTreeSet::new();
+    for c in cases(&fx, "cases") {
         let h = account_health(
             &c["account"],
             c["has_creds"].as_bool().unwrap(),
@@ -378,10 +382,35 @@ fn health_cases() {
             .collect();
         let got = json!({"level": h["level"], "label": h["label"], "kinds": kinds});
         assert_eq!(got, c["expect"], "{}", c["name"]);
+        // 只有“登录已失效”“访问被拒绝”带 steps（一步步怎么办），和脚本版用同一份；别的没有这个键
         for i in h["issues"].as_array().unwrap() {
-            assert_eq!(i.as_object().unwrap().len(), 5, "{}", c["name"]);
+            let kind = i["kind"].as_str().unwrap();
+            let want = &fx["steps"][kind];
+            assert_eq!(
+                json!(cam_engine::api::health_steps(kind)),
+                if want.is_null() {
+                    json!([])
+                } else {
+                    want.clone()
+                },
+                "{}",
+                kind
+            );
+            assert_eq!(
+                i.as_object().unwrap().len(),
+                if want.is_null() { 5 } else { 6 },
+                "{}",
+                c["name"]
+            );
+            if !want.is_null() {
+                assert_eq!(&i["steps"], want, "{}", c["name"]);
+                seen.insert(kind.to_string());
+            }
         }
     }
+    let all: std::collections::BTreeSet<String> =
+        fx["steps"].as_object().unwrap().keys().cloned().collect();
+    assert_eq!(seen, all); // 两种都有用例走到
 }
 
 #[test]
@@ -438,6 +467,32 @@ fn account_region_cases() {
         if !c["expect_last_at"].is_null() {
             assert_eq!(moves[0]["last_at"], c["expect_last_at"], "{}", c["name"]);
         }
+    }
+    // 最近 7 天用过的地区（环境评分的“当前账号多地区”和环境页“各账号”卡用同一份）
+    let now = chrono::Utc::now();
+    let ago = |d: chrono::Duration| (now - d).to_rfc3339();
+    let raw = fx["recent"]
+        .to_string()
+        .replace("$h1", &ago(chrono::Duration::hours(1)))
+        .replace("$d6", &ago(chrono::Duration::days(6)))
+        .replace("$d8", &ago(chrono::Duration::days(8)));
+    let recent: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        json!(cam_engine::health::ACCOUNT_REGION_DAYS),
+        fx["recent_days"]
+    );
+    for c in recent.as_array().unwrap() {
+        let mut acc = json!({"id": "a", "kind": "claude_code"});
+        if !c["regions"].is_null() {
+            acc["regions"] = c["regions"].clone();
+        }
+        let got = cam_engine::health::account_recent_regions(&acc, now);
+        assert_eq!(
+            got,
+            json!({"days": fx["recent_days"], "locs": c["expect_locs"], "last_at": c["expect_last_at"]}),
+            "{}",
+            c["name"]
+        );
     }
 }
 
@@ -672,6 +727,13 @@ fn environment_risk_cases() {
             c["name"]
         );
         assert_eq!(c["data"], before, "{}：保留原始历史", c["name"]);
+        // 一条一行的小清单（本机设置）
+        if let Some(want) = c["expect"]["lines"].as_object() {
+            for (kind, lines) in want {
+                let item = items.iter().find(|i| i["kind"] == kind.as_str()).unwrap();
+                assert_eq!(&item["lines"], lines, "{}", c["name"]);
+            }
+        }
         if let Some(parts) = c["expect"]["contains"].as_object() {
             for (kind, part) in parts {
                 let item = items.iter().find(|i| i["kind"] == kind.as_str()).unwrap();

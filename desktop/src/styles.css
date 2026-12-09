@@ -229,6 +229,9 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }  /* 
 .issue b { display: block; font-size: 13px; }
 .issue .advice { display: block; color: var(--ink); margin-top: 2px; }
 .issue .raw { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.issue .steps { margin: 6px 0 2px; padding-left: 1.5em; display: grid; gap: 4px; line-height: 1.55; overflow-wrap: anywhere; }  /* 出了事一步步怎么办 */
+.issue-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 12.5px; }
+.issue-links a { color: var(--accent); text-underline-offset: 2px; }
 
 /* 额度表：数字 + 进度 + 时间进度刻度 */
 .gauges { display: grid; gap: 14px; align-content: start; }
@@ -491,6 +494,15 @@ details.src[open] summary::before { content: "▾"; }
 .kv .ip { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .kv .sub { display: block; color: var(--muted); font-size: 12px; }
 .kv .advice { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.rlines { margin: 4px 0 2px; padding-left: 1.15em; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }  /* 一条提醒下面的小清单（本机设置的前几条） */
+.rlines li + li { margin-top: 2px; }
+.how { margin-top: 3px; font-size: 12px; color: var(--muted); }  /* 评分卡每一行的“怎么测的” */
+.how > summary { cursor: pointer; width: fit-content; }
+.how > summary:hover { color: var(--ink); }
+.how ul { list-style: none; margin: 6px 0 4px; padding: 8px 10px; display: grid; gap: 8px; background: var(--paper); border: 1px solid var(--track); border-radius: 8px; line-height: 1.55; overflow-wrap: anywhere; }
+.how .hd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 1px; }
+.how .hd b { color: var(--ink); font-weight: 600; }
+.how .w { display: block; opacity: .85; }
 .kv .bad { color: var(--hot); font-weight: 600; }
 .kv .chip { vertical-align: 1px; margin-left: 4px; }
 .flag { font-size: 15px; margin-right: 5px; }
@@ -539,6 +551,25 @@ details.src[open] summary::before { content: "▾"; }
 .score-rules li b { font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; }
 .score-rules li span { color: var(--muted); overflow-wrap: anywhere; }
 .score-rules .hint { margin: 8px 0 0; font-size: 12px; line-height: 1.55; }
+/* 各账号卡：一个号一行，三列（登录、最近几天用过的地区、最近出的事）；窄屏一个号一块，每格前面带列名 */
+.acct-grid { display: grid; grid-template-columns: minmax(120px, max-content) repeat(3, minmax(0, 1fr)); font-size: 13px; line-height: 1.45; }
+.acct-grid > div { padding: 10px 14px 10px 0; border-top: 1px solid var(--line); min-width: 0; }
+.acct-grid > .ag-h { padding-top: 0; padding-bottom: 8px; border-top: 0; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.acct-grid .ag-name { font-weight: 650; overflow-wrap: anywhere; }
+.acct-grid .ag-name .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; font-weight: 400; }
+.acct-grid .ag-cell { display: flex; align-items: flex-start; gap: 7px; }
+.acct-grid .ag-cell .v { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.acct-grid .ag-cell .sub { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.acct-grid .ag-cell .chip { vertical-align: 1px; margin-left: 4px; }
+.acct-grid .flag { font-size: 13px; margin-right: 2px; }
+@media (max-width: 760px) {
+  .acct-grid { grid-template-columns: minmax(0, 1fr); }
+  .acct-grid > .ag-h { display: none; }
+  .acct-grid > div { padding: 3px 0; border-top: 0; }
+  .acct-grid > .ag-name { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .acct-grid > .ag-name:nth-child(5) { margin-top: 0; padding-top: 0; border-top: 0; }
+  .acct-grid .ag-cell::before { content: attr(data-col); flex: none; width: 5.5em; color: var(--muted); font-size: 12px; line-height: 1.65; }
+}
 /* 支持地区卡：当前出口（三处地址各自看到的）、不支持的地区、查一个地区、几条说明 */
 .cards.one { grid-template-columns: minmax(0, 1fr); margin-top: 14px; }
 .rg-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; }
@@ -794,6 +825,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 .rm-list .keep::before { content: "✓ "; color: var(--live); font-weight: 700; }
 .rm-list .drop::before { content: "– "; color: var(--hot); font-weight: 700; }
 .rm-block { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--hot-soft); color: var(--hot); font-weight: 600; font-size: 13px; }
+.rm-note { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--warn-soft); font-size: 13px; line-height: 1.6; }  /* 移除当前登录的号：先退出登录，说明会发生什么 */
 
 .toast {
   position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);

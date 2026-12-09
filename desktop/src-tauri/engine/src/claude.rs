@@ -91,6 +91,53 @@ fn keychain_write(v: &Value) -> R<()> {
     Ok(())
 }
 
+/// 钥匙串里有没有 Claude Code 的条目（只查是否存在，不读内容）。查不了时按“有”算，宁可不删。与 cam.py 一致。
+fn keychain_exists() -> bool {
+    Command::new("security")
+        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(true)
+}
+
+/// 删掉钥匙串里 Claude Code 的登录；和 keychain_read 一样，account 不是用户名时只按 service 删。
+fn keychain_delete() -> R<()> {
+    let user = whoami::username();
+    let run = |args: &[&str]| -> R<bool> {
+        Command::new("security")
+            .args(args)
+            .output()
+            .map(|o| o.status.success())
+            .map_err(|e| format!("无法调用 security：{}", e))
+    };
+    if !run(&[
+        "delete-generic-password",
+        "-s",
+        KEYCHAIN_SERVICE,
+        "-a",
+        &user,
+    ])? {
+        run(&["delete-generic-password", "-s", KEYCHAIN_SERVICE])?;
+    }
+    Ok(())
+}
+
+/// 要删钥匙串里的登录之前先读一遍：读得出来才删（返回读到的，没有钥匙串或里面没有这一条是 None）。
+/// 有这一条却读不出来就报错，什么都不动——读不出来就删，最新的 refresh token 就没了。与 cam.py 的 live_keychain_checked 一致。
+pub fn live_keychain_checked() -> R<Option<Value>> {
+    if !use_keychain() {
+        return Ok(None);
+    }
+    let kc = keychain_read();
+    if kc.is_none() && keychain_exists() {
+        return Err(
+            "钥匙串里有 Claude Code 的登录，但读取失败（被拒绝或超时）。为了不丢掉最新的登录，这次什么都没改。重新运行，弹窗时点“始终允许”"
+                .into(),
+        );
+    }
+    Ok(kc)
+}
+
 // ---------------------------------------------------------------- 当前生效的凭据
 
 /// 凭据文件损坏时报错，不当成“没登录”：否则切换时不会备份它，直接就覆盖了。与 cam.py 一致。
@@ -897,6 +944,12 @@ pub fn snapshot_live(
 
 fn backup_live(store: &Store, tag: &str) -> R<PathBuf> {
     let d = store.new_backup_dir(tag)?;
+    backup_live_into(store, &d)?;
+    Ok(d)
+}
+
+/// 把 Claude Code 当前的登录（凭据、~/.claude.json）抄一份到这个已有的备份目录。
+fn backup_live_into(store: &Store, d: &Path) -> R<()> {
     let (creds, where_) = read_live()?;
     if let Some(c) = creds {
         write_json_atomic(
@@ -912,7 +965,26 @@ fn backup_live(store: &Store, tag: &str) -> R<PathBuf> {
         set_private(&dst, false);
     }
     store.prune_backups();
-    Ok(d)
+    Ok(())
+}
+
+/// 退出 Claude Code 当前的登录：先把它抄进备份目录 into，再删掉钥匙串里的那条、凭据文件和 ~/.claude.json 里的 oauthAccount
+/// （和 Claude Code 自己的 /logout 清掉的一样；项目、会话记录、设置都不动）。调用方先把最新的 token 存回账号（snapshot_live），
+/// 之后自己改 active。与 cam.py 的 logout_live 一致。
+pub fn logout_live(store: &Store, into: &Path) -> R<()> {
+    let kc = live_keychain_checked()?;
+    backup_live_into(store, into)?;
+    if kc.is_some() {
+        keychain_delete()?;
+    }
+    let cf = credentials_file();
+    if cf.exists() {
+        fs::remove_file(&cf).map_err(|e| e.to_string())?;
+    }
+    if claude_json_file().exists() {
+        write_oauth_account(&Value::Null)?;
+    }
+    Ok(())
 }
 
 /// 当前登录已经是 id 这个号，但 ~/.claude.json 里的 oauthAccount 不是它的（上次切换只完成了一半，

@@ -1205,8 +1205,9 @@ def live_fingerprint():
     return "|".join(parts)
 
 
-def backup_live(store, tag):
-    d = store.new_backup_dir(tag)
+def backup_live(store, tag, into=None):
+    """把 Claude Code 当前的登录（凭据、~/.claude.json）抄一份到备份目录。into 给了就抄进这个已有的目录，不另建。"""
+    d = into or store.new_backup_dir(tag)
     creds, where = read_live_credentials()
     if creds:
         write_json_atomic(os.path.join(d, "credentials.json"), {"store": where, "data": creds}, private=True)
@@ -1216,6 +1217,36 @@ def backup_live(store, tag):
             os.chmod(os.path.join(d, "claude.json"), 0o600)
     store.prune_backups()
     return d
+
+
+KEYCHAIN_UNREADABLE = ("钥匙串里有 Claude Code 的登录，但读取失败（被拒绝或超时）。为了不丢掉最新的登录，"
+                       "这次什么都没改。重新运行，弹窗时点“始终允许”")
+
+
+def live_keychain_checked():
+    """要删钥匙串里的登录之前先读一遍：读得出来才删（返回读到的，没有钥匙串或里面没有这一条是 None）。
+    有这一条却读不出来就报错，什么都不动——读不出来就删，最新的 refresh token 就没了。"""
+    if not use_keychain():
+        return None
+    kc = keychain_read()
+    if not kc and keychain_exists():
+        raise CamError(KEYCHAIN_UNREADABLE)
+    return kc
+
+
+def logout_live(store, tag, into=None):
+    """退出 Claude Code 当前的登录：先备份（backup_live），再删掉钥匙串里的那条、凭据文件和 ~/.claude.json 里的 oauthAccount
+    （和 Claude Code 自己的 /logout 清掉的一样；项目、会话记录、设置都不动）。返回备份目录。
+    调用方先把最新的 token 存回账号（snapshot_live），之后自己改 active（mark_logged_out，或者手里的 data）。"""
+    kc = live_keychain_checked()
+    backup = backup_live(store, tag, into)
+    if kc:
+        keychain_delete()
+    if os.path.exists(claude_credentials_file()):
+        os.unlink(claude_credentials_file())
+    if os.path.exists(claude_json_file()):
+        write_oauth_account(None)
+    return backup
 
 
 def _is_claude_cmd(argv0, cmdline):
@@ -4356,6 +4387,27 @@ HEALTH_TEXT = {  # kind → (level, 一句话, 怎么办)。规则和 Rust 版 a
 }
 
 
+# 出了事之后一步步怎么办（账号详情里列成 1、2、3；菜单里放不下，还是用上面那一句）。只有这两种有：号可能是被停用了。
+# 申诉入口对着 Anthropic 帮助中心《Safeguards warnings and appeals》核过（2026-12-09）：用被停用的号登录 claude.ai，
+# 打开 claude.ai/restricted 填申诉表，要登录着才看得到；组织被暂停在同一页点 Request a review；回复比平时慢。
+# 那篇说明没有列申诉要准备什么材料，这里也不编。和 Rust 版 health_steps 一致（tests/shared/health.json 的 steps）
+APPEAL_URL = "https://claude.ai/restricted"
+APPEAL_DOC_URL = "https://support.claude.com/en/articles/8241253-safeguards-warnings-and-appeals"
+HEALTH_STEPS = {
+    "login_invalid": (
+        "先重新登录一次：终端运行 cam login 名字；正在用的号也可以直接在 claude 里 /login。大多数时候只是登录过期了，登上就好。",
+        "登录时网页说账号被停用、登不上：用这个号在浏览器登录 claude.ai，再打开 claude.ai/restricted 看情况；觉得停用有误，在那一页填申诉表（要登录着才看得到）。",
+        "这个号不打算用了：点“移除”。它是当前登录的号也能移除，会先退出它的登录。",
+    ),
+    "forbidden": (
+        "先分清是哪一种：账号或组织被停用，出口在不支持的地区，还是这台电脑的网络出口被拦。用这个号在浏览器登录 claude.ai，再打开 claude.ai/restricted。",
+        "那一页写着账号被停用：觉得有误就在那一页填申诉表（要登录着才看得到）；写的是组织被暂停，点那个组织的“Request a review”。Anthropic 说明过现在回复比平时慢。这个号的详情里记着出事时间和当时的出口，填的时候可以对着写。",
+        "网页里一切正常：多半是网络出口的问题。到“环境”页看出口地区，换个网络后回来点“刷新”。",
+        "这个号不打算用了：点“移除”。它是当前登录的号也能移除，会先退出它的登录。",
+    ),
+}
+
+
 def _health_kind_of_error(kind, err):
     """把用量报错归类成健康问题的种类；None 表示这不是问题（例如网页号本来就没填 sessionKey）。"""
     if PENDING_HELD in err:  # 排在最前：这句话里可能带着“被服务端拒绝”，但结论还没下
@@ -4385,7 +4437,8 @@ def _health_kind_of_error(kind, err):
 
 
 def account_health(acc, has_creds, days):
-    """账号健康状态 {"level", "label", "issues": [{"kind", "level", "text", "advice", "detail"}]}。只用于显示。"""
+    """账号健康状态 {"level", "label", "issues": [{"kind", "level", "text", "advice", "detail"}]}。只用于显示。
+    “登录已失效”“访问被拒绝”这两种的 issue 多一个 steps：一步步怎么办（HEALTH_STEPS）。"""
     kinds = []
     u = acc.get("usage") or {}
     if acc.get("kind") == "claude_code" and not has_creds:
@@ -4414,6 +4467,8 @@ def account_health(acc, has_creds, days):
         elif k == "login_expiring":
             text = f"登录还剩 {ld} 天，到期后要重新登录"
         issues.append({"kind": k, "level": level, "text": text, "advice": advice, "detail": detail})
+        if k in HEALTH_STEPS:
+            issues[-1]["steps"] = list(HEALTH_STEPS[k])
     level = max((i["level"] for i in issues), key=HEALTH_LEVELS.index, default="ok")
     return {"level": level, "label": HEALTH_LABEL[level], "issues": issues}
 
@@ -4471,6 +4526,8 @@ def public_state(store, data):
                                   **incident_exit_view(inc)) if inc else None
         p["exits"] = [{"loc": r.get("loc"), "ip": r.get("ip"), "org": r.get("org"), "at": r.get("at"), "times": r.get("times") or 1}
                       for r in (a.get("regions") or [])[:3]]
+        # 最近几天用过的出口地区（环境页“各账号”卡）：只有 Claude Code 号记地区
+        p["recent_regions"] = account_recent_regions(a) if a["kind"] == "claude_code" else None
         if a["kind"] == "api":
             sec = store.load_secret(a["id"])
             p["api_key_hint"] = mask(sec.get("api_key"))
@@ -6052,7 +6109,8 @@ def diagnostic_text(rep):
     issues = (a.get("health") or {}).get("issues") or []
     L += [f"- [{ {'error': '异常', 'warn': '注意', 'info': '提示'}.get(i['level'], i['level'])}] {i['text']}"
           + (f"：{i['detail']}" if i.get("detail") and not str(i["detail"]).startswith(i["text"]) else "")
-          + (f"\n  怎么办：{i['advice']}" if i.get("advice") else "") for i in issues] or ["- 没有发现问题"]
+          + (f"\n  怎么办：{i['advice']}" if i.get("advice") else "")
+          + "".join(f"\n  下一步 {n}：{t}" for n, t in enumerate(i.get("steps") or [], 1)) for i in issues] or ["- 没有发现问题"]
     ub = rep.get("usage_before") or {}
     if ub.get("supported"):
         head = (f"出事前 {ub['days']} 天怎么用的（{_when(ub['start'])} 到出事）" if ub.get("after_incident")
@@ -6136,6 +6194,7 @@ def diagnostic_text(rep):
     L.append(f"- {env_line(env)}")
     L.append(f"- 环境评分 {sc['score']}/100（{sc['label']}）")
     L += [f"- [{ {'bad': '风险', 'warn': '注意', 'info': '提示', 'ok': '正常'}.get(r['level'], r['level'])}] {r['text']}"
+          + ("：" + "；".join(r["lines"]) if r.get("lines") else "")  # 本机设置的前几条（不带密钥）
           + (f" −{r['points']} 分" if r.get("points") else " 只提醒，不扣分" if r.get("notice") else "")
           + (f"（{r['advice']}）" if r.get("advice") else "") for r in rep["risks"]]
     sp = rep.get("status_page") or {}
@@ -6236,17 +6295,27 @@ def ensure_desktop_removable(store, acc, data):
         raise CamError("这个桌面版登录目录可能仍在使用，请先手动退出 Claude 再移除")
 
 
-def remove_account(store, key):
+def remove_account(store, key, logout=False):
+    """移除账号：凭据、它的浏览器 / 桌面版配置移到备份目录，切号规则一起去掉。返回 (账号, 备份目录, 有没有退出 Claude Code 的登录)。
+    logout：这个号是 Claude Code 当前登录的号时，先退出它在 Claude Code 里的登录再移除——不用先切到别的号，所以有会话在跑、
+    切换要等它们结束的时候（号已经失效、被拒绝，等也没用）也移得掉。不给 logout 时当前登录的号不让移除。"""
     with desktop_operation_lock(store):
-        return _remove_account_locked(store, key)
+        return _remove_account_locked(store, key, logout)
 
 
-def _remove_account_locked(store, key):
+def _remove_account_locked(store, key, logout=False):
     with store.lock():
         data = store.load()
         acc = find_account(data, key)
+        leave = False  # 要不要退出 Claude Code 当前的登录
         if data["active"].get("claude_code") == acc["id"]:
-            raise CamError("这是 Claude Code 当前正在用的账号，请先切换到其它账号再删除")
+            if not logout:
+                raise CamError("这是 Claude Code 当前正在用的账号，请先切换到其它账号再删除；"
+                               "号已经用不了、切不走的话可以退出它的登录并移除：cam rm 名字 --logout（面板的移除对话框里也有）")
+            live_keychain_checked()  # 钥匙串读不出来：趁什么都没动先停下
+            live = snapshot_live(store, data)  # 最新的 token 先存回它真正的主人名下；认不出主人的新登录照常导入成新账号
+            # Claude Code 里实际登录的是别的号（snapshot_live 已经把 active 改成它）：那份登录不动，只移除这个号
+            leave = live is None or live["id"] == acc["id"]
         ensure_desktop_removable(store, acc, data)
         d = store.new_backup_dir(f"removed-{acc['id']}")
         rules = [r for r in data.get("rules", []) if r.get("account") == acc["id"]]
@@ -6264,23 +6333,51 @@ def _remove_account_locked(store, key):
         if os.path.exists(sp):
             moves.append((sp, os.path.join(d, "secret.json")))  # 密钥最后搬：前面哪步失败都还在原处
         done = []
-        try:
-            for src, dst in moves:
-                shutil.move(src, dst)
-                done.append((dst, src))
-        except OSError as e:  # 浏览器窗口还开着（Windows 锁住目录）这类：全部搬回去，账号保持原样
+
+        def put_back():
             for src, back in reversed(done):
                 try:
                     shutil.move(src, back)
                 except OSError:
                     pass
+        try:
+            for src, dst in moves:
+                shutil.move(src, dst)
+                done.append((dst, src))
+        except OSError as e:  # 浏览器窗口还开着（Windows 锁住目录）这类：全部搬回去，账号保持原样
+            put_back()
             raise CamError(f"没能移走这个账号的文件（{e}）。它的浏览器窗口或 Claude 还开着的话先关掉再试")
+        if leave:
+            try:
+                live_fp = token_fp(oauth_block(read_live_credentials()[0]).get("refreshToken") or "")
+                logout_live(store, "", into=d)  # 退出前的登录抄在同一个备份目录里（credentials.json、claude.json）
+            except (CamError, OSError) as e:  # 登录没退成：文件搬回去，账号保持原样
+                put_back()
+                raise CamError(f"没能退出这个号在 Claude Code 里的登录，账号没有移除：{e}")
+            data["active"]["claude_code"] = None
+            data.pop("live_mismatch", None)
+            # 这份登录要是还暂存着等核对（认不出主人时放的），一起丢掉：不然以后核对出来又把这个号建回来
+            pend = store.load_secret(PENDING_ID)
+            if pend and (pend.get("candidate") == acc["id"]
+                         or token_fp((pend.get("claudeAiOauth") or {}).get("refreshToken") or "") == live_fp):
+                store.delete_secret(PENDING_ID)
+                data.pop("live_unverified", None)
         if data["active"].get("claude_desktop") == acc["id"]:
             data["active"]["claude_desktop"] = None
         data["accounts"] = [a for a in data["accounts"] if a["id"] != acc["id"]]
         data["rules"] = [r for r in data.get("rules", []) if r.get("account") != acc["id"]]
         store.save(data)
-        return acc, d
+        return acc, d, leave
+
+
+def removed_message(acc, logged_out, running=0):
+    """移除之后说的一句话（面板的提示和命令行共用）。running：退出登录时还在跑的 claude 会话数。"""
+    if not logged_out:
+        return f"已移除 {acc['label']}。Claude Code 的项目和会话都还在，凭据在备份目录里"
+    tail = (f"还有 {running} 个 Claude Code 会话开着，用的是这个号的登录：把它们关掉，不然它们可能把这个登录写回来、又被当成新账号导入。"
+            if running else "")
+    return (f"已移除 {acc['label']}，并退出了它在 Claude Code 里的登录（凭据在备份目录里）。"
+            f"{tail}现在 Claude Code 是没登录的状态，切换到别的账号就能接着用")
 
 
 # --------------------------------------------------------------------------- Web 服务
@@ -6697,9 +6794,13 @@ def make_handler(store, token):
                     if method == "PATCH" and len(parts) == 2:
                         update_manual(store, aid, self._body())
                         return self._send(200, public_state(store, store.load()))
-                    if method == "DELETE" and len(parts) == 2:
-                        remove_account(store, aid)
-                        return self._send(200, public_state(store, store.load()))
+                    if method == "DELETE" and len(parts) == 2:  # ?logout=1：当前登录的号，退出登录并移除
+                        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                        acc, _, out = remove_account(store, aid, logout=(q.get("logout") or [""])[0] == "1")
+                        running = len(running_claude_processes()) if out else 0
+                        return self._send(200, dict(public_state(store, store.load()),
+                                                    removed={"logged_out": out, "running": running,
+                                                             "message": removed_message(acc, out, running)}))
                 return self._send(404, {"error": "not found"})
             except CamError as e:
                 return self._send(400, {"error": str(e)})
@@ -8852,6 +8953,14 @@ def override_findings():
 
 
 def env_findings():
+    """一键清理和体检看的全部发现：会让 Claude Code 偏离订阅登录的设置（login_override_findings），加上证书、钩子、MCP、
+    文件归属、第三方路由工具、给 claude 包的一层。返回 (发现, 当前进程里还带着的变量名)。"""
+    out, live = login_override_findings()
+    return (out + ca_findings() + hook_findings() + mcp_findings() + owner_findings() + relay_tool_findings()
+            + claude_wrap_findings()), live
+
+
+def login_override_findings():
     """本机所有会让 Claude Code 偏离订阅登录的设置，按来源查：settings.json（含托管设置）、shell / PowerShell 配置文件、
     Windows 注册表、macOS launchctl、~/.claude.json，最后是只在当前进程里有的（这次手动 export 的，或者启动它的程序带的）。
     返回 (发现, 当前进程里还带着的变量名)。"""
@@ -8882,8 +8991,7 @@ def env_findings():
             f = _env_finding(k, f"环境变量 {env_shown(k, os.environ.get(k))} 只在当前这个终端里有：{ENV_WHAT[k]}", "", None, cloud_on())
             f["advice"] = "不是在配置文件里设的（可能是这次手动 export 的，或者打开终端的程序带的）：关掉终端重开就没了，重开还在就看看是哪个程序设的"
             out.append(f)
-    return (out + ca_findings() + hook_findings() + mcp_findings() + owner_findings() + relay_tool_findings()
-            + claude_wrap_findings()), live
+    return out, live
 
 
 def install_kind(real):
@@ -8951,6 +9059,17 @@ def npm_next_to(path):
     return (npm, prefix) if npm else None
 
 
+def channel_label(latest):
+    """最新版本是从哪查来的，一句话：“latest 渠道”“npm 上的 latest”“Homebrew 的 stable”。latest 是 latest_claude_version 的结果。"""
+    src = latest[2] if len(latest) > 2 else ""
+    return f"npm 上的 {latest[0]}" if src == "npm" else f"Homebrew 的 {latest[0]}" if src == "Homebrew" else f"{latest[0]} 渠道"
+
+
+def brew_upgrade_cmd(inst):
+    """Homebrew 装的那份怎么升：装的是哪个包就升哪个（claude-code 跟 stable，claude-code@latest 跟 latest）。"""
+    return "brew upgrade claude-code@latest" if update_source(inst)[1] == "latest" else "brew upgrade claude-code"
+
+
 def install_findings(latest=None, auto=True):
     """装了几份、实际跑的是哪份、是不是官方的、是不是最新的。返回 (发现, 实际运行的那份或 None, 它的版本号)。
 
@@ -8972,8 +9091,7 @@ def install_findings(latest=None, auto=True):
     keep, keep_ver = found[0], ver
     terminal = "在终端里运行 cam env fix 处理（面板看到的 PATH 可能和你的终端不一样）"
     if len(found) > 1:
-        keep = (next((f for f in found if f[2] == "原生"), None)
-                or next((f for f in found if f[2] in ("npm", "npm（本地）", "Homebrew")), found[0]))
+        keep = kept_install(found)
         keep_ver = ver if keep == found[0] else claude_version(keep[0])
         extra = [f for f in found if f != keep]
         npm = {q: npm_next_to(q) for q, r, k in extra if k == "npm"}
@@ -8992,10 +9110,13 @@ def install_findings(latest=None, auto=True):
                 out.append(_finding("info", f"多出来的一份：{short_path(a['path'])}（npm）", "一键清理会用 npm 卸掉",
                                     {"type": "npm_uninstall", "items": [a]}))
     cur = re.search(r"\d+\.\d+\.\d+", keep_ver or "")
+    src = update_source(keep)
+    if latest and len(latest) > 2 and latest[2] != src[0]:  # 查来的不是这份升级时跟的那个来源（npm 的和官方安装器的不是一个数）：不比
+        latest = None
     if latest and cur and _version_key(latest[1]) and _version_key(cur.group(0)) and _version_key(latest[1]) > _version_key(cur.group(0)):
-        text = f"Claude Code 有新版本 {latest[1]}（现在是 {cur.group(0)}，{latest[0]} 渠道）"
+        text = f"Claude Code 有新版本 {latest[1]}（现在是 {cur.group(0)}，{channel_label(latest)}）"
         if keep[2] == "Homebrew":
-            out.append(_finding("warn", text, "brew upgrade claude-code"))
+            out.append(_finding("warn", text, brew_upgrade_cmd(keep)))
         elif keep[2] in ("原生", "npm", "npm（本地）") and auto:
             out.append(_finding("warn", text, "运行 claude update 更新", {"type": "update", "exe": keep[0]}))
         else:
@@ -10398,23 +10519,36 @@ def claude_version_info(store, refresh=False):
             m = re.search(r"\d+\.\d+\.\d+", claude_version(p) or "")
             ver = m.group(0) if m else None
         inst = {"path": p, "real": real, "kind": kind, "version": ver, "mtime": mt}
+    # 最新版本按这份是怎么装的去查（update_source）：npm 装的和 npm 源比，不然会一直提示一个 claude update 升不到的版本。
+    # 换了安装方式或渠道，上次查的就不算数了
+    src = update_source(found[0] if found else None)
     latest = cache.get("latest")
+    if latest and (latest.get("source") or "官方安装器", latest.get("channel")) != src:
+        latest = None
     if refresh or not latest or time.time() - float(latest.get("checked_ts") or 0) > CLAUDE_VER_TTL:
-        got = _quiet(latest_claude_version)[0]
+        got = _quiet(lambda: latest_claude_version(inst=found[0] if found else None))[0]
         if got:
-            latest = {"channel": got[0], "version": got[1], "checked_at": now_iso(), "checked_ts": time.time()}
+            latest = {"channel": got[0], "version": got[1], "source": got[2], "checked_at": now_iso(), "checked_ts": time.time()}
+            if got[2] == "npm":  # npm 上的常常晚几个版本：顺带看一眼官方安装器到哪了，落后时告诉用户怎么换
+                nat = _quiet(lambda: latest_claude_version(inst=found[0], source="官方安装器"))[0]
+                latest["native"] = nat[1] if nat else None
     with contextlib.suppress(OSError):
         write_json_atomic(path, {"installed": inst, "latest": latest})
     v_in = _version_key((inst or {}).get("version"))
     v_new = _version_key((latest or {}).get("version"))
+    v_nat = _version_key((latest or {}).get("native"))
     outdated = bool(v_in and v_new and v_new > v_in)
     can = bool(inst and inst["kind"] in ("原生", "npm", "npm（本地）"))
     advice = ""
     if outdated and not can:
-        advice = ("brew upgrade claude-code" if inst["kind"] == "Homebrew"
+        advice = (brew_upgrade_cmd(found[0]) if inst["kind"] == "Homebrew"
                   else "这份 claude 不是官方安装器或 npm 装的，先确认它是什么；要装官方的运行 cam env install")
+    elif inst and latest and latest.get("source") == "npm" and v_nat and v_nat > max(v_new or v_nat, v_in or v_nat):
+        # npm 上还没有、官方安装器已经有的版本：claude update 升不到，不算“有新版本”，只说清楚怎么拿到
+        advice = (f"npm 上的 {latest['channel']} 现在是 {latest['version']}，官方安装器已经到 {latest['native']}：npm 装的用 claude update 升不到它，"
+                  "过几天 npm 会跟上。想现在就用：终端里运行 claude install 换成官方原生版，换完运行 cam env fix 看看有没有多出来的一份")
     return {"installed": {k: inst[k] for k in ("path", "kind", "version")} if inst else None,
-            "latest": {k: latest[k] for k in ("channel", "version", "checked_at")} if latest else None,
+            "latest": {k: latest.get(k) for k in ("channel", "version", "source", "native", "checked_at")} if latest else None,
             "outdated": outdated, "can_update": outdated and can, "advice": advice}
 
 
@@ -10866,13 +11000,7 @@ def cmd_env_clean(store, args):
         if not confirm("确定要把整个 Claude Code 配置删除、不留备份？恢复不了" if no_backup else "确定要把整个 Claude Code 配置移走？"):
             print("已取消")
             return
-    kc = None
-    if (args.logout or args.purge) and use_keychain():
-        kc = keychain_read()
-        if not kc and keychain_exists():
-            # 读不出来就删，最新的 refresh token 就没了
-            raise CamError("钥匙串里有 Claude Code 的登录，但读取失败（被拒绝或超时）。为了不丢掉最新的登录，"
-                           "这次什么都没改。重新运行，弹窗时点“始终允许”")
+    kc = live_keychain_checked() if args.logout or args.purge else None  # 读不出来就删，最新的 refresh token 就没了
     if args.logout or args.purge:
         with store.lock():
             data = store.load()
@@ -10901,13 +11029,7 @@ def cmd_env_clean(store, args):
     if cache:
         print(color(f"✓ 已清理 {len(cache)} 项缓存", "g"))
     if args.logout:
-        backup = backup_live(store, "env-logout")
-        if kc:
-            keychain_delete()
-        if os.path.exists(claude_credentials_file()):
-            os.unlink(claude_credentials_file())
-        if os.path.exists(claude_json_file()):
-            write_oauth_account(None)
+        backup = logout_live(store, "env-logout")
         mark_logged_out(store)
         print(color(f"✓ 已退出登录，退出前的登录状态备份在 {backup}", "g"))
         print("  运行 claude 重新登录，或 cam switch <账号> 切回已保存的账号")
@@ -11904,6 +12026,11 @@ AUTO_RUN_ADVICE = ("钩子会在 Claude Code 的特定时刻自动运行命令�
 REMOTE_APP_ADVICE = ("远程控制软件开着时，别人拿到设备代码和密码就能连进来，直接用你登录着的 Claude 网页和 Claude Code。不用时退出，"
                      "别把代码和密码告诉别人；自称客服、要你装远程软件“帮你处理”的，多半是骗子。只列出来，不扣分。")
 
+CC_SETTINGS_SHOWN = 3  # 评分卡上最多写出几条本机设置，其余只说个数；完整清单在“一键清理”里
+CC_SETTINGS_ADVICE = ("第三方中转、API Key 这类设置会让 Claude Code 不用订阅登录、或者把请求发到别处，切换账号可能看起来不生效；"
+                      "多装的 claude 容易出现“升级了却没生效”。完整清单在环境页的“一键清理”里（命令行：cam env fix），默认只列出来，"
+                      "确认了才改。是你自己设的（公司网关、按量计费的 API Key）就不用管。")
+
 
 def scan_keys(text):
     """一段文字里有几行带着 Claude 的密钥（sk-ant- 开头）、都是哪几类：{"count", "kinds"}（KEY_KINDS 里的说法，去重排好序）。
@@ -12797,12 +12924,36 @@ def is_ip_literal(host):
         return False
 
 
+def cc_settings_summary():
+    """本机会让 Claude Code 偏离订阅登录的设置、第三方路由工具和多装的 claude，给环境评分卡用的摘要：
+    {"n": 一共几项, "relay": 其中第三方中转这类的有几项, "texts": [前几条的说明，不带密钥]}；没发现是 n = 0，没查成是 None。
+    和“一键清理”是同一次扫描里的那一部分（login_override_findings，只留能清理的和不只是说明的）；钩子、MCP、证书那些不算在这里
+    （钩子和 MCP 另有“会自动运行的”一项）。装了几份只看 PATH，不去运行它们。
+    测试用 CAM_TEST_CC_SETTINGS：设了就不扫这台电脑（空字符串当作没查，否则是一段 JSON）。"""
+    t = os.environ.get("CAM_TEST_CC_SETTINGS")
+    if t is not None:
+        return json.loads(t) if t else None
+    try:
+        found = [f for f in login_override_findings()[0] if f["fix"] is not None or f["level"] != "info"]
+        relay = sum(1 for f in found if f["level"] == "warn")  # 这一段里标“注意”的就是第三方中转的变量和别家的模型名
+        texts = [f["text"] for f in found + relay_tool_findings()]
+        inst = claude_installs()
+        if len(inst) > 1:
+            texts.append(f"PATH 里有 {len(inst)} 份 claude，实际运行的是 {short_path(inst[0][0])}（{inst[0][2]}）")
+        elif inst and inst[0][2] == "第三方":
+            texts.append(f"实际运行的 claude（{short_path(inst[0][0])}）是第三方的 npm 包，不是官方的")
+    except Exception:  # noqa: BLE001  这一项只是提醒，扫描出错不能拖垮整次环境检测
+        return None
+    return {"n": len(texts), "relay": relay, "texts": texts[:CC_SETTINGS_SHOWN]}
+
+
 def local_env():
     """本机的区域设置、代理和 VPN 快照，和出口一起缓存，免得界面每次刷新都去跑系统命令。
     顶部环境卡和服务检测都用这一份，两边的分数才一致。hosts：hosts 文件里把 Claude 的域名指到了哪（没有是 []）；
     creds_mode：登录凭据文件别的用户也读得到时是它的权限，正常是 None；wifi：连着的 Wi-Fi 的名字和加没加密，有线、没查到是 None。
     安全项：history_keys（命令历史里留着密钥的文件）、perm_bypass（设成不问就执行的那份设置）、auto_run（钩子和 MCP 服务器）、
-    config_mode（~/.claude.json 别人也读得到时的权限）、remote（在跑的远程控制软件）、lan（对局域网开放的面板和代理）。"""
+    config_mode（~/.claude.json 别人也读得到时的权限）、remote（在跑的远程控制软件）、lan（对局域网开放的面板和代理）。
+    cc_settings：第三方中转、API Key 这类设置和多装的 claude 的摘要（cc_settings_summary；只有脚本版查，桌面版引擎没有这一项）。"""
     tz = system_timezone()
     lc = system_locale()
     tun = default_route_tunnel()
@@ -12813,7 +12964,8 @@ def local_env():
             "proxy": proxy_parts(), "tunnel": list(tun) if tun else None, "hosts": hosts_overrides(),
             "creds_mode": creds_file_mode(), "wifi": wifi_info(), "history_keys": history_keys(), "perm_bypass": bypass,
             "auto_run": auto_run, "config_mode": config_file_mode(), "remote": remote_apps(procs), "lan": lan_exposed(),
-            "vpn_procs": vpn_process_scan(procs), "virtual_nics": virtual_interfaces(), "keyboard": keyboard_layout()}
+            "vpn_procs": vpn_process_scan(procs), "virtual_nics": virtual_interfaces(), "keyboard": keyboard_layout(),
+            "cc_settings": cc_settings_summary()}
 
 
 def proxy_vpn_items(env):
@@ -13078,6 +13230,17 @@ def default_route_tunnel():
     return (name, k) if name and k else None
 
 
+def account_recent_regions(acc, now=None):
+    """这个账号最近 ACCOUNT_REGION_DAYS 天用过的出口地区：{"days", "locs": [地区代码，最近用的在前], "last_at": 最近一次的时间}。
+    环境评分里“当前账号在多个地区用过”和环境页的“各账号”卡用的是这同一份。
+    规则和 Rust 版 health::account_recent_regions 一致（tests/shared/account_regions.json 的 recent）。"""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    cutoff = now - dt.timedelta(days=ACCOUNT_REGION_DAYS)
+    hits = [r for r in acc.get("regions") or []
+            if isinstance(r, dict) and r.get("loc") and parse_iso(r.get("at")) and parse_iso(r["at"]) >= cutoff]
+    return {"days": ACCOUNT_REGION_DAYS, "locs": [r["loc"] for r in hits], "last_at": hits[0]["at"] if hits else None}
+
+
 def note_account_region(data, acc_id, loc, reg=None):
     """记一笔“这个账号在这个出口地区用过”，给风险提示和诊断导出用（每个账号只留最近几个地区）。
 
@@ -13137,7 +13300,7 @@ def region_view(data):
         return {"loc": None, "loc_name": None, "ip": None, "status": None, "checked_at": None, "message": "还没有检测过出口地区", "advice": "",
                 "warp": False, "prev_loc": None, "changed_at": None, "org": None, "asn": None, "city": None, "ip_type": None,
                 "reg_loc": None, "reg_loc_name": None, "meta_source": None, "lookup_mode": None, "failed_at": None, "fail_count": 0,
-                "plain_http": None, "wifi": None, "domains": []}
+                "plain_http": None, "wifi": None, "cc_settings": None, "domains": []}
     status = region_status(c.get("loc"))
     return {"loc": c.get("loc"), "loc_name": region_name(c.get("loc")), "ip": c.get("ip"), "status": status, "checked_at": c["checked_at"],
             "message": region_message(c.get("loc"), status), "advice": REGION_ADVICE[status],
@@ -13151,6 +13314,9 @@ def region_view(data):
             # 连着的 Wi-Fi：{"ssid", "security": open / wep / wpa}；有线、没查到是 None
             "wifi": (lambda w: {"ssid": w.get("ssid"), "security": w.get("security")} if isinstance(w, dict) and w.get("security") else None)(
                 (c.get("env") or {}).get("wifi") if isinstance(c.get("env"), dict) else None),
+            # 本机的 Claude Code 设置里有几项要留意（第三方中转、API Key、多装的 claude）：0 是查了没有，None 是没查（旧缓存、桌面版引擎）
+            "cc_settings": (lambda v: v["n"] if isinstance(v, dict) and isinstance(v.get("n"), int) and not isinstance(v["n"], bool) else None)(
+                (c.get("env") or {}).get("cc_settings") if isinstance(c.get("env"), dict) else None),
             # Claude Code 用的 API、续登录的地址各自看到的出口：[{"host", "ip", "loc", "status"}]，没问到是 []
             "domains": [dict(d, status=region_status(d["loc"])) for d in c.get("domains") or []
                         if isinstance(d, dict) and d.get("loc") and d.get("host")]}
@@ -13556,6 +13722,16 @@ def risk_items(data, include_region=True, note_age=True):
     if (env or {}).get("remote"):
         out.append({"kind": "remote_app", "level": "info", "text": f"正在运行远程控制软件：{'、'.join(env['remote'])}" + env_old,
                     "advice": REMOTE_APP_ADVICE})
+    cs = (env or {}).get("cc_settings")
+    if isinstance(cs, dict) and isinstance(cs.get("n"), int) and not isinstance(cs["n"], bool) and cs["n"] > 0:
+        # 本机的 Claude Code 设置（第三方中转、API Key、多装的 claude）：只列出来，算“说明”，不扣分——是你自己设的就没事，
+        # 一直在的设置也不该盖过别的提醒。lines：前几条各是什么（界面上一条一行），写不下的只说个数；完整清单在“一键清理”里
+        n, relay = cs["n"], cs.get("relay") if isinstance(cs.get("relay"), int) and not isinstance(cs.get("relay"), bool) else 0
+        texts = [t for t in cs.get("texts") or [] if isinstance(t, str) and t]
+        out.append({"kind": "cc_settings", "level": "info",
+                    "text": f"本机的 Claude Code 设置里有 {n} 项要留意" + (f"，其中 {relay} 项是第三方中转这类" if relay > 0 else "") + env_old,
+                    "lines": texts + ([f"另有 {n - len(texts)} 项" if texts else f"共 {n} 项"] if n > len(texts) else []),
+                    "advice": CC_SETTINGS_ADVICE})
     if reg.get("warp"):
         add("warp", "info", "出口经过 Cloudflare WARP / Zero Trust",
             "上面的出口地区是 WARP 的出口，不是本机网络的真实出口；Anthropic 按使用者所在地判断。")
@@ -13589,20 +13765,14 @@ def risk_items(data, include_region=True, note_age=True):
     act = (data.get("active") or {}).get("claude_code")
     acc = next((a for a in data.get("accounts") or [] if a["id"] == act), None)
     if acc:
-        cutoff = now - dt.timedelta(days=ACCOUNT_REGION_DAYS)
-        locs = [r["loc"] for r in acc.get("regions") or []
-                if r.get("loc") and parse_iso(r.get("at")) and parse_iso(r["at"]) >= cutoff]
+        locs = account_recent_regions(acc, now)["locs"]
         if len(locs) > 1:
             add("account_regions", "warn",
                 f"当前账号“{acc['label']}”{ACCOUNT_REGION_DAYS} 天内从 {len(locs)} 个地区使用过：{'、'.join(region_label(l) for l in locs)}",
                 "同一账号短时间在多个地区使用（出差、VPN、多人共用）是常见的风控触发点，可能被要求重新验证或限制使用。"
                 "不是你自己用的话，" + ACTIVE_SESSIONS_TIP, cached=False)
     n = sum(1 for a in data.get("accounts") or [] if a.get("kind") == "claude_code")
-    if n >= 4:
-        add("accounts", "warn", f"本机保存了 {n} 个 Claude Code 账号——数量较多",
-            "同一台电脑上有这么多账号比较显眼。按 Anthropic 消费者条款，账号和登录信息不能给别人用或分享。"
-            "如果都是自己的，条款没有明确禁止，但服务端能看到同一个出口 IP 上的账号数。", cached=False)
-    elif n >= 2:
+    if n >= 2:  # 只提醒、不扣分，几个号都一样：管多个号就是 cam 的用途，条款也没有按数量划线
         add("accounts", "info", f"本机保存了 {n} 个 Claude Code 账号",
             "按 Anthropic 消费者条款，账号和登录信息不能给别人用或分享；一个人自己用多个号条款没有明确禁止。", cached=False)
     if old and not fail:  # 没连上那一条已经说了结果是多久前的、怎么重新检测
@@ -13640,8 +13810,8 @@ RISK_WEIGHTS = {
     ("tls_version", "warn"): 10, ("tls_version", "info"): 0, ("tls_version", "ok"): 0,
     ("doh_leak", "warn"): 15, ("doh_leak", "ok"): 0, ("doh_leak", "info"): 0,
     ("usage_time", "info"): 0, ("sessions_many", "warn"): 10, ("sessions_many", "info"): 0,
-    ("accounts", "warn"): 10,
     ("vpn_process", "info"): 0, ("virtual_nic", "info"): 0, ("keyboard", "info"): 0,
+    ("cc_settings", "info"): 0,
 }
 # 扣分规则写给人看的说法（面板评分卡里的“扣分规则”、cam risk --rules）：每条对应 RISK_WEIGHTS 里扣分的一项，分数从那里取，
 # 所以界面上列的和实际扣的不会对不上。和 Rust 版 RISK_RULES / RISK_NOTICES 一致（tests/shared/risk_rules.json）
@@ -13682,7 +13852,6 @@ RISK_RULES = (
     ("tls_version", "warn", "TLS 版本低于 1.2，可能被中间设备降级"),
     ("doh_leak", "warn", "DNS-over-HTTPS 出口与 HTTP 出口不一致，DoH 查询绕过了代理"),
     ("sessions_many", "warn", "同时运行的 Claude Code 会话数量异常多"),
-    ("accounts", "warn", "本机保存的 Claude Code 账号数量较多"),
     ("vpn", "info", "默认路由走 VPN / 隧道"),
     ("web", "bad", "claude.ai 连不上，或者拒绝访问"),
     ("proxy", "info", "设了代理（环境变量或系统代理）"),
@@ -13706,6 +13875,8 @@ RISK_NOTICES = (
     "cam 面板开着局域网访问（Wi-Fi 有加密时）、本机代理对局域网开放、~/.claude.json 别的用户也读得到",
     "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件（只列出来，看看有没有不是你装的）",
     "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
+    "本机保存了几个 Claude Code 账号（几个都不扣分；账号不能给别人用）",
+    "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）",
 )
 
 
@@ -14562,6 +14733,10 @@ STATUS_SUMMARY_URLS = [u for u in os.environ.get(
 ).split(",") if u]
 # 官方原生安装器取版本号的地方（claude.ai/install.sh 里的 DOWNLOAD_BASE_URL），<渠道> 文件里就是版本号；空字符串表示不查
 CLAUDE_RELEASES_URL = os.environ.get("CAM_CLAUDE_RELEASES_URL", "https://downloads.claude.ai/claude-code-releases")
+# npm 装的 Claude Code 升级时查的是 npm 源：<源>/-/package/<包名>/dist-tags 里的 latest / stable（官方源和国内几个镜像都有这个地址）。
+# 对着 Claude Code 2.1.340 的程序核过：npm 装的 claude update 运行 npm view <包名>@<渠道> version，原生的查官方安装器那个地址
+CLAUDE_NPM_PACKAGE = "@anthropic-ai/claude-code"
+NPM_REGISTRY = "https://registry.npmjs.org"
 # 状态页里和这里有关的组件：Claude Code、API、claude.ai，再加上续登录用的 Console（platform.claude.com）。按词比，见 status_relevant
 STATUS_COMPONENT_WORDS = ("claude code", "api", "claude.ai", "console", "api.anthropic.com", "platform.claude.com")
 # 有关的组件出了这些状态就提醒：部分 / 严重故障是“要处理”，性能下降、维护中是“留意”
@@ -14672,18 +14847,64 @@ def _version_key(v):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def latest_claude_version(timeout=6):
-    """官方原生安装器给的最新版本：(渠道, 版本号)，按 settings.json 的 autoUpdatesChannel（默认 latest）。查不到返回 None。"""
-    if not CLAUDE_RELEASES_URL:
+def kept_install(found):
+    """PATH 里几份 claude 留哪一份（install_findings 的规则）：官方原生的 > 官方 npm / Homebrew 的 > 实际运行的那份。没装是 None。"""
+    if not found:
         return None
+    return (next((f for f in found if f[2] == "原生"), None)
+            or next((f for f in found if f[2] in ("npm", "npm（本地）", "Homebrew")), found[0]))
+
+
+def npm_registry():
+    """npm 用的源（npm view 查的就是它）：环境变量 npm_config_registry，其次 ~/.npmrc 里的 registry=，都没有就是官方的。
+    只认 http(s) 地址；.npmrc 里别的行（可能有令牌）不看。测试用 CAM_NPM_REGISTRY（空字符串 = 不查）。"""
+    t = os.environ.get("CAM_NPM_REGISTRY")
+    if t is not None:
+        return t.rstrip("/")
+    v = os.environ.get("npm_config_registry") or os.environ.get("NPM_CONFIG_REGISTRY") or ""
+    if not v:
+        m = re.search(r"(?m)^[ \t]*registry[ \t]*=[ \t]*[\"']?([^\s\"']+)", read_text_file(os.path.join(home(), ".npmrc"))[0] or "")
+        v = m.group(1) if m else ""
+    return v.rstrip("/") if re.match(r"https?://[^\s/]+", v) else NPM_REGISTRY
+
+
+def update_source(inst):
+    """这份 claude（claude_installs 里的一项）升级时跟的是哪里的版本号：(来源, 渠道)。
+    npm 装的：来源 "npm"，claude update 对它运行的是 npm view @anthropic-ai/claude-code@<渠道> version，查的是 npm 源，
+    和官方安装器的不是一个数（npm 的 latest 常常晚几个版本）。Homebrew 的：claude-code 这个包跟 stable，claude-code@latest 跟 latest，
+    版本号和官方安装器同一个渠道的一样。别的（原生的、看不出来的、没装）：来源 "官方安装器"。
+    渠道除了 Homebrew 都按 settings.json 的 autoUpdatesChannel（默认 latest）。"""
+    kind, real = (inst[2], inst[1]) if inst else ("", "")
+    if kind == "Homebrew":
+        return "Homebrew", "latest" if "claude-code@latest" in real.replace("\\", "/").lower() else "stable"
     try:
-        s = read_json(os.path.join(claude_config_dir(), "settings.json"), {}) or {}
+        st = read_json(os.path.join(claude_config_dir(), "settings.json"), {}) or {}
     except CamError:
-        s = {}
-    ch = "stable" if isinstance(s, dict) and s.get("autoUpdatesChannel") == "stable" else "latest"
-    st, txt = http_text(f"{CLAUDE_RELEASES_URL.rstrip('/')}/{ch}", timeout)
-    v = txt.strip() if st == 200 else ""
-    return (ch, v) if re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", v) else None
+        st = {}
+    ch = "stable" if isinstance(st, dict) and st.get("autoUpdatesChannel") == "stable" else "latest"
+    return ("npm" if kind in ("npm", "npm（本地）") else "官方安装器"), ch
+
+
+def latest_claude_version(timeout=6, inst=None, source=None):
+    """这份 claude 能升到的最新版本：(渠道, 版本号, 来源)，来源和渠道见 update_source。inst 不给就看 PATH 里留下的那份（kept_install）；
+    source 给了就按它查（"官方安装器"：不管怎么装的，看官方安装器到哪个版本了）。查不到返回 None。"""
+    src, ch = update_source(inst if inst is not None else kept_install(claude_installs()))
+    src = source or src
+    if src == "npm":
+        reg = npm_registry()
+        if not reg:
+            return None
+        st, txt = http_text(f"{reg}/-/package/{CLAUDE_NPM_PACKAGE}/dist-tags", timeout)
+        try:
+            v = json.loads(txt).get(ch) if st == 200 else None
+        except (ValueError, AttributeError):
+            v = None
+    else:
+        if not CLAUDE_RELEASES_URL:
+            return None
+        st, txt = http_text(f"{CLAUDE_RELEASES_URL.rstrip('/')}/{ch}", timeout)
+        v = txt.strip() if st == 200 else ""
+    return (ch, v, src) if isinstance(v, str) and re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", v) else None
 
 
 def status_relevant(name):
@@ -15227,11 +15448,12 @@ def checkup_service(store, offline, svc=None, summary=None):
         if reg.get("status"):
             ok = reg["status"] == "supported"
             out.append(ck("ok" if ok else "warn", reg["message"], "" if ok else reg["advice"], kind="region"))
-        out += [ck(r["level"], r["text"], r["advice"], kind=r["kind"]) for r in risk_items(data, note_age=False)]
+        # 本机设置那一条不放这里：下面“本机 Claude Code”一节逐条列着同一批设置，不重复
+        out += [ck(r["level"], r["text"], r["advice"], kind=r["kind"]) for r in risk_items(data, note_age=False) if r["kind"] != "cc_settings"]
         if ssl_state()[1]:
             out.append(ck("info", f"证书：本机 Python 没带根证书，已自动改用 {ssl_state()[1]}（证书照常校验）"))
         return out
-    items = [dict(i) for i in svc or []]
+    items = [dict(i) for i in svc or [] if i.get("kind") != "cc_settings"]  # 本机设置：下面“本机 Claude Code”一节逐条列着，不重复
     if summary is not None:  # 下面有状态页的完整摘要，服务检查里那一行就不重复了
         items = [i for i in items if i.get("kind") != "status"]
     hosts = {"api": urllib.parse.urlparse(API_BASE).hostname or API_BASE,
@@ -15255,7 +15477,7 @@ def checkup_local_claude(store, latest=None):
         cur = re.search(r"\d+\.\d+\.\d+", ver or "")
         if latest and cur and _version_key(latest[1]) and _version_key(cur.group(0)) \
                 and _version_key(latest[1]) <= _version_key(cur.group(0)):
-            out.append(ck("ok", f"Claude Code 已是最新版本（{latest[0]} 渠道 {latest[1]}）"))
+            out.append(ck("ok", f"Claude Code 已是最新版本（{channel_label(latest)} {latest[1]}）"))
     found = inst + env_findings()[0]
     for f in found:  # 第三方中转、API Key 这类设置，多装的、旧版本：能一键清理的带上 fix，面板和 cam doctor 据此提示
         tail = "" if not f["fix"] else "（想去掉的话 cam env fix --all 一起清理）" if f["optional"] else "（cam env fix 可以一键清理）"
@@ -16432,6 +16654,8 @@ def main(argv=None):
     s.add_argument("--admin-key")
     s = sub.add_parser("rm", aliases=["remove"], help="删除账号（凭据移入备份）")
     s.add_argument("account")
+    s.add_argument("--logout", action="store_true",
+                   help="这个号是 Claude Code 当前登录的号时：退出它的登录并移除（不用先切到别的号；号已经用不了、切不走时用）")
     s = sub.add_parser("local", help="本地 Claude Code token 消耗统计")
     s.add_argument("--days", type=int, default=7)
     s = sub.add_parser("diag", help="一个账号的诊断报告：现在的问题、出问题时的现场（出口 IP、环境）、用过的出口、当前环境，不含密钥")
@@ -16610,8 +16834,11 @@ def main(argv=None):
         elif c == "set":
             cmd_set(store, args)
         elif c in ("rm", "remove"):
-            acc, d = remove_account(store, args.account)
-            print(f"已删除 {acc['label']}，凭据已移到 {d}")
+            acc, d, out = remove_account(store, args.account, logout=args.logout)
+            print(removed_message(acc, out, len(running_claude_processes()) if out else 0) if out
+                  else f"已删除 {acc['label']}，凭据已移到 {d}")
+            if out:
+                print(f"备份目录：{d}")
         elif c == "local":
             data = store.load()
             names = {a["id"]: a["label"] for a in data["accounts"]}

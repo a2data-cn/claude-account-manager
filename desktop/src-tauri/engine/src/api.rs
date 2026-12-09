@@ -74,6 +74,30 @@ fn health_text(kind: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+/// 申诉入口和说明：对着 Anthropic 帮助中心《Safeguards warnings and appeals》核过（2026-12-09）。与 cam.py 一致。
+pub const APPEAL_URL: &str = "https://claude.ai/restricted";
+pub const APPEAL_DOC_URL: &str =
+    "https://support.claude.com/en/articles/8241253-safeguards-warnings-and-appeals";
+
+/// 出了事之后一步步怎么办（账号详情里列成 1、2、3）。只有这两种有：号可能是被停用了；别的问题是空的。
+/// 那篇说明没有列申诉要准备什么材料，这里也不编。和 cam.py 的 HEALTH_STEPS 一致（tests/shared/health.json 的 steps）
+pub fn health_steps(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "login_invalid" => &[
+            "先重新登录一次：终端运行 cam login 名字；正在用的号也可以直接在 claude 里 /login。大多数时候只是登录过期了，登上就好。",
+            "登录时网页说账号被停用、登不上：用这个号在浏览器登录 claude.ai，再打开 claude.ai/restricted 看情况；觉得停用有误，在那一页填申诉表（要登录着才看得到）。",
+            "这个号不打算用了：点“移除”。它是当前登录的号也能移除，会先退出它的登录。",
+        ],
+        "forbidden" => &[
+            "先分清是哪一种：账号或组织被停用，出口在不支持的地区，还是这台电脑的网络出口被拦。用这个号在浏览器登录 claude.ai，再打开 claude.ai/restricted。",
+            "那一页写着账号被停用：觉得有误就在那一页填申诉表（要登录着才看得到）；写的是组织被暂停，点那个组织的“Request a review”。Anthropic 说明过现在回复比平时慢。这个号的详情里记着出事时间和当时的出口，填的时候可以对着写。",
+            "网页里一切正常：多半是网络出口的问题。到“环境”页看出口地区，换个网络后回来点“刷新”。",
+            "这个号不打算用了：点“移除”。它是当前登录的号也能移除，会先退出它的登录。",
+        ],
+        _ => &[],
+    }
+}
+
 /// 要记现场的那几种问题（和 cam.py 的 INCIDENT_KINDS 一致）；每个号留最近 INCIDENT_KEEP 条
 const INCIDENT_KINDS: [&str; 5] = [
     "wrong_owner",
@@ -343,7 +367,11 @@ pub fn account_health(acc: &Value, has_creds: bool, days: Option<i64>) -> Value 
             } else {
                 text.to_string()
             };
-            json!({"kind": k, "level": level, "text": text, "advice": advice, "detail": detail})
+            let mut issue = json!({"kind": k, "level": level, "text": text, "advice": advice, "detail": detail});
+            if !health_steps(k).is_empty() {
+                issue["steps"] = json!(health_steps(k));
+            }
+            issue
         })
         .collect();
     let level = issues
@@ -522,6 +550,15 @@ pub fn public_state(store: &Store, data: &Value) -> Value {
                 })
                 .collect();
             p.insert("exits".into(), Value::Array(exits));
+            // 最近几天用过的出口地区（环境页“各账号”卡）：只有 Claude Code 号记地区
+            p.insert(
+                "recent_regions".into(),
+                if s(a, "kind") == Some("claude_code") {
+                    super::health::account_recent_regions(a, chrono::Utc::now())
+                } else {
+                    Value::Null
+                },
+            );
             match s(a, "kind") {
                 Some("api") => {
                     let sec = store.load_secret(id);
@@ -755,18 +792,33 @@ pub fn update_manual(store: &Store, key: &str, f: &Value) -> R<()> {
     store.save(&mut data)
 }
 
-pub fn remove_account(store: &Store, key: &str) -> R<()> {
+/// 移除账号：凭据、它的浏览器 / 桌面版配置移到备份目录，切号规则一起去掉。返回 (账号, 有没有退出 Claude Code 的登录)。
+/// logout：这个号是 Claude Code 当前登录的号时，先退出它在 Claude Code 里的登录再移除——不用先切到别的号，所以有会话在跑、
+/// 切换要等它们结束的时候（号已经失效、被拒绝，等也没用）也移得掉。不给 logout 时当前登录的号不让移除。与 cam.py 的 remove_account 一致。
+pub fn remove_account(store: &Store, key: &str, logout: bool) -> R<(Value, bool)> {
     // 与 Python / 桌面切换共用操作锁；固定先操作锁、后数据锁，避免搬走启动中的目录。
     let _desktop = try_lock_file(&store.root.join("desktop-switch.lock"))?
         .ok_or("Claude 桌面版正在切换或移除账号，请稍后再试")?;
     let _g = store.lock()?;
     let mut data = store.load()?;
-    let i = find_index(&data, key)?;
-    let acc = accounts(&data)[i].clone();
-    let id = s(&acc, "id").unwrap_or_default().to_string();
+    let id = s(&accounts(&data)[find_index(&data, key)?], "id")
+        .unwrap_or_default()
+        .to_string();
+    let mut leave = false; // 要不要退出 Claude Code 当前的登录
     if active_code_id(&data).as_deref() == Some(id.as_str()) {
-        return Err("这是 Claude Code 当前正在用的账号，请先切换到其它账号再删除".into());
+        if !logout {
+            return Err("这是 Claude Code 当前正在用的账号，请先切换到其它账号再删除；号已经用不了、切不走的话可以退出它的登录并移除：cam rm 名字 --logout（面板的移除对话框里也有）".into());
+        }
+        super::claude::live_keychain_checked()?; // 钥匙串读不出来：趁什么都没动先停下
+                                                 // 最新的 token 先存回它真正的主人名下；认不出主人的新登录照常导入成新账号。
+                                                 // Claude Code 里实际登录的是别的号（snapshot_live 已经把 active 改成它）：那份登录不动，只移除这个号
+        leave = match super::claude::snapshot_live(store, &mut data, None, true)? {
+            Some(j) => s(&accounts(&data)[j], "id") == Some(id.as_str()),
+            None => true,
+        };
     }
+    let i = find_index(&data, &id)?;
+    let acc = accounts(&data)[i].clone();
     super::desktop_app::ensure_removable(store, &acc)?;
     let d = store.new_backup_dir(&format!("removed-{}", id))?;
     let mine = |r: &Value| s(r, "account") == Some(id.as_str());
@@ -778,20 +830,68 @@ pub fn remove_account(store: &Store, key: &str) -> R<()> {
     let mut saved = acc.clone();
     saved["rules"] = json!(rules);
     write_json_atomic(&d.join("account.json"), &saved, true)?;
-    let sp = store.secret_path(&id);
-    if sp.exists() {
-        std::fs::rename(&sp, d.join("secret.json")).map_err(|e| e.to_string())?;
-    }
+    let mut moves: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
     let prof = store.profiles_dir().join(&id);
     if prof.is_dir() {
         // 网页账号的浏览器 Profile（含登录 Cookie）也一起移走
-        std::fs::rename(&prof, d.join("browser-profile")).map_err(|e| e.to_string())?;
+        moves.push((prof, d.join("browser-profile")));
     }
     // 绑定“当前已登录”的桌面版目录就是 Claude 自己的数据，只解除记录，不搬走
     if s(&acc, "kind") == Some("claude_desktop") && s(&acc, "desktop_profile") != Some("default") {
         let desk = store.root.join("desktop-profiles").join(&id);
         if desk.is_dir() {
-            std::fs::rename(&desk, d.join("desktop-profile")).map_err(|e| e.to_string())?;
+            moves.push((desk, d.join("desktop-profile")));
+        }
+    }
+    let sp = store.secret_path(&id);
+    if sp.exists() {
+        moves.push((sp, d.join("secret.json"))); // 密钥最后搬：前面哪步失败都还在原处
+    }
+    let mut done: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+    let put_back = |done: &[(std::path::PathBuf, std::path::PathBuf)]| {
+        for (now, back) in done.iter().rev() {
+            let _ = std::fs::rename(now, back);
+        }
+    };
+    for (src, dst) in &moves {
+        if let Err(e) = std::fs::rename(src, dst) {
+            // 浏览器窗口还开着（Windows 锁住目录）这类：全部搬回去，账号保持原样
+            put_back(&done);
+            return Err(format!(
+                "没能移走这个账号的文件（{}）。它的浏览器窗口或 Claude 还开着的话先关掉再试",
+                e
+            ));
+        }
+        done.push((dst.clone(), src.clone()));
+    }
+    if leave {
+        let live_fp = super::claude::read_live()
+            .ok()
+            .and_then(|(c, _)| c)
+            .and_then(|c| {
+                s(&super::claude::oauth_block(&c), "refreshToken").map(super::claude::token_fp)
+            });
+        // 退出前的登录抄在同一个备份目录里（credentials.json、claude.json）
+        if let Err(e) = super::claude::logout_live(store, &d) {
+            put_back(&done); // 登录没退成：文件搬回去，账号保持原样
+            return Err(format!(
+                "没能退出这个号在 Claude Code 里的登录，账号没有移除：{}",
+                e
+            ));
+        }
+        data["active"]["claude_code"] = Value::Null;
+        if let Some(o) = data.as_object_mut() {
+            o.remove("live_mismatch");
+        }
+        // 这份登录要是还暂存着等核对（认不出主人时放的），一起丢掉：不然以后核对出来又把这个号建回来
+        let pend = store.load_secret(super::claude::PENDING_ID);
+        let pend_fp =
+            s(&super::claude::oauth_block(&pend), "refreshToken").map(super::claude::token_fp);
+        if s(&pend, "candidate") == Some(id.as_str()) || (pend_fp.is_some() && pend_fp == live_fp) {
+            store.delete_secret(super::claude::PENDING_ID);
+            if let Some(o) = data.as_object_mut() {
+                o.remove("live_unverified");
+            }
         }
     }
     if data.get("active").and_then(|a| s(a, "claude_desktop")) == Some(id.as_str()) {
@@ -801,7 +901,25 @@ pub fn remove_account(store: &Store, key: &str) -> R<()> {
     if let Some(a) = data.get_mut("rules").and_then(|v| v.as_array_mut()) {
         a.retain(|r| !mine(r));
     }
-    store.save(&mut data)
+    store.save(&mut data)?;
+    Ok((acc, leave))
+}
+
+/// 移除之后说的一句话。running：退出登录时还在跑的 claude 会话数。与 cam.py 的 removed_message 一致。
+pub fn removed_message(acc: &Value, logged_out: bool, running: usize) -> String {
+    let label = s(acc, "label").unwrap_or("");
+    if !logged_out {
+        return format!(
+            "已移除 {}。Claude Code 的项目和会话都还在，凭据在备份目录里",
+            label
+        );
+    }
+    let tail = if running > 0 {
+        format!("还有 {} 个 Claude Code 会话开着，用的是这个号的登录：把它们关掉，不然它们可能把这个登录写回来、又被当成新账号导入。", running)
+    } else {
+        String::new()
+    };
+    format!("已移除 {}，并退出了它在 Claude Code 里的登录（凭据在备份目录里）。{}现在 Claude Code 是没登录的状态，切换到别的账号就能接着用", label, tail)
 }
 
 /// 面板 / 桌面版的切换。有会话在跑且没指定 mode：让前端先问用户；mode=wait：登记等待；mode=now：直接切。
@@ -1064,8 +1182,18 @@ pub fn route(store: &Store, method: &str, path: &str, body: &Value) -> (u16, Val
             Ok(public_state(store, &store.load()?))
         }
         ("DELETE", ["accounts", id]) => {
-            remove_account(store, id)?;
-            Ok(public_state(store, &store.load()?))
+            // ?logout=1：当前登录的号，退出登录并移除
+            let logout = query.split('&').any(|kv| kv == "logout=1");
+            let (acc, out) = remove_account(store, id, logout)?;
+            let running = if out {
+                super::claude::running_claude_processes().len()
+            } else {
+                0
+            };
+            let mut st = public_state(store, &store.load()?);
+            st["removed"] = json!({"logged_out": out, "running": running,
+                                   "message": removed_message(&acc, out, running)});
+            Ok(st)
         }
         _ => Err("__404__".into()),
     })();

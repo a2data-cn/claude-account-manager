@@ -242,6 +242,9 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }  /* 
 .issue b { display: block; font-size: 13px; }
 .issue .advice { display: block; color: var(--ink); margin-top: 2px; }
 .issue .raw { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.issue .steps { margin: 6px 0 2px; padding-left: 1.5em; display: grid; gap: 4px; line-height: 1.55; overflow-wrap: anywhere; }  /* 出了事一步步怎么办 */
+.issue-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 12.5px; }
+.issue-links a { color: var(--accent); text-underline-offset: 2px; }
 
 /* 额度表：数字 + 进度 + 时间进度刻度 */
 .gauges { display: grid; gap: 14px; align-content: start; }
@@ -504,6 +507,15 @@ details.src[open] summary::before { content: "▾"; }
 .kv .ip { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .kv .sub { display: block; color: var(--muted); font-size: 12px; }
 .kv .advice { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.rlines { margin: 4px 0 2px; padding-left: 1.15em; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }  /* 一条提醒下面的小清单（本机设置的前几条） */
+.rlines li + li { margin-top: 2px; }
+.how { margin-top: 3px; font-size: 12px; color: var(--muted); }  /* 评分卡每一行的“怎么测的” */
+.how > summary { cursor: pointer; width: fit-content; }
+.how > summary:hover { color: var(--ink); }
+.how ul { list-style: none; margin: 6px 0 4px; padding: 8px 10px; display: grid; gap: 8px; background: var(--paper); border: 1px solid var(--track); border-radius: 8px; line-height: 1.55; overflow-wrap: anywhere; }
+.how .hd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 1px; }
+.how .hd b { color: var(--ink); font-weight: 600; }
+.how .w { display: block; opacity: .85; }
 .kv .bad { color: var(--hot); font-weight: 600; }
 .kv .chip { vertical-align: 1px; margin-left: 4px; }
 .flag { font-size: 15px; margin-right: 5px; }
@@ -552,6 +564,25 @@ details.src[open] summary::before { content: "▾"; }
 .score-rules li b { font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; }
 .score-rules li span { color: var(--muted); overflow-wrap: anywhere; }
 .score-rules .hint { margin: 8px 0 0; font-size: 12px; line-height: 1.55; }
+/* 各账号卡：一个号一行，三列（登录、最近几天用过的地区、最近出的事）；窄屏一个号一块，每格前面带列名 */
+.acct-grid { display: grid; grid-template-columns: minmax(120px, max-content) repeat(3, minmax(0, 1fr)); font-size: 13px; line-height: 1.45; }
+.acct-grid > div { padding: 10px 14px 10px 0; border-top: 1px solid var(--line); min-width: 0; }
+.acct-grid > .ag-h { padding-top: 0; padding-bottom: 8px; border-top: 0; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.acct-grid .ag-name { font-weight: 650; overflow-wrap: anywhere; }
+.acct-grid .ag-name .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; font-weight: 400; }
+.acct-grid .ag-cell { display: flex; align-items: flex-start; gap: 7px; }
+.acct-grid .ag-cell .v { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.acct-grid .ag-cell .sub { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.acct-grid .ag-cell .chip { vertical-align: 1px; margin-left: 4px; }
+.acct-grid .flag { font-size: 13px; margin-right: 2px; }
+@media (max-width: 760px) {
+  .acct-grid { grid-template-columns: minmax(0, 1fr); }
+  .acct-grid > .ag-h { display: none; }
+  .acct-grid > div { padding: 3px 0; border-top: 0; }
+  .acct-grid > .ag-name { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .acct-grid > .ag-name:nth-child(5) { margin-top: 0; padding-top: 0; border-top: 0; }
+  .acct-grid .ag-cell::before { content: attr(data-col); flex: none; width: 5.5em; color: var(--muted); font-size: 12px; line-height: 1.65; }
+}
 /* 支持地区卡：当前出口（三处地址各自看到的）、不支持的地区、查一个地区、几条说明 */
 .cards.one { grid-template-columns: minmax(0, 1fr); margin-top: 14px; }
 .rg-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; }
@@ -807,6 +838,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 .rm-list .keep::before { content: "✓ "; color: var(--live); font-weight: 700; }
 .rm-list .drop::before { content: "– "; color: var(--hot); font-weight: 700; }
 .rm-block { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--hot-soft); color: var(--hot); font-weight: 600; font-size: 13px; }
+.rm-note { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--warn-soft); font-size: 13px; line-height: 1.6; }  /* 移除当前登录的号：先退出登录，说明会发生什么 */
 
 .toast {
   position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
@@ -1298,10 +1330,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   }
 
   let toastTimer;
-  function toast(msg, bad) {
+  function toast(msg, bad, ms) {  // ms：话长、要人看完的多留一会儿
     const t = $("#toast");
     t.textContent = msg; t.className = "toast show" + (bad ? " bad" : "");
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.className = "toast"), bad ? 5000 : 2600);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.className = "toast"), ms || (bad ? 5000 : 2600));
   }
 
   // ---- 格式化
@@ -1611,6 +1643,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // 命令行参数：有空格、引号之类的用单引号包起来
   const shellArg = (s) => /^[A-Za-z0-9_.\-一-鿿]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
   const reloginCmd = (a) => `cam login ${shellArg(a.label || a.id)}`;
+  // 账号被停用时看原因、申诉的地方（要用那个号登录着才看得到）和 Anthropic 帮助中心的说明；和后端的 APPEAL_URL / APPEAL_DOC_URL 一样
+  const APPEAL_URL = "https://claude.ai/restricted", APPEAL_DOC_URL = "https://support.claude.com/en/articles/8241253-safeguards-warnings-and-appeals";
   // 7 天额度的节奏线：虚线是匀速用到重置正好用完，实线是实际已用（采样点 + 现在这个数），比匀速快的部分涂浅黄，
   // 点线按速度往后推（重置前用完的标黄、画到用完那一点；用不完的画到重置时还剩多少）。big：详情里带坐标轴的大图
   function paceSvg(a, big) {
@@ -1760,7 +1794,12 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       hasDays(a) ? ["7 天 · 30 天", dayBars(a, 1)] : null,
       m.note ? ["备注", esc(m.note)] : null,
     ].filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd><span class="v">${v}</span></dd>`).join("");
-    const issues = (h.issues || []).map((i) => `<li class="issue ${esc(i.level)}"><b>${esc(i.text)}</b><span class="advice">${esc(i.advice)}</span>${i.detail ? `<span class="raw">${esc(i.detail)}</span>` : ""}</li>`).join("");
+    // 带 steps 的问题（登录已失效、访问被拒绝）：一步步怎么办列成 1、2、3，下面是 Anthropic 的申诉页和说明；别的还是那一句建议。
+    // 步骤里的“cam login 名字”换成这个号的真命令
+    const issueTodo = (i) => !(i.steps || []).length ? `<span class="advice">${esc(i.advice)}</span>`
+      : `<ol class="steps">${i.steps.map((t) => `<li>${esc(t.split("cam login 名字").join(mail(reloginCmd(a))))}</li>`).join("")}</ol>`
+        + `<span class="issue-links"><a href="${APPEAL_URL}" target="_blank" rel="noopener noreferrer">打开申诉页 claude.ai/restricted</a><a href="${APPEAL_DOC_URL}" target="_blank" rel="noopener noreferrer">Anthropic 的说明（英文）</a></span>`;
+    const issues = (h.issues || []).map((i) => `<li class="issue ${esc(i.level)}"><b>${esc(i.text)}</b>${issueTodo(i)}${i.detail ? `<span class="raw">${esc(i.detail)}</span>` : ""}</li>`).join("");
     const acts = [];
     if (a.kind === "claude_code" && !a.is_active) acts.push(`<button class="btn primary" data-act="switch" data-id="${esc(a.id)}">切换到这个账号</button>`);
     if (a.kind === "claude_web") acts.push(`<button class="btn primary" data-act="open" data-id="${esc(a.id)}">在电脑上打开</button>`);
@@ -1811,14 +1850,14 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     ["泄漏探测", ["udp_exit", "dns_leak", "doh_leak", "ipv6", "ipv6_mismatch"]],
     ["网络诊断", ["dns", "dns_servers", "dns_resolver", "rtt_mismatch", "conn_quality", "proxy_header", "mtu_low", "ttl_hops", "tls_version", "hosts", "http_tamper"]],
     ["代理 / VPN", ["proxy", "vpn", "proxy_down", "proxy_up", "warp", "wifi", "region_change", "region_mismatch", "vpn_process", "virtual_nic"]],
-    ["本机环境", ["clock", "timezone", "locale", "device", "keyboard", "usage_time", "sessions_many"]],
+    ["本机环境", ["clock", "timezone", "locale", "device", "keyboard", "usage_time", "sessions_many", "cc_settings"]],
     ["安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run"]],
     ["服务", ["api", "web", "auth", "tls_chain", "tls_intercept", "status"]],
     ["账号", ["account_regions", "accounts"]],
   ];
   const IP_TYPE = { residential: "家庭 / 公司宽带", hosting: "机房 / 云服务器", proxy: "代理 / VPN 出口", tor: "Tor 出口节点", mobile: "手机网络" };
   function checkItem(it, cls) {
-    return `<li class="${esc(it.level)}${cls ? " " + cls : ""}"><span class="mark">${CHECK_MARK[it.level] || "说明"}</span><span class="v">${esc(it.text)}${it.notice ? ` <span class="chip">只提醒，不扣分</span>` : ""}${it.advice ? `<span class="advice">→ ${esc(it.advice)}</span>` : ""}</span></li>`;
+    return `<li class="${esc(it.level)}${cls ? " " + cls : ""}"><span class="mark">${CHECK_MARK[it.level] || "说明"}</span><span class="v">${esc(it.text)}${it.notice ? ` <span class="chip">只提醒，不扣分</span>` : ""}${riskLines(it)}${it.advice ? `<span class="advice">→ ${esc(it.advice)}</span>` : ""}</span></li>`;
   }
   const checkCard = (name, body, cls) => `<div class="panel ecard${cls ? " " + cls : ""}">${name ? `<h3>${esc(name)}</h3>` : ""}${body}</div>`;
   function renderChecks(items) {  // 返回放进 .check-groups 的内容：总体结论一张通栏的卡，其余每组一张卡
@@ -2028,7 +2067,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const v = ccVer, i = v.installed, l = v.latest, dis = ccVerBusy ? " disabled" : "";
     const chip = !i ? `<span class="chip st-bad">没找到</span>` : v.outdated ? `<span class="chip st-warn">有新版本</span>` : l ? `<span class="chip st-ok">已是最新</span>` : "";
     const rows = i
-      ? `<li class="${v.outdated ? "warn" : "ok"}"><span class="mark">${v.outdated ? "注意" : "正常"}</span><span class="v">现在是 <b>${esc(i.version || "版本未知")}</b>（${esc(i.kind)}，${esc(i.path)}）${l ? `；最新 <b>${esc(l.version)}</b>（${esc(l.channel)} 渠道，${esc(ago(l.checked_at))}查的）` : "；最新版本还没查到"}${v.advice ? `<span class="advice">→ ${esc(v.advice)}</span>` : ""}</span></li>`
+      ? `<li class="${v.outdated ? "warn" : "ok"}"><span class="mark">${v.outdated ? "注意" : "正常"}</span><span class="v">现在是 <b>${esc(i.version || "版本未知")}</b>（${esc(i.kind)}，${esc(i.path)}）${l ? `；最新 <b>${esc(l.version)}</b>（${esc(l.source === "npm" ? `npm 上的 ${l.channel}` : l.source === "Homebrew" ? `Homebrew 的 ${l.channel}` : `${l.channel} 渠道`)}，${esc(ago(l.checked_at))}查的）` : "；最新版本还没查到"}${v.advice ? `<span class="advice">→ ${esc(v.advice)}</span>` : ""}</span></li>`
       : `<li class="bad"><span class="mark">异常</span><span class="v">没找到 Claude Code（看的是面板服务的 PATH）<span class="advice">→ 终端里运行 cam env install 用官方安装器安装</span></span></li>`;
     // 关掉后自动升级：等着 / 正在升 / 上一次的结果（一天内）
     const who = (x) => x.count ? `还有 ${x.count} 个在跑${x.sessions && x.sessions.length ? "：" + esc(x.sessions.slice(0, 5).join("、")) + (x.count > 5 ? " 等" : "") : ""}` : x.known === false ? "看不出还有没有在跑的" : "都关了，马上开始升级";
@@ -2046,7 +2085,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       : `<button class="btn quiet danger" data-act="cc-uninstall"${dis} title="卸载本机的 Claude Code（每一份按各自的装法卸），配置不动">卸载…</button>`
         + `<button class="btn quiet" data-act="cc-reinstall"${dis} title="卸掉现在的，再用官方安装器装一份（不依赖 Node.js），配置不动">重新安装（官方）</button>`;
     return `<div class="cards"><div class="panel ecard wide" id="cc-ver"><h3><span class="eico"><svg><use href="#i-terminal"/></svg></span>Claude Code 版本 ${chip}</h3>
-      <ul class="checks">${rows}${auto}${blocked}</ul><p class="hint">看的是实际运行的那份（PATH 里第一个）。最新版本几个小时查一次；升级就是运行 claude update，正在跑的 claude 重开后用新版本${state && state.platform === "Windows" ? "（Windows 上要先把它们都关掉才换得了文件，cam 可以等你关掉后自动升级）" : ""}。</p>
+      <ul class="checks">${rows}${auto}${blocked}</ul><p class="hint">看的是实际运行的那份（PATH 里第一个）。最新版本几个小时查一次，按这份是怎么装的去查（npm 装的和 npm 上的比，官方安装器装的和官方的比）；升级就是运行 claude update，正在跑的 claude 重开后用新版本${state && state.platform === "Windows" ? "（Windows 上要先把它们都关掉才换得了文件，cam 可以等你关掉后自动升级）" : ""}。</p>
       <div class="sec-acts"><button class="btn quiet" data-act="cc-recheck"${dis}>重新检查</button>${more}${up}</div></div></div>${cmdsHtml()}`;
   }
   // 常用命令（折叠起来）：cam 和 Claude Code 的安装、升级、卸载、清理，按这台电脑的系统给；点一下命令就复制
@@ -2070,7 +2109,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       ["Claude Code 官方命令（不经过 cam，Anthropic 文档里的写法）", [
         ["官方安装器安装", win ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash", win ? "在 PowerShell 里运行；不依赖 Node.js" : "不依赖 Node.js"],
         ["npm 安装", "npm install -g @anthropic-ai/claude-code", "要 Node.js 18 以上"]].concat(mac ? [["Homebrew 安装", "brew install --cask claude-code"]] : []).concat([
-        ["升级", "claude update"], ["看版本", "claude --version"], ["自检（装得对不对、更新状态）", "claude doctor"]])],
+        ["升级", "claude update"], ["npm 版换成官方原生版", "claude install", "npm 上的版本常常晚几个；换成原生版就跟官方安装器的版本走"],
+        ["看版本", "claude --version"], ["自检（装得对不对、更新状态）", "claude doctor"]])],
       ["清理", [
         ["一键清理（第三方中转、多装的几份…）", "cam env fix", "先列出来再问；--all 连官方支持的用法一起清"],
         ["撤销上一次一键清理", "cam env fix --undo"], ["清缓存", "cam env clean --apply"],
@@ -2272,6 +2312,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     ["netsafe", "这张网", ["wifi", "http_tamper"]],
     ["change", "出口变化", ["region_change"]],
     ["security", "安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run"]],
+    ["ccset", "本机设置", ["cc_settings"]],  // 第三方中转、API Key 这类设置和多装的 claude（只有脚本版的后台查；没查时没有这一行）
     ["account", "账号", ["account_regions", "accounts", "sessions_many", "usage_time"]],
     ["service", "Claude 服务", ["api", "web", "tls", "status", "auth", "tls_intercept"]],
     ["stale", "检测时间", ["env_stale", "env_failed"]],
@@ -2279,6 +2320,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   const LEVEL_RANK = { bad: 3, warn: 2, info: 1, ok: 0 };
   // 这一条从环境评分里扣几分（不扣分的不标；旧版后台没有 points，也不标）
   // 关注项（r.notice：Anthropic 那边的状况，不是这台电脑环境的风险）标“只提醒，不扣分”
+  // 一条提醒带的小清单（r.lines，比如本机设置的前几条），一条一行
+  const riskLines = (r) => (r.lines || []).length ? `<ul class="rlines">${r.lines.map((l) => `<li>${esc(mail(l))}</li>`).join("")}</ul>` : "";
   const ptsChip = (r) => r.points ? `<span class="chip ${r.points >= 20 ? "st-error" : "st-warn"}">−${esc(r.points)} 分</span>`
     : r.notice ? `<span class="chip">只提醒，不扣分</span>` : "";
   // 分数变化：什么时候从几分变到几分，多了 / 没有了哪一条扣分，那两次之间出口换没换（exit_note）。
@@ -2319,6 +2362,23 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     return `<div class="panel ecard c-log"><h3><span class="eico"><svg><use href="#i-clock"/></svg></span>分数变化</h3>
       <div class="score-log">${list}${fold}<p class="hint">${note}</p></div></div>`;
   }
+  // 每一行“怎么测的”（state.risk_rules.methods，后台给的同一张表）：这一行管的几种检查各一条，写怎么测、
+  // 判断的依据是官方写明的 / 本机实测的 / 经验判断，什么时候测的。折叠着，展开状态在页面定时重画时保持
+  const BASIS = { official: ["官方依据", "c-ok"], measured: ["本机实测", ""], judgement: ["经验判断", "st-warn"] };
+  const howOpen = new Set();
+  document.addEventListener("toggle", (e) => {
+    const t = e.target;
+    if (t.classList && t.classList.contains("how")) { if (t.open) howOpen.add(t.dataset.row); else howOpen.delete(t.dataset.row); }
+  }, true);
+  function howHtml(key, kinds, st) {
+    const ms = ((st.risk_rules || {}).methods || []).filter((m) => m.kinds.some((k) => kinds.includes(k)));
+    if (!ms.length) return "";
+    const at = (st.region || {}).checked_at;
+    const when = { env: at ? `上次环境检测时测的（${ago(at)}）` : "环境检测时测", live: "每次刷新面板时现看" };
+    return `<details class="how" data-row="${esc(key)}"${howOpen.has(key) ? " open" : ""}><summary>怎么测的</summary><ul>`
+      + ms.map((m) => { const b = BASIS[m.basis] || ["", ""]; return `<li><span class="hd"><b>${esc(m.name)}</b>${b[0] ? `<span class="chip ${b[1]}">${b[0]}</span>` : ""}</span>${esc(m.how)}<span class="w">${when[m.when] || ""}</span></li>`; }).join("")
+      + `</ul></details>`;
+  }
   function envRows(st) {
     const reg = st.region || {}, risks = st.risks || [];
     const okText = {
@@ -2334,24 +2394,25 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       change: reg.prev_loc && reg.changed_at ? `${ago(reg.changed_at)}从 ${esc(reg.prev_loc)} 换到 ${esc(reg.loc)}，已过了观察期` : "最近没变",
       account: "当前账号最近没在多个地区用过",
       security: reg.status ? "命令历史里没有密钥，没设成不问就执行，面板和代理没对局域网开着" : "",
+      ccset: reg.cc_settings === 0 ? "没发现第三方中转、API Key 这类设置，也没有多装的 claude" : "",
       service: "正常",
     };
     const used = new Set();
     const rows = ENV_ROWS.map(([key, title, kinds]) => {
       const hits = risks.filter((r) => kinds.includes(r.kind));
       hits.forEach((r) => used.add(r));
-      return { key, title, hits, ok: okText[key] };
+      return { key, title, kinds, hits, ok: okText[key] };
     });
     const other = risks.filter((r) => !used.has(r));
-    if (other.length) rows.push({ key: "other", title: "其它", hits: other, ok: "" });
+    if (other.length) rows.push({ key: "other", title: "其它", kinds: [], hits: other, ok: "" });
     const flagged = [], passed = [];
     let noted = 0;  // 没扣分、但带着一条提醒的有几项
     for (const r of rows) {
       if (!r.hits.length && !r.ok) continue;
       const level = r.hits.reduce((m, x) => LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m, "ok");
       const hasIssue = r.hits.some((x) => x.level === "bad" || x.level === "warn" || (x.level === "info" && x.points));
-      const body = r.hits.length ? r.hits.map((x) => `<div>${esc(x.text)}${ptsChip(x)}${x.advice ? `<span class="advice">${esc(x.advice)}</span>` : ""}</div>`).join("") : r.ok;
-      const html = `<dt>${r.title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}</span></dd>`;
+      const body = r.hits.length ? r.hits.map((x) => `<div>${esc(x.text)}${ptsChip(x)}${riskLines(x)}${x.advice ? `<span class="advice">${esc(x.advice)}</span>` : ""}</div>`).join("") : r.ok;
+      const html = `<dt>${r.title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}${howHtml(r.key, r.kinds, st)}</span></dd>`;
       if (hasIssue) flagged.push(html); else { passed.push(html); if (r.hits.length) noted++; }
     }
     const passedHtml = passed.length ? `<details class="env-passed"${passedOpen ? " open" : ""}><summary>已通过 ${passed.length} 项检查${noted ? `<span class="n">，其中 ${noted} 项带提醒（不扣分）</span>` : ""}</summary><dl class="kv">${passed.join("")}</dl></details>` : "";
@@ -2600,6 +2661,57 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       ${body}<button id="fp-btn" class="btn">${browserFpResult ? "重新采集" : "采集指纹"}</button></div>`;
   }
 
+  // ---- 各账号卡：本机保存的每个 Claude Code 号一行——登录还能不能用、还剩几天，最近几天用过哪些出口地区，最近出过什么事。
+  // 都是后台已经记着的（账号状态 health、recent_regions、last_incident），这里不联网。只有当前在用的号的使用地区计入环境评分
+  const HEALTH_DOT = { error: "bad", warn: "warn", info: "info", ok: "ok" };
+  const DOT_RANK = { bad: 3, warn: 2, info: 1, ok: 0 };
+  const RELOGIN_KINDS = ["no_credentials", "wrong_owner", "login_invalid", "login_expired", "login_expiring"];  // 这几样的办法都是重新登录一次
+  function acctLogin(a) {
+    const issues = ((a.health || {}).issues || []).slice().sort((x, y) => DOT_RANK[HEALTH_DOT[y.level] || "info"] - DOT_RANK[HEALTH_DOT[x.level] || "info"]);
+    const li = loginInfo(a);
+    if (issues.length) {
+      const top = issues[0], level = HEALTH_DOT[top.level] || "info";
+      // 一格里放不下整段建议：重新登录的给命令，别的取第一句；完整的在账号详情里
+      const todo = RELOGIN_KINDS.includes(top.kind) ? `重新登录一次：${reloginCmd(a)}` : String(top.advice || "").split(/[。；]/)[0];
+      const left = li && level !== "bad" && !issues.some((i) => RELOGIN_KINDS.includes(i.kind)) ? "登录" + li.text : "";  // 登录本身有问题时不再说还剩几天
+      return { level, html: issues.map((i) => esc(mail(i.text))).join("；"), sub: [left, todo].filter(Boolean).map((x) => esc(mail(x))).join(" · ") };  // 打码时命令里的邮箱也打码
+    }
+    return { level: "ok", html: "登录正常" + (li ? `，${esc(li.text)}` : ""), sub: li ? "" : "没带到期时间（老版本 Claude Code 存的登录）" };
+  }
+  function acctRegions(a, st) {
+    const rr = a.recent_regions || { days: 7, locs: [] }, locs = rr.locs || [];
+    const names = locs.map((c) => `${flag(c)}${esc(regionZh(c))}`).join("、");
+    if (!locs.length) return { level: "info", html: `${esc(rr.days)} 天内没有记录`, sub: "切到这个号用过之后才会记" };
+    const last = rr.last_at ? `最近一次 ${esc(ago(rr.last_at))}` : "";
+    if (locs.length === 1) return { level: "ok", html: `只在 ${names} 用过`, sub: last };
+    const risk = a.is_active ? (st.risks || []).find((r) => r.kind === "account_regions") : null;  // 当前号的这一条计入环境评分
+    return { level: "warn", html: `在 ${locs.length} 个地区用过：${names}${risk ? ptsChip(risk) : `<span class="chip">只提醒，不扣分</span>`}`,
+             sub: [last, "不是你自己用的话，到 claude.ai 的“设置 → 账号 → 活动会话”看看登录着的设备"].filter(Boolean).join(" · ") };
+  }
+  function acctIncident(a) {
+    const li = a.last_incident;
+    if (!li) return { level: "ok", html: "没有记录", sub: "" };
+    const exit = [li.loc ? `${flag(li.loc)}${esc(regionZh(li.loc))}` : "", esc(li.ip || "")].filter(Boolean).join(" ");
+    return { level: "info", html: `${esc(ago(li.at))}：${esc(li.text || "出过问题")}`,
+             sub: [exit ? "当时出口 " + exit : "", "完整现场在这个号的“导出诊断”里"].filter(Boolean).join(" · ") };
+  }
+  function accountsCard(st) {
+    const accs = (st.accounts || []).filter((a) => a.kind === "claude_code");
+    if (!accs.length || !accs.some((a) => a.recent_regions)) return "";  // 没有 Claude Code 号，或者旧版后台不给 recent_regions
+    let flagged = 0;
+    const cell = (col, c) => `<div class="ag-cell" data-col="${col}"><i class="dot ${esc(c.level)}"></i><span class="v">${c.html}${c.sub ? `<span class="sub">${c.sub}</span>` : ""}</span></div>`;
+    const rows = accs.map((a) => {
+      const cells = [acctLogin(a), acctRegions(a, st), acctIncident(a)];
+      if (cells.some((c) => c.level === "warn" || c.level === "bad")) flagged++;
+      return `<div class="ag-name">${esc(nameOf(a))}<span class="chips">${a.is_active ? `<span class="chip live">正在用</span>` : ""}${planChip(a)}</span></div>
+        ${cell("登录", cells[0])}${cell("用过的地区", cells[1])}${cell("最近出的事", cells[2])}`;
+    }).join("");
+    const days = (accs.find((a) => a.recent_regions) || {}).recent_regions.days;
+    return `<div class="cards one"><div class="panel ecard c-accts"><h3><span class="eico"><svg><use href="#i-user"/></svg></span>各账号 <span class="chip">${accs.length} 个 Claude Code 账号</span>${flagged ? `<span class="chip st-warn">${flagged} 个要留意</span>` : `<span class="chip c-ok">都正常</span>`}</h3>
+      <div class="acct-grid"><div class="ag-h">账号</div><div class="ag-h">登录</div><div class="ag-h">${esc(days)} 天内用过的地区</div><div class="ag-h">最近出的事</div>${rows}</div>
+      <p class="hint">保存几个号都不扣分。只有正在用的号在多个地区用过才计入环境评分，其它号只列出来。地区是 cam 每次检测和切换时记的出口，没开着 cam 的时候不记。</p></div></div>`;
+  }
+
   function envCard(st) {
     const reg = st.region || {};
     const ready = !!(reg.status && st.risk_score);
@@ -2607,6 +2719,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     return `<section class="block" id="env" aria-label="环境状态">
       <div class="sec-head"><h2>环境</h2><span class="hint">本机能看到的信号：出口 IP、IP 类型、代理 / VPN、时区语言、出口变化、账号地区、安全项。只提醒，不拦任何操作</span>${envButton(ready ? "重新检测" : "立即检测")}</div>
       ${progHtml()}<div class="cards env${log ? "" : " nolog"}">${exitCard(reg)}${scoreCard(st)}${log}</div>
+      ${accountsCard(st)}
       ${regionsCard(st)}
       <div id="env-result">${envChecksHtml()}</div>
       <div class="cards one">${webrtcCard(st)}${browserFpCard(st)}</div>
@@ -3774,17 +3887,26 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 
   // ---- 移除：只从这个工具里移除，Claude Code 的项目、会话、设置都保留
   let removing = null;
-  function openRemove(a) {
-    removing = a;
-    const blocked = (a.kind === "claude_code" || a.kind === "claude_desktop") && a.is_active;
-    $("#rm-title").textContent = `移除“${nameOf(a)}”？`;
-    $("#rm-body").innerHTML = `只从这个工具里移除，不会动 Claude 本身：
+  // 当前登录的 Claude Code 号也能移除：先退出它在 Claude Code 里的登录再移除（DELETE …?logout=1），不用先切到别的号——
+  // 号已经失效、有会话在跑切不走的时候就靠这个。桌面版账号还是要先换到别的。removeHtml 单独拿出来，方便渲染检查
+  const removeLogout = (a) => a.kind === "claude_code" && a.is_active;
+  function removeHtml(a, st) {
+    const logout = removeLogout(a), blocked = a.kind === "claude_desktop" && a.is_active;
+    const n = ((st || {}).sessions || {}).count || 0, bad = (a.health || {}).level === "error";
+    return `只从这个工具里移除，不会动 Claude 本身：
       <ul class="rm-list">
         <li class="keep">保留：Claude Code 的项目、会话记录、设置和 MCP 配置（~/.claude 里的都不动）</li>
         <li class="keep">保留：这个账号在 Anthropic 那边的订阅、对话和数据</li>
         <li class="drop">移除：这里保存的${a.kind === "api" ? " API Key" : a.kind === "claude_web" ? " sessionKey 和独立浏览器窗口的登录状态" : a.kind === "claude_desktop" ? (a.desktop_profile === "default" ? " 和桌面版的对应关系（不会删掉 Claude 自己的登录数据）" : " 这个号单独的桌面版登录配置") : "登录凭据"}、它的切号规则（都移到备份目录，可以找回）</li>
-      </ul>${blocked ? `<div class="rm-block">${a.kind === "claude_desktop" ? "这是工具上次打开的桌面版配置，请先用工具打开其它桌面版账号再移除。" : "这是 Claude Code 正在用的账号，先切换到其它账号再移除。"}</div>` : ""}`;
-    $("#rm-ok").disabled = blocked;
+        ${logout ? `<li class="drop">退出：它在 Claude Code 里的登录（退出前的登录也放进备份目录）</li>` : ""}
+      </ul>${blocked ? `<div class="rm-block">这是工具上次打开的桌面版配置，请先用工具打开其它桌面版账号再移除。</div>` : ""}${logout ? `<div class="rm-note">这是 Claude Code 正在用的账号，不用先切走：移除时先退出它的登录。移除后 Claude Code 是没登录的状态，切换到别的账号就能接着用。${n ? `<br>现在有 ${esc(n)} 个 Claude Code 会话开着，用的是这个登录：移除后把它们关掉重开；不关的话它们可能把这个登录写回来，又被当成新账号导入。` : ""}${bad ? "" : "<br>这个号现在是正常的：只是想换个号用，点取消，直接切换到别的账号就行。"}</div>` : ""}`;
+  }
+  function openRemove(a) {
+    removing = a;
+    $("#rm-title").textContent = `移除“${nameOf(a)}”？`;
+    $("#rm-body").innerHTML = removeHtml(a, state);
+    $("#rm-ok").disabled = a.kind === "claude_desktop" && a.is_active;
+    $("#rm-ok").textContent = removeLogout(a) ? "退出登录并移除" : "移除";
     $("#dlg-remove").returnValue = "";
     $("#dlg-remove").showModal();
   }
@@ -3794,9 +3916,11 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (!a || $("#dlg-remove").returnValue !== "ok") return;
     await busy(null, async () => {
       try {
-        state = await api("DELETE", "/api/accounts/" + a.id);
+        state = await api("DELETE", "/api/accounts/" + a.id + (removeLogout(a) ? "?logout=1" : ""));
         if (selectedId === a.id) selectedId = null;
-        render(); toast("已移除。Claude Code 的项目和会话都还在，凭据在备份目录里");
+        const done = state.removed;  // 只在这一次的回话里有：退没退出登录、还有几个会话开着
+        delete state.removed;
+        render(); toast(done && done.message ? done.message : "已移除。Claude Code 的项目和会话都还在，凭据在备份目录里", false, done && done.logged_out ? 12000 : 0);
       } catch (e) { toast(e.message, true); }
     });
   });

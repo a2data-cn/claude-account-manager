@@ -54,6 +54,7 @@ class MockAnthropic(http.server.BaseHTTPRequestHandler):
     status_summary = "operational"  # 状态页摘要 /summary.json：operational / incident / other（只有无关的 Cowork 坏了）；/summary-down.json 总是 503
     usage_code = None  # 设了就让 /api/oauth/usage 返回这个状态码（比如 429 限流）
     release_latest = "2.1.0"  # /releases/latest：Claude Code 原生安装器的最新版本号
+    npm_tags = {"latest": "2.1.0", "stable": "2.0.9", "next": "2.1.1"}  # /npm/-/package/@anthropic-ai/claude-code/dist-tags：npm 源上的版本
     down = ()  # 这些路径（按前缀）一律回 503：接口连得上但答不上来
     slow = {}  # 路径前缀 -> 秒：收到请求先等这么久再回（卡住的接口）；hold.set() 让等着的马上放行
     hold = threading.Event()
@@ -209,6 +210,8 @@ class MockAnthropic(http.server.BaseHTTPRequestHandler):
             return self._send(503, {"error": "down"})
         if self.path in ("/releases/latest", "/releases/stable"):
             return self._send_html(200, self.release_latest + "\n")
+        if self.path in ("/npm/-/package/@anthropic-ai/claude-code/dist-tags", "/npm2/-/package/@anthropic-ai/claude-code/dist-tags"):
+            return self._send(200, self.npm_tags)
         if self.path == "/api/oauth/usage" and self.usage_code:
             return self._send(self.usage_code, {"error": {"message": "rate limited"}})
         if self.path == "/api/oauth/usage":
@@ -285,6 +288,7 @@ class CamTest(unittest.TestCase):
         os.environ["CAM_STATUS_URL"] = base + "/status.json"
         os.environ["CAM_STATUS_SUMMARY_URLS"] = base + "/summary.json"
         os.environ["CAM_CLAUDE_RELEASES_URL"] = base + "/releases"
+        os.environ["CAM_NPM_REGISTRY"] = base + "/npm"  # npm 装的 Claude Code 查最新版本用的源：不读这台电脑的 .npmrc，不连真的 npm
         os.environ["CAM_CF_META_URL"] = base + "/meta"
         os.environ["CAM_IPAPI_URL"] = base + "/ipapi"
         os.environ["CAM_IPAPI_IS_URL"] = base + "/ipapiis"
@@ -317,6 +321,7 @@ class CamTest(unittest.TestCase):
         os.environ["CAM_TEST_VPN_PROCS"] = ""  # 不扫描 VPN 进程
         os.environ["CAM_TEST_INTERFACES"] = ""  # 不扫描虚拟网卡
         os.environ["CAM_TEST_KEYBOARD"] = ""  # 不检测键盘布局
+        os.environ["CAM_TEST_CC_SETTINGS"] = ""  # 不扫这台电脑真的 Claude Code 设置和 PATH 里装了几份（评分卡“本机设置”一行）
         os.environ.pop("HISTFILE", None)  # 命令历史只看临时主目录里的
         os.environ["CAM_TEST_PROXY"] = ""  # 不读本机的系统代理设置（macOS 上开着系统代理时结果会变）
         os.environ["CAM_TEST_TZ"] = "America/New_York=US"  # 跑测试的机器时区不定，固定成和 mock 出口一致
@@ -363,6 +368,7 @@ class CamTest(unittest.TestCase):
         MockAnthropic.status_summary = "operational"
         MockAnthropic.usage_code = None
         MockAnthropic.release_latest = "2.1.0"
+        MockAnthropic.npm_tags = {"latest": "2.1.0", "stable": "2.0.9", "next": "2.1.1"}
         MockAnthropic.meta_org = "Comcast Cable Communications, LLC"
         MockAnthropic.meta_country = None
         MockAnthropic.ipapi_type = "residential"
@@ -504,6 +510,104 @@ class CamTest(unittest.TestCase):
         # 当前账号不能删
         self.assertEqual(self.run_cam("rm", "a@x.com"), 1)
         self.assertEqual(self.run_cam("rm", "W"), 0)
+
+    def test_remove_current_account_logs_out_first(self):
+        """当前登录的号也移得掉：退出它在 Claude Code 里的登录再移除，不用先切到别的号——号已经失效、有会话在跑切不走时就靠这个。
+        凭据和退出前的登录都在备份目录里；别的号、Claude Code 的项目和设置不动。"""
+        cam = self.cam
+        a_id, b_id = self._two_accounts()  # 当前登录是 B
+        store = cam.Store()
+        self.assertEqual(self.run_cam("rule", "add-dir", self.tmp, "B"), 0)
+        with open(self.cj_path, encoding="utf-8") as f:
+            cj = json.load(f)
+        cj["projects"] = {"/work": {"x": 1}}
+        with open(self.cj_path, "w", encoding="utf-8") as f:
+            json.dump(cj, f)
+        # 不说退出登录：照旧不让移除，什么都没动，报错里写着怎么办
+        with self.assertRaisesRegex(cam.CamError, "cam rm 名字 --logout"):
+            cam.remove_account(store, b_id)
+        self.assertEqual(self.live()[0]["refreshToken"], "rt-B1")
+        # 退出没成（钥匙串删不掉这类）：文件搬回去，账号保持原样
+        with mock.patch.object(cam, "logout_live", side_effect=cam.CamError("boom")):
+            with self.assertRaisesRegex(cam.CamError, "账号没有移除"):
+                cam.remove_account(store, b_id, logout=True)
+        self.assertEqual(store.load_secret(b_id)["claudeAiOauth"]["refreshToken"], "rt-B1")
+        self.assertEqual(store.load()["active"]["claude_code"], b_id)
+        self.assertEqual(self.live()[0]["refreshToken"], "rt-B1")
+        # 这份登录还暂存着等核对：移除时一起丢掉，不然以后核对出来又把这个号建回来
+        store.save_secret(cam.PENDING_ID, {"claudeAiOauth": {"accessToken": "at-B9", "refreshToken": "rt-B9"}, "candidate": b_id, "at": cam.now_iso()})
+        d = store.load()
+        d["live_unverified"] = {"at": cam.now_iso(), "candidate": b_id, "message": "x"}
+        store.save(d)
+        with mock.patch.object(cam, "running_claude_processes", return_value=[(11, "claude"), (12, "claude")]):
+            code, out = self.run_cam_out("rm", "B", "--logout")
+        self.assertEqual(code, 0)
+        self.assertIn("退出了它在 Claude Code 里的登录", out)
+        self.assertIn("还有 2 个 Claude Code 会话开着", out)
+        for secret in ("rt-B1", "at-B1"):
+            self.assertNotIn(secret, out)
+        d = store.load()
+        self.assertEqual([a["id"] for a in d["accounts"]], [a_id])
+        self.assertIsNone(d["active"]["claude_code"])
+        self.assertEqual(d.get("rules"), [])
+        self.assertNotIn("live_unverified", d)
+        self.assertFalse(store.load_secret(cam.PENDING_ID))
+        self.assertFalse(os.path.exists(self.creds_path))  # Claude Code 里的登录退出了
+        with open(self.cj_path, encoding="utf-8") as f:
+            cj = json.load(f)
+        self.assertNotIn("oauthAccount", cj)
+        self.assertEqual(cj["projects"], {"/work": {"x": 1}})  # ~/.claude.json 别的内容不动
+        backup = max((os.path.join(store.backups_dir, n) for n in os.listdir(store.backups_dir) if "removed-" + b_id in n), key=os.path.getmtime)
+        with open(os.path.join(backup, "secret.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["claudeAiOauth"]["refreshToken"], "rt-B1")
+        with open(os.path.join(backup, "credentials.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["data"]["claudeAiOauth"]["refreshToken"], "rt-B1")  # 退出前的登录
+        with open(os.path.join(backup, "account.json"), encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)["rules"]), 1)
+        self.assertTrue(os.path.exists(os.path.join(backup, "claude.json")))
+        self.assertEqual(store.load_secret(a_id)["claudeAiOauth"]["refreshToken"], "rt-A1")  # 别的号不动
+        self.assertEqual(self.run_cam("switch", "A"), 0)  # 之后切到别的号就能接着用
+        self.assertEqual(self.live()[0]["refreshToken"], "rt-A1")
+        self.assertEqual(self.data()["active"]["claude_code"], a_id)
+
+    def test_remove_with_logout_keeps_a_login_that_is_someone_elses(self):
+        """cam 记着当前是 B，Claude Code 里实际登录的已经是 A（在 claude 里自己换过）：移除 B 时那份登录不动；接口带 ?logout=1。"""
+        cam = self.cam
+        a_id, b_id = self._two_accounts()
+        store = cam.Store()
+        self.login("at-A1", "rt-A1", "uuid-A", "a@x.com")  # cam 还没看到
+        self.assertEqual(store.load()["active"]["claude_code"], b_id)
+        token = cam.server_token(store)
+        srv = cam.ThreadingServer(("127.0.0.1", 0), cam.make_handler(store, token))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def delete(aid, query=""):
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/accounts/{aid}{query}", method="DELETE",
+                                         headers={"Authorization": "Bearer " + token})
+            try:
+                with opener.open(req) as r:
+                    return r.status, json.load(r)
+            except urllib.error.HTTPError as e:
+                return e.code, json.load(e)
+        st, body = delete(b_id, "?logout=1")
+        self.assertEqual(st, 200)
+        self.assertEqual((body["removed"]["logged_out"], body["removed"]["running"]), (False, 0))
+        self.assertEqual([a["id"] for a in body["accounts"]], [a_id])
+        self.assertEqual(self.live()[0]["refreshToken"], "rt-A1")  # A 的登录还在
+        self.assertEqual(self.data()["active"]["claude_code"], a_id)
+        # 现在 A 是当前登录：不带 logout 不让移除；带上就退出并移除，回话里写着还有几个会话开着
+        st, body = delete(a_id)
+        self.assertEqual(st, 400)
+        self.assertIn("--logout", body["error"])
+        with mock.patch.object(cam, "running_claude_processes", return_value=[(11, "claude")]):
+            st, body = delete(a_id, "?logout=1")
+        self.assertEqual((st, body["removed"]["logged_out"], body["removed"]["running"]), (200, True, 1))
+        self.assertIn("还有 1 个 Claude Code 会话开着", body["removed"]["message"])
+        self.assertEqual(body["accounts"], [])
+        self.assertFalse(os.path.exists(self.creds_path))
 
     # ---- 切换前核对目标账号的登录、只换凭据里的 Claude 登录
 
@@ -5790,6 +5894,40 @@ foreach ($dark in @($false, $true)) {{
             self.addCleanup(p.stop)
         return reg, managed, sysps, elevations
 
+    def test_cc_settings_summary_feeds_the_score_card_without_secrets(self):
+        """环境评分卡的“本机设置”一行：只算会让 Claude Code 偏离订阅登录的设置、第三方路由工具和多装的 claude，不带密钥；
+        只是“说明”，不扣分，也不把环境检测的总结论带成“注意”。"""
+        import datetime as dt
+        cam = self.cam
+        self.assertIsNone(cam.cc_settings_summary())  # 别的测试里不扫这台电脑（CAM_TEST_CC_SETTINGS=""）
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CAM_TEST_CC_SETTINGS")
+            installs = cam.claude_installs()
+            extra = (1 if len(installs) > 1 or (installs and installs[0][2] == "第三方") else 0) + len(cam.relay_tool_findings())  # 这台机器上本来就有的
+            found = lambda: [f for f in cam.login_override_findings()[0] if f["fix"] is not None or f["level"] != "info"]  # noqa: E731
+            clean = cam.cc_settings_summary()
+            self.assertEqual((clean["n"], clean["relay"]), (len(found()) + extra, sum(f["level"] == "warn" for f in found())))
+            self._relay_setup()
+            s = cam.cc_settings_summary()
+            self.assertEqual(s["n"], len(found()) + extra)
+            self.assertGreater(s["n"], clean["n"] + cam.CC_SETTINGS_SHOWN)
+            self.assertEqual(s["relay"], sum(f["level"] == "warn" for f in found()))
+            self.assertGreater(s["relay"], 0)  # 第三方中转的那几条
+            self.assertEqual(len(s["texts"]), cam.CC_SETTINGS_SHOWN)
+            self.assertNotIn("SECRET", json.dumps(s, ensure_ascii=False))
+            self.assertFalse(any("MCP" in t or "钩子" in t for t in cam.cc_settings_summary()["texts"]))  # 钩子、MCP 不算在这一行
+            self.assertEqual(cam.local_env()["cc_settings"], s)  # 和出口一起缓存，界面刷新时不重新扫
+            with mock.patch.object(cam, "login_override_findings", side_effect=RuntimeError("boom")):  # 扫描出错：当作没查
+                self.assertIsNone(cam.cc_settings_summary())
+        data = {"region": {"loc": "US", "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                           "env": {"proxy": [], "tunnel": None, "cc_settings": s}}}
+        item = next(i for i in cam.risk_items(data) if i["kind"] == "cc_settings")
+        self.assertEqual((item["level"], cam.risk_points(item)), ("info", 0))
+        self.assertIn(f"有 {s['n']} 项要留意，其中 {s['relay']} 项是第三方中转这类", item["text"])
+        self.assertEqual(item["lines"], s["texts"] + [f"另有 {s['n'] - cam.CC_SETTINGS_SHOWN} 项"])
+        self.assertEqual(cam.region_view(data)["cc_settings"], s["n"])
+        self.assertIsNone(cam.region_view({"region": {"loc": "US", "checked_at": data["region"]["checked_at"], "env": {}}})["cc_settings"])
+
     def test_env_fix_admin_items_go_through_one_windows_confirmation(self):
         """Windows 系统环境变量、托管设置、所有用户共用的 PowerShell 配置：一键清理能清了，要管理员权限的几项攒到最后，
         只弹一次确认（UAC）；撤销也弹一次，全都原样放回去。托管设置可能是公司 IT 下发的，归到默认不动的那组。"""
@@ -6454,6 +6592,86 @@ foreach ($dark in @($false, $true)) {{
             self.assertIn("cam env install", v["advice"])
             with self.assertRaises(cam.CamError):
                 cam.claude_update_run(store)
+
+    @unittest.skipIf(os.name == "nt", "假的 claude 是 shell 脚本")
+    def test_claude_latest_version_follows_how_it_was_installed(self):
+        """最新版本按这份 claude 是怎么装的去查：npm 装的和 npm 源比（claude update 对它查的就是 npm），不拿官方安装器的版本号来比
+        ——不然 npm 的 latest 晚几个版本时会一直提示一个升不到的版本。官方安装器更新时只说明怎么换，不算“有新版本”。"""
+        cam = self.cam
+        prefix = os.path.join(self.tmp, "npm-prefix")
+        pkg = os.path.join(prefix, "lib", "node_modules", "@anthropic-ai", "claude-code")
+        os.makedirs(pkg)
+        os.makedirs(os.path.join(prefix, "bin"))
+        cli = os.path.join(pkg, "cli.js")
+        with open(cli, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\necho '2.1.337 (Claude Code)'\n")
+        os.chmod(cli, 0o755)
+        os.symlink(cli, os.path.join(prefix, "bin", "claude"))
+        MockAnthropic.release_latest = "2.1.340"
+        MockAnthropic.npm_tags = {"latest": "2.1.337", "stable": "2.1.332", "next": "2.1.340"}
+        store = cam.Store()
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([os.path.join(prefix, "bin"), "/usr/bin", "/bin"])}):
+            inst = cam.claude_installs()[0]
+            self.assertEqual((inst[2], cam.update_source(inst)), ("npm", ("npm", "latest")))
+            self.assertEqual(cam.latest_claude_version(), ("latest", "2.1.337", "npm"))
+            self.assertEqual(cam.latest_claude_version(source="官方安装器"), ("latest", "2.1.340", "官方安装器"))
+            v = cam.claude_version_info(store)
+            self.assertEqual((v["installed"]["version"], v["latest"]["version"], v["latest"]["source"], v["latest"]["native"]),
+                             ("2.1.337", "2.1.337", "npm", "2.1.340"))
+            self.assertFalse(v["outdated"] or v["can_update"])  # npm 上最新就是它：不提示升级
+            self.assertIn("claude install", v["advice"])  # 官方安装器更新：说明怎么换成原生版
+            self.assertIn("2.1.340", v["advice"])
+            new = lambda latest: [f["text"] for f in cam.install_findings(latest)[0] if "有新版本" in f["text"]]  # noqa: E731
+            self.assertEqual(new(cam.latest_claude_version()), [])
+            self.assertEqual(new(("latest", "2.1.340", "官方安装器")), [])  # 查来的是官方安装器的版本号：不和 npm 装的比
+            local = cam.checkup_local_claude(store, cam.latest_claude_version())
+            self.assertTrue(any("已是最新版本（npm 上的 latest 2.1.337）" in i["text"] for i in local))
+            # npm 上出了新的：这才提示，能一键 claude update
+            MockAnthropic.npm_tags = {"latest": "2.1.341", "stable": "2.1.332"}
+            self.assertFalse(cam.claude_version_info(store)["outdated"])  # 几个小时内不再联网
+            v = cam.claude_version_info(store, refresh=True)
+            self.assertTrue(v["outdated"] and v["can_update"])
+            self.assertEqual((v["latest"]["version"], v["advice"]), ("2.1.341", ""))
+            self.assertEqual(new(cam.latest_claude_version()), ["Claude Code 有新版本 2.1.341（现在是 2.1.337，npm 上的 latest）"])
+            # 跟稳定通道：查 npm 的 stable
+            os.makedirs(cam.claude_config_dir(), exist_ok=True)
+            with open(os.path.join(cam.claude_config_dir(), "settings.json"), "w", encoding="utf-8") as f:
+                json.dump({"autoUpdatesChannel": "stable"}, f)
+            self.assertEqual(cam.latest_claude_version(), ("stable", "2.1.332", "npm"))
+            self.assertEqual(cam.claude_version_info(store)["latest"]["channel"], "stable")  # 渠道换了，上次查的不算数
+            os.remove(os.path.join(cam.claude_config_dir(), "settings.json"))
+            # npm 源查不到（答的不是版本号、连不上、不查）：没有最新版本，不提示
+            MockAnthropic.npm_tags = {"latest": "not a version"}
+            self.assertIsNone(cam.latest_claude_version())
+            with mock.patch.dict(os.environ, {"CAM_NPM_REGISTRY": ""}):
+                self.assertIsNone(cam.latest_claude_version())
+            # npm 用的源：环境变量 > ~/.npmrc 的 registry= > 官方源；.npmrc 里别的行（令牌）不看
+            base = os.environ["CAM_NPM_REGISTRY"][:-len("/npm")]
+            os.environ.pop("CAM_NPM_REGISTRY")
+            try:
+                self.assertEqual(cam.npm_registry(), "https://registry.npmjs.org")
+                with open(os.path.join(self.tmp, ".npmrc"), "w", encoding="utf-8") as f:
+                    f.write(f"//registry.example.com/:_authToken=SECRET-NPM-TOKEN\n@scope:registry=https://other.example.com/\n registry = {base}/npm2/\n")
+                self.assertEqual(cam.npm_registry(), base + "/npm2")
+                MockAnthropic.npm_tags = {"latest": "2.1.338"}
+                self.assertEqual(cam.latest_claude_version(), ("latest", "2.1.338", "npm"))
+                with mock.patch.dict(os.environ, {"npm_config_registry": "https://mirror.example.com/npm/"}):
+                    self.assertEqual(cam.npm_registry(), "https://mirror.example.com/npm")
+                with open(os.path.join(self.tmp, ".npmrc"), "w", encoding="utf-8") as f:
+                    f.write("registry=file:///etc/passwd\n")
+                self.assertEqual(cam.npm_registry(), "https://registry.npmjs.org")  # 只认 http(s)
+            finally:
+                os.environ["CAM_NPM_REGISTRY"] = base + "/npm"
+        # Homebrew：装的是哪个包就跟哪个渠道，升级命令也对着它
+        stable = ("/opt/homebrew/bin/claude", "/opt/homebrew/Caskroom/claude-code/2.1.332/claude", "Homebrew")
+        newest = ("/opt/homebrew/bin/claude", "/opt/homebrew/Caskroom/claude-code@latest/2.1.340/claude", "Homebrew")
+        self.assertEqual((cam.update_source(stable), cam.brew_upgrade_cmd(stable)), (("Homebrew", "stable"), "brew upgrade claude-code"))
+        self.assertEqual((cam.update_source(newest), cam.brew_upgrade_cmd(newest)), (("Homebrew", "latest"), "brew upgrade claude-code@latest"))
+        self.assertEqual(cam.channel_label(("stable", "2.1.332", "Homebrew")), "Homebrew 的 stable")
+        self.assertEqual(cam.update_source(None), ("官方安装器", "latest"))
+        # 留哪一份：原生的 > npm / Homebrew 的 > 实际运行的
+        a, b, c = ("/x/claude", "/x/claude", "其它"), ("/n/claude", "/n/lib/node_modules/@anthropic-ai/claude-code/cli.js", "npm"), ("/h/.local/bin/claude", "/h/.local/share/claude/versions/1", "原生")
+        self.assertEqual((cam.kept_install([a, b, c]), cam.kept_install([a, b]), cam.kept_install([a]), cam.kept_install([])), (c, b, a, None))
 
     @unittest.skipIf(os.name == "nt", "假的 claude 是 shell 脚本")
     def test_claude_update_waits_until_sessions_are_closed(self):
@@ -7545,6 +7763,15 @@ exit 2""")
         a = self._group(self._section(res, "accounts"), "A")
         self.assertIn("离线没测能不能续", a[0]["text"])
         self.assertTrue(self._section(res, "service")[0]["text"].startswith("离线模式"))
+        # 评分卡的“本机设置”一行不进体检的“Claude 服务”一节：“本机 Claude Code”一节逐条列着同一批设置
+        store = self.cam.Store()
+        data = store.load()
+        data["region"] = {"loc": "US", "checked_at": self.cam.now_iso(),
+                          "env": {"proxy": [], "tunnel": None, "cc_settings": {"n": 2, "relay": 1, "texts": ["甲", "乙"]}}}
+        store.save(data)
+        self.assertIn("cc_settings", [r["kind"] for r in self.cam.risk_items(store.load())])
+        off = json.loads(doctor("--offline", "--json"))
+        self.assertNotIn("cc_settings", [i.get("kind") for i in self._section(off, "service")])
         self.assertEqual(self.cam.Store().load_secret(a_id)["claudeAiOauth"]["refreshToken"], "rt-A1")
         # 联网
         res = json.loads(doctor("--json"))
@@ -8014,7 +8241,7 @@ exit 2""")
             self.assertTrue(os.path.isdir(directory))
             self.assertTrue(self.cam.find_account(store.load(), acc["id"]))
         with mock.patch.object(self.cam, "_desktop_processes", return_value=[(101, os.path.join(self.tmp, "other"))]):
-            _, backup = self.cam.remove_account(store, acc["id"])
+            _, backup, _ = self.cam.remove_account(store, acc["id"])
         self.assertFalse(os.path.exists(directory))
         self.assertTrue(os.path.isdir(os.path.join(backup, "desktop-profile")))
 
@@ -8397,11 +8624,21 @@ class SharedFixtureTest(unittest.TestCase):
             self.assertEqual(self.cam.identity_agrees(c["account"], c["uuid"], c["email"]), c["expect"], c["name"])
 
     def test_account_health(self):
-        for c in shared("health.json")["cases"]:
+        fx = shared("health.json")
+        self.assertEqual({k: list(v) for k, v in self.cam.HEALTH_STEPS.items()}, fx["steps"])  # 一步步怎么办：两个版本同一份
+        self.assertEqual((self.cam.APPEAL_URL, self.cam.APPEAL_DOC_URL), (fx["appeal_url"], fx["appeal_doc_url"]))
+        seen = set()
+        for c in fx["cases"]:
             h = self.cam.account_health(c["account"], c["has_creds"], c["days_left"])
             got = {"level": h["level"], "label": h["label"], "kinds": [i["kind"] for i in h["issues"]]}
             self.assertEqual(got, c["expect"], c["name"])
-            self.assertTrue(all(set(i) == {"kind", "level", "text", "advice", "detail"} for i in h["issues"]), c["name"])
+            for i in h["issues"]:  # 只有那两种问题带 steps，别的没有这个键
+                want = {"kind", "level", "text", "advice", "detail"} | ({"steps"} if i["kind"] in fx["steps"] else set())
+                self.assertEqual(set(i), want, c["name"])
+                if "steps" in i:
+                    self.assertEqual(i["steps"], fx["steps"][i["kind"]], c["name"])
+                    seen.add(i["kind"])
+        self.assertEqual(seen, set(fx["steps"]))  # 两种都有用例走到
 
     def test_account_regions(self):
         """账号用过的出口地区：同一地区一条、次数累加，ips 记这个地区最近用过的几个 IP（诊断里找“用过同一个 IP 的号”）；
@@ -8422,6 +8659,18 @@ class SharedFixtureTest(unittest.TestCase):
             self.assertTrue(all(m.get("at") for m in moves), c["name"])
             if "expect_last_at" in c:
                 self.assertEqual(moves[0].get("last_at"), c["expect_last_at"], c["name"])
+        # 最近 7 天用过的地区（环境评分的“当前账号多地区”和环境页“各账号”卡用同一份）
+        import datetime as dt
+        now = dt.datetime.now(dt.timezone.utc)
+        ago = lambda **kw: (now - dt.timedelta(**kw)).isoformat()  # noqa: E731
+        raw = json.dumps(fx["recent"]).replace("$h1", ago(hours=1)).replace("$d6", ago(days=6)).replace("$d8", ago(days=8))
+        self.assertEqual(self.cam.ACCOUNT_REGION_DAYS, fx["recent_days"])
+        for c in json.loads(raw):
+            acc = {"id": "a", "kind": "claude_code"}
+            if "regions" in c:
+                acc["regions"] = c["regions"]
+            got = self.cam.account_recent_regions(acc, now)
+            self.assertEqual(got, {"days": fx["recent_days"], "locs": c["expect_locs"], "last_at": c["expect_last_at"]}, c["name"])
 
     def test_windows_zones(self):
         """Windows 的时区名对应哪些国家（Windows 上“系统时区和出口不一致”靠它）：表和 Rust 版是同一张。"""
@@ -8532,6 +8781,8 @@ class SharedFixtureTest(unittest.TestCase):
                 by_kind = {i["kind"]: i for i in items}
                 for kind, text in c["expect"].get("contains", {}).items():
                     self.assertIn(text, by_kind[kind]["text"] + by_kind[kind]["advice"])
+                for kind, lines in c["expect"].get("lines", {}).items():  # 一条一行的小清单（本机设置）
+                    self.assertEqual(by_kind[kind]["lines"], lines)
         for c in fx["proxy_display"]:
             items = {i["kind"]: i for i in self.cam.proxy_vpn_items(c["env"])}
             for field in ("text", "advice"):

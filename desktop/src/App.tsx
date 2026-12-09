@@ -3,7 +3,7 @@ import { Ico, IconSvg } from "./components/Icon";
 import { api, command, inTauri, onEvent } from "./api";
 import { copyText } from "./clipboard";
 import { ago, fmtTime } from "./format";
-import { AccountDetail, AccountTile } from "./components/AccountCard";
+import { AccountDetail, AccountTile, PlanChip, loginInfo, nameOf, reloginCmd } from "./components/AccountCard";
 import { SummaryBar, type Points } from "./components/Pace";
 import {
   AddDialog,
@@ -16,7 +16,7 @@ import {
 } from "./components/Dialogs";
 import { LocalUsage } from "./components/LocalUsage";
 import { Sessions } from "./components/Sessions";
-import { setPref, usePrefs } from "./prefs";
+import { maskMail, setPref, usePrefs } from "./prefs";
 import { PhoneAccess } from "./components/PhoneAccess";
 import { Privacy } from "./components/Privacy";
 import { ThemeToggle } from "./components/ThemeToggle";
@@ -46,12 +46,51 @@ const CHECK_MARK: Record<ServiceCheckItem["level"], string> = { ok: "正常", ba
 /** 检测结果分组（和手机面板同样的分组） */
 const CHECK_GROUPS: [string, string[]][] = [
   ["网络", ["dns", "region", "domain_region", "isp", "ip_origin", "ip_origin_unknown", "ipv6", "dns_servers", "proxy", "vpn", "proxy_down", "proxy_up", "region_change", "region_mismatch", "proxy_ip", "tor_exit", "ipv6_mismatch", "dns_resolver", "hosts", "warp", "wifi", "http_tamper"]],
-  ["本机", ["clock", "timezone", "locale", "device"]],
+  ["本机", ["clock", "timezone", "locale", "device", "cc_settings"]],
   ["安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run"]],
   ["服务", ["api", "web", "auth", "tls_chain", "tls_intercept", "status"]],
   ["账号", ["account_regions", "accounts"]],
 ];
 const IP_TYPE: Record<string, string> = { residential: "家庭 / 公司宽带", hosting: "机房 / 云服务器", proxy: "代理 / VPN 出口", tor: "Tor 出口节点", mobile: "手机网络" };
+
+/** 一条提醒带的小清单（lines，比如本机设置的前几条），一条一行；打码时里面的邮箱也打码 */
+function RiskLines({ it }: { it: ServiceCheckItem }) {
+  const { mask } = usePrefs();
+  if (!it.lines?.length) return null;
+  return (
+    <ul className="rlines">
+      {it.lines.map((l) => (
+        <li key={l}>{maskMail(l, mask)}</li>
+      ))}
+    </ul>
+  );
+}
+
+/** 评分卡每一行的“怎么测的”（state.risk_rules.methods，后台给的同一张表）：这一行管的几种检查各一条 */
+const BASIS: Record<string, [string, string]> = { official: ["官方依据", "c-ok"], measured: ["本机实测", ""], judgement: ["经验判断", "st-warn"] };
+function How({ kinds, state }: { kinds: string[]; state: State }) {
+  const ms = (state.risk_rules?.methods ?? []).filter((m) => m.kinds.some((k) => kinds.includes(k)));
+  if (!ms.length) return null;
+  const at = state.region?.checked_at;
+  const when: Record<string, string> = { env: at ? `上次环境检测时测的（${ago(at)}）` : "环境检测时测", live: "每次刷新面板时现看" };
+  return (
+    <details className="how">
+      <summary>怎么测的</summary>
+      <ul>
+        {ms.map((m) => (
+          <li key={m.name}>
+            <span className="hd">
+              <b>{m.name}</b>
+              {BASIS[m.basis] && <span className={`chip ${BASIS[m.basis][1]}`}>{BASIS[m.basis][0]}</span>}
+            </span>
+            {m.how}
+            <span className="w">{when[m.when] ?? ""}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 function CheckRow({ it, cls }: { it: ServiceCheckItem; cls?: string }) {
   return (
@@ -60,6 +99,7 @@ function CheckRow({ it, cls }: { it: ServiceCheckItem; cls?: string }) {
       <span className="v">
         {it.text}
         {it.notice && <> <span className="chip">只提醒，不扣分</span></>}
+        <RiskLines it={it} />
         {it.advice && <span className="advice">→ {it.advice}</span>}
       </span>
     </li>
@@ -277,6 +317,8 @@ const ENV_ROWS: [string, string, string[]][] = [
   ["change", "出口变化", ["region_change"]],
   // 安全：凭据和配置文件的权限、命令历史里的密钥、不问就执行、对局域网开着的面板和代理、钩子和 MCP、远程控制软件
   ["security", "安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run"]],
+  // 第三方中转、API Key 这类设置和多装的 claude：只有脚本版的后台查，桌面版引擎自己测的结果里没有这一行
+  ["ccset", "本机设置", ["cc_settings"]],
   ["account", "账号", ["account_regions", "accounts"]],
   ["service", "Claude 服务", ["api", "web", "tls", "status", "auth", "tls_intercept"]],
   ["stale", "检测时间", ["env_stale", "env_failed"]], // 结果是一小时前的、或者最近一次没连上才有这一行
@@ -416,16 +458,17 @@ function ScoreCard({ state }: { state: State }) {
     change: reg?.prev_loc && reg.changed_at ? `${ago(reg.changed_at)}从 ${reg.prev_loc} 换到 ${reg.loc}，已过了观察期` : "最近没变",
     account: "当前账号最近没在多个地区用过",
     security: reg?.status ? "命令历史里没有密钥，没设成不问就执行，面板和代理没对局域网开着" : "",
+    ccset: reg?.cc_settings === 0 ? "没发现第三方中转、API Key 这类设置，也没有多装的 claude" : "",
     service: "正常",
   };
   const used = new Set<ServiceCheckItem>();
   const rows = ENV_ROWS.map(([key, title, kinds]) => {
     const hits = risks.filter((x) => kinds.includes(x.kind || ""));
     hits.forEach((x) => used.add(x));
-    return { title, hits, ok: okText[key] };
+    return { title, kinds, hits, ok: okText[key] };
   });
   const other = risks.filter((x) => !used.has(x));
-  if (other.length) rows.push({ title: "其它", hits: other, ok: "" });
+  if (other.length) rows.push({ title: "其它", kinds: [], hits: other, ok: "" });
   // 圆环下面一句合计：共扣几分、几项
   const lost = risks.filter((x) => (x.points ?? 0) > 0);
   const total = lost.reduce((n, x) => n + (x.points ?? 0), 0);
@@ -458,7 +501,7 @@ function ScoreCard({ state }: { state: State }) {
         </div>
         {has ? (
           <dl className="kv">
-            {rows.filter((row) => row.hits.length || row.ok).map(({ title, hits, ok }) => {
+            {rows.filter((row) => row.hits.length || row.ok).map(({ title, kinds, hits, ok }) => {
               const level = hits.reduce<string>((m, x) => (LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m), "ok");
               return (
                 <Fragment key={title}>
@@ -472,10 +515,12 @@ function ScoreCard({ state }: { state: State }) {
                               {x.text}
                               {!!x.points && <span className={`chip ${x.points >= 20 ? "st-error" : "st-warn"}`}>−{x.points} 分</span>}
                               {!x.points && x.notice && <span className="chip">只提醒，不扣分</span>}
+                              <RiskLines it={x} />
                               {x.advice && <span className="advice">{x.advice}</span>}
                             </div>
                           ))
                         : ok}
+                      <How kinds={kinds} state={state} />
                     </span>
                   </dd>
                 </Fragment>
@@ -771,6 +816,116 @@ function RegionsCard({ state }: { state: State }) {
   );
 }
 
+/** 各账号卡：本机保存的每个 Claude Code 号一行——登录还能不能用、还剩几天，最近几天用过哪些出口地区，最近出过什么事。
+ * 都是后台已经记着的（账号状态 health、recent_regions、last_incident），这里不联网。只有当前在用的号的使用地区计入环境评分 */
+const HEALTH_DOT: Record<string, string> = { error: "bad", warn: "warn", info: "info", ok: "ok" };
+const RELOGIN_KINDS = ["no_credentials", "wrong_owner", "login_invalid", "login_expired", "login_expiring"]; // 这几样的办法都是重新登录一次
+const ACCT_COLS = ["登录", "用过的地区", "最近出的事"];
+interface AcctCell {
+  level: string;
+  body: ReactNode;
+  sub?: ReactNode;
+}
+function acctLogin(a: Account): AcctCell {
+  const rank = (lv: string) => LEVEL_RANK[HEALTH_DOT[lv] || "info"];
+  const issues = [...(a.health?.issues ?? [])].sort((x, y) => rank(y.level) - rank(x.level));
+  const li = loginInfo(a);
+  if (issues.length) {
+    const top = issues[0];
+    const level = HEALTH_DOT[top.level] || "info";
+    // 一格里放不下整段建议：重新登录的给命令，别的取第一句；完整的在账号详情里
+    const todo = RELOGIN_KINDS.includes(top.kind) ? `重新登录一次：${reloginCmd(a)}` : (top.advice || "").split(/[。；]/)[0];
+    // 登录本身有问题时不再说还剩几天
+    const left = li && level !== "bad" && !issues.some((i) => RELOGIN_KINDS.includes(i.kind)) ? "登录" + li.text : "";
+    return { level, body: issues.map((i) => i.text).join("；"), sub: [left, todo].filter(Boolean).join(" · ") };
+  }
+  return { level: "ok", body: "登录正常" + (li ? `，${li.text}` : ""), sub: li ? "" : "没带到期时间（老版本 Claude Code 存的登录）" };
+}
+function acctRegions(a: Account, risks: ServiceCheckItem[]): AcctCell {
+  const rr = a.recent_regions ?? { days: 7, locs: [], last_at: null };
+  const locs = rr.locs ?? [];
+  if (!locs.length) return { level: "info", body: `${rr.days} 天内没有记录`, sub: "切到这个号用过之后才会记" };
+  const names = locs.map((c, i) => (
+    <Fragment key={c}>
+      {i > 0 && "、"}
+      <Flag cc={c} />
+      {regionZh(c)}
+    </Fragment>
+  ));
+  const last = rr.last_at ? `最近一次 ${ago(rr.last_at)}` : "";
+  if (locs.length === 1) return { level: "ok", body: <>只在 {names} 用过</>, sub: last };
+  const pts = a.is_active ? risks.find((r) => r.kind === "account_regions")?.points : undefined; // 当前号的这一条计入环境评分
+  return {
+    level: "warn",
+    body: (
+      <>
+        在 {locs.length} 个地区用过：{names}
+        {pts ? <span className={`chip ${pts >= 20 ? "st-error" : "st-warn"}`}>−{pts} 分</span> : <span className="chip">只提醒，不扣分</span>}
+      </>
+    ),
+    sub: [last, "不是你自己用的话，到 claude.ai 的“设置 → 账号 → 活动会话”看看登录着的设备"].filter(Boolean).join(" · "),
+  };
+}
+function acctIncident(a: Account): AcctCell {
+  const li = a.last_incident;
+  if (!li) return { level: "ok", body: "没有记录" };
+  const exit =
+    li.loc || li.ip ? (
+      <>
+        当时出口 {li.loc && <Flag cc={li.loc} />}
+        {[li.loc ? regionZh(li.loc) : "", li.ip || ""].filter(Boolean).join(" ")}
+      </>
+    ) : null;
+  return { level: "info", body: `${ago(li.at)}：${li.text || "出过问题"}`, sub: exit };
+}
+function AccountsCard({ state }: { state: State }) {
+  const { mask } = usePrefs();
+  const accs = state.accounts.filter((a) => a.kind === "claude_code");
+  if (!accs.length || !accs.some((a) => a.recent_regions)) return null; // 没有 Claude Code 号，或者旧版后台不给 recent_regions
+  const rows = accs.map((a) => ({ a, cells: [acctLogin(a), acctRegions(a, state.risks ?? []), acctIncident(a)] }));
+  const flagged = rows.filter((r) => r.cells.some((c) => c.level === "warn" || c.level === "bad")).length;
+  const days = accs.find((a) => a.recent_regions)?.recent_regions?.days ?? 7;
+  return (
+    <div className="cards one">
+      <div className="panel ecard c-accts">
+        <h3>
+          <Ico name="user" />各账号 <span className="chip">{accs.length} 个 Claude Code 账号</span>
+          {flagged ? <span className="chip st-warn">{flagged} 个要留意</span> : <span className="chip c-ok">都正常</span>}
+        </h3>
+        <div className="acct-grid">
+          <div className="ag-h">账号</div>
+          <div className="ag-h">登录</div>
+          <div className="ag-h">{days} 天内用过的地区</div>
+          <div className="ag-h">最近出的事</div>
+          {rows.map(({ a, cells }) => (
+            <Fragment key={a.id}>
+              <div className="ag-name">
+                {maskMail(nameOf(a), mask)}
+                <span className="chips">
+                  {a.is_active && <span className="chip live">正在用</span>}
+                  <PlanChip a={a} />
+                </span>
+              </div>
+              {cells.map((c, i) => (
+                <div className="ag-cell" data-col={ACCT_COLS[i]} key={ACCT_COLS[i]}>
+                  <i className={`dot ${c.level}`} />
+                  <span className="v">
+                    {typeof c.body === "string" ? maskMail(c.body, mask) : c.body}
+                    {c.sub ? <span className="sub">{typeof c.sub === "string" ? maskMail(c.sub, mask) : c.sub}</span> : null}
+                  </span>
+                </div>
+              ))}
+            </Fragment>
+          ))}
+        </div>
+        <p className="hint">
+          保存几个号都不扣分。只有正在用的号在多个地区用过才计入环境评分，其它号只列出来。地区是 cam 每次检测和切换时记的出口，没开着 cam 的时候不记。
+        </p>
+      </div>
+    </div>
+  );
+}
+
 /** 环境区块：出口 IP 一张卡、环境评分一张卡（每个信号一行），点“重新检测”在下面展开完整检测结果。只提醒，不拦 */
 function EnvCard({ state, sc }: { state: State; sc: ServiceCheckState }) {
   const ready = !!(state.region?.status && state.risk_score);
@@ -800,6 +955,7 @@ function EnvCard({ state, sc }: { state: State; sc: ServiceCheckState }) {
         <ScoreCard state={state} />
         {hasLog && <ScoreLogCard state={state} />}
       </div>
+      <AccountsCard state={state} />
       <RegionsCard state={state} />
       <div id="env-result" ref={result}>
         {sc.items && sc.kept && <ProgressKept title="环境检测" p={sc.kept} />}
@@ -880,10 +1036,11 @@ export default function App() {
   const [, tick] = useState(0);
   const prefs = usePrefs();
 
-  const toast = useCallback((text: string, bad = false) => {
+  // ms：话长、要人看完的多留一会儿
+  const toast = useCallback((text: string, bad = false, ms?: number) => {
     setToastMsg({ text, bad });
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToastMsg(null), bad ? 5000 : 2600);
+    toastTimer.current = window.setTimeout(() => setToastMsg(null), ms || (bad ? 5000 : 2600));
   }, []);
   // 账号卡上点了“重新登录”：这个号绑了能收信的邮箱、账号库也解锁着，就打开“账号资料与邮箱”开始等登录邮件
   const [vaultWait, setVaultWait] = useState<VaultWaitFor | null>(null);
@@ -1067,13 +1224,15 @@ export default function App() {
       toast("已保存");
     });
 
-  const remove = (a: Account) =>
+  // logout：当前登录的 Claude Code 号，先退出它在 Claude Code 里的登录再移除（回话的 removed 里写着退没退出、还有几个会话开着）
+  const remove = (a: Account, logout = false) =>
     run(a.id, async () => {
-      putState(await api<State>("DELETE", `/api/accounts/${a.id}`));
+      const { removed, ...next } = await api<State>("DELETE", `/api/accounts/${a.id}${logout ? "?logout=1" : ""}`);
+      putState(next);
       setRemoving(null);
       setEditing(null);
       if (selectedId === a.id) setSelectedId(null);
-      toast("已移除。Claude Code 的项目和会话都还在，凭据在备份目录里");
+      toast(removed?.message || "已移除。Claude Code 的项目和会话都还在，凭据在备份目录里", false, removed?.logged_out ? 12000 : undefined);
     });
 
   // 检测新登录：Claude Code 里 /login 换了号之后点一下，是新账号就保存，不是就说明已经存过（和手机面板一致）
@@ -1331,7 +1490,7 @@ export default function App() {
           setRemoving(a);
         }}
       />
-      <RemoveDialog account={removing} onClose={() => setRemoving(null)} onConfirm={remove} />
+      <RemoveDialog account={removing} sessions={state?.sessions?.count ?? 0} onClose={() => setRemoving(null)} onConfirm={remove} />
       <AddDialog open={adding} onClose={() => setAdding(false)} onAdd={add} />
       <SwitchChoiceDialog
         choice={choice}

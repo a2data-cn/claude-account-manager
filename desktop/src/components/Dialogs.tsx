@@ -358,17 +358,22 @@ export function ConfirmDialog({ ask, onClose }: { ask: ConfirmAsk | null; onClos
   );
 }
 
+/** 移除账号。当前登录的 Claude Code 号也能移除：先退出它在 Claude Code 里的登录再移除（onConfirm 的 logout），不用先切到别的号——
+ *  号已经失效、有会话在跑切不走的时候就靠这个。桌面版账号还是要先换到别的。sessions：现在开着几个 Claude Code 会话 */
 export function RemoveDialog({
   account,
+  sessions = 0,
   onClose,
   onConfirm,
 }: {
   account: Account | null;
+  sessions?: number;
   onClose: () => void;
-  onConfirm: (a: Account) => void;
+  onConfirm: (a: Account, logout: boolean) => void;
 }) {
   const ref = useModal(!!account);
-  const blocked = !!account && (account.kind === "claude_code" || account.kind === "claude_desktop") && account.is_active;
+  const blocked = !!account && account.kind === "claude_desktop" && account.is_active;
+  const logout = !!account && account.kind === "claude_code" && account.is_active;
   const what =
     account?.kind === "api"
       ? " API Key"
@@ -390,15 +395,33 @@ export function RemoveDialog({
               <li className="keep">保留：Claude Code 的项目、会话记录、设置和 MCP 配置（~/.claude 里的都不动）</li>
               <li className="keep">保留：这个账号在 Anthropic 那边的订阅、对话和数据</li>
               <li className="drop">移除：这里保存的{what}、它的切号规则（都移到备份目录，可以找回）</li>
+              {logout && <li className="drop">退出：它在 Claude Code 里的登录（退出前的登录也放进备份目录）</li>}
             </ul>
-            {blocked && <div className="rm-block">{account.kind === "claude_desktop" ? "这是工具上次打开的桌面版配置，请先用工具打开其它桌面版账号再移除。" : "这是 Claude Code 正在用的账号，先切换到其它账号再移除。"}</div>}
+            {blocked && <div className="rm-block">这是工具上次打开的桌面版配置，请先用工具打开其它桌面版账号再移除。</div>}
+            {logout && (
+              <div className="rm-note">
+                这是 Claude Code 正在用的账号，不用先切走：移除时先退出它的登录。移除后 Claude Code 是没登录的状态，切换到别的账号就能接着用。
+                {sessions > 0 && (
+                  <>
+                    <br />
+                    现在有 {sessions} 个 Claude Code 会话开着，用的是这个登录：移除后把它们关掉重开；不关的话它们可能把这个登录写回来，又被当成新账号导入。
+                  </>
+                )}
+                {account.health?.level !== "error" && (
+                  <>
+                    <br />
+                    这个号现在是正常的：只是想换个号用，点取消，直接切换到别的账号就行。
+                  </>
+                )}
+              </div>
+            )}
           </div>
           <div className="dlg-acts">
             <button type="button" className="btn" onClick={onClose}>
               取消
             </button>
-            <button type="button" className="btn danger-fill" disabled={blocked} onClick={() => onConfirm(account)}>
-              移除
+            <button type="button" className="btn danger-fill" disabled={blocked} onClick={() => onConfirm(account, logout)}>
+              {logout ? "退出登录并移除" : "移除"}
             </button>
           </div>
         </form>
