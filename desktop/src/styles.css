@@ -624,6 +624,12 @@ details.src[open] summary::before { content: "▾"; }
 .pg-step.skip .pg-name { color: var(--muted); }
 @keyframes pg-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .pg-step.run .pg-ico { animation: none; } .pg-bar i { transition: none; } }
+/* 清理的进度：一步一行，右边那句可能很长（“等你在 Windows 的确认框里点‘是’…”），放不下就折到下一行 */
+.pg.fix .pg-steps { grid-template-columns: 1fr; }
+.pg.fix .pg-step { flex-wrap: wrap; align-items: flex-start; }
+.pg.fix .pg-ico { margin-top: 2px; }
+.pg.fix .pg-name { flex: 0 1 auto; white-space: normal; }
+.pg.fix .pg-st { flex: 1 1 auto; white-space: normal; text-align: right; }
 details.pg-kept { margin-top: 12px; font-size: 13px; }
 details.pg-kept > summary { cursor: pointer; color: var(--muted); }
 details.pg-kept[open] > summary { margin-bottom: 10px; }

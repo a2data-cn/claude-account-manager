@@ -6679,9 +6679,16 @@ def make_handler(store, token):
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                     if (q.get("probe") or [""])[0]:
                         return self._send(200, {"ok": True})
-                    latest = None if (q.get("offline") or [""])[0] else _quiet(latest_claude_version)[0]
-                    # 面板：服务进程的 PATH 可能和你的终端不一样，卸载、升级只提示，到终端里跑 cam env fix
-                    return self._send(200, env_plan_view(store, env_fix_plan(latest, auto_install=False)))
+                    # ?run=随机串：做到哪一步到 /api/progress 问（面板的进度卡）。联网查版本和读本机设置同时做
+                    prog = progress_open((q.get("run") or [None])[0]) or NO_PROGRESS
+                    for k, label in ENV_FIX_STEPS:
+                        prog.add(k, label)
+                    try:
+                        # 面板：服务进程的 PATH 可能和你的终端不一样，卸载、升级只提示，到终端里跑 cam env fix
+                        plan = env_fix_plan(_latest_soon(prog, bool((q.get("offline") or [""])[0])), auto_install=False, prog=prog)
+                        return self._send(200, env_plan_view(store, plan))
+                    finally:
+                        prog.close()
                 if method == "POST" and parts == ["env-fix"]:
                     # {"apply": true, "digest", "force"?, "optional"?}：当场重新算一遍要改什么（不信请求里的），和面板上确认过的那份
                     # （digest）不一样就不改，让人重新看；{"apply": true, "only": "defaults", "digest_defaults"}：只关默认开着的那几项；
@@ -6692,15 +6699,23 @@ def make_handler(store, token):
                     if b.get("apply") is not True:
                         raise CamError("要改请带 apply: true")
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                    plan = env_fix_plan(None if (q.get("offline") or [""])[0] else _quiet(latest_claude_version)[0], auto_install=False)
-                    if b.get("only") == "defaults":  # 只关“Claude Code 默认开着的”里能关的几项，不做清理
-                        if b.get("digest_defaults") != plan["digest_defaults"]:
-                            raise CamError("要改的东西和你刚才看到的不一样了（有人改了配置），重新点一次“一键清理”看清单")
-                        return self._send(200, env_fix_apply(store, plan, only="defaults"))
-                    if b.get("digest") != plan["digest"] or (b.get("optional") is True and b.get("digest_optional") != plan["digest_optional"]):
-                        raise CamError("要改的东西和你刚才看到的不一样了（比如刚查到新版本、有人改了配置），重新点一次“一键清理”看清单")
-                    res = env_fix_apply(store, plan, force=bool(b.get("force")), optional=b.get("optional") is True)
-                    return self._send(200, res)
+                    prog = progress_open((q.get("run") or [None])[0]) or NO_PROGRESS
+                    for k, label in ENV_APPLY_STEPS:
+                        prog.add(k, label)
+                    try:
+                        # 这里不联网查最新版本：面板上升级只提示、不替人做（auto_install=False），查到查不到要改的东西都一样，
+                        # 连不上时白等几秒
+                        plan = tracked(prog, "recheck", lambda: env_fix_plan(None, auto_install=False))()
+                        if b.get("only") == "defaults":  # 只关“Claude Code 默认开着的”里能关的几项，不做清理
+                            if b.get("digest_defaults") != plan["digest_defaults"]:
+                                raise CamError("要改的东西和你刚才看到的不一样了（有人改了配置），重新点一次“一键清理”看清单")
+                            return self._send(200, env_fix_apply(store, plan, only="defaults", prog=prog))
+                        if b.get("digest") != plan["digest"] or (b.get("optional") is True and b.get("digest_optional") != plan["digest_optional"]):
+                            raise CamError("要改的东西和你刚才看到的不一样了（有人改了配置或环境变量），重新点一次“一键清理”看清单")
+                        res = env_fix_apply(store, plan, force=bool(b.get("force")), optional=b.get("optional") is True, prog=prog)
+                        return self._send(200, res)
+                    finally:
+                        prog.close()
                 if method == "GET" and parts == ["claude-version"]:  # 面板的 Claude Code 版本卡片。只有脚本版有：桌面版 404，面板不显示
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                     return self._send(200, cc_version_view(store, refresh=bool((q.get("refresh") or [""])[0])))
@@ -6725,7 +6740,9 @@ def make_handler(store, token):
                         raise CamError(f"安装没成功：{msg}")
                     return self._send(200, {"message": msg or "安装完成", "version": cc_version_view(store, refresh=True)})
                 if method == "GET" and parts == ["env-purge"]:  # 彻底清理要先给人看的：移走哪些、能不能恢复
-                    return self._send(200, env_purge_view(store))
+                    # 大小限时量，没量完的是空的、"sizing" 为真：面板隔两秒带 ?sizes=1 再问（只回大小那几样）
+                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    return self._send(200, env_purge_view(store, sizes_only=bool((q.get("sizes") or [""])[0])))
                 if method == "POST" and parts == ["env-purge"]:
                     # {"purge": true, "confirm": "彻底清理"}：移走整个 Claude Code 配置（要带上这四个字，免得误点），
                     # 再带 drop_backups: true 把以前留下的备份删掉、no_backup: true 这次的也不留（都恢复不了）；
@@ -6739,8 +6756,15 @@ def make_handler(store, token):
                         return self._send(200, {"dropped": env_purge_drop_backups(store)})
                     if b.get("purge") is not True or b.get("confirm") != "彻底清理":
                         raise CamError("要彻底清理请带 purge: true 和 confirm: “彻底清理”")
-                    return self._send(200, env_purge_run(store, drop_backups=b.get("drop_backups") is True,
-                                                         keep_backup=b.get("no_backup") is not True))
+                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    prog = progress_open((q.get("run") or [None])[0]) or NO_PROGRESS
+                    for k, label in ENV_PURGE_STEPS:
+                        prog.add(k, label)
+                    try:
+                        return self._send(200, env_purge_run(store, drop_backups=b.get("drop_backups") is True,
+                                                             keep_backup=b.get("no_backup") is not True, prog=prog))
+                    finally:
+                        prog.close()
                 if method == "GET" and parts == ["update"]:  # 只有脚本版有：桌面版的服务返回 404，面板据此隐藏“检查更新”
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                     if (q.get("saved") or [""])[0]:
@@ -8287,6 +8311,36 @@ def claude_version(exe):
         return None
 
 
+VERSION_TTL = 30  # 列清单时同一份 claude 的版本号记多久（秒）
+_VERSIONS, _VERSIONS_LOCK = {}, threading.Lock()
+
+
+def claude_version_soon(exe, ttl=VERSION_TTL):
+    """同 claude_version，列清单用：同一份程序 ttl 秒内问过就不再起一次进程问。Windows 上起一次 claude 要一两秒，
+    面板上点一次“一键清理”，列清单、“彻底清理”那一块、点确认时各要问一遍。那份程序的文件变了（升级、重装）就重问；
+    没问到的不记。cam 自己卸载、升级、安装之后调 versions_forget。"""
+    try:
+        st = os.stat(exe)
+        key = (os.path.normcase(os.path.abspath(exe)), os.path.realpath(exe), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return claude_version(exe)
+    with _VERSIONS_LOCK:
+        got = _VERSIONS.get(key)
+    if got and time.monotonic() - got[0] < ttl:
+        return got[1]
+    ver = claude_version(exe)
+    if ver:
+        with _VERSIONS_LOCK:
+            _VERSIONS[key] = (time.monotonic(), ver)
+    return ver
+
+
+def versions_forget():
+    """记着的版本号都作废（卸载、升级、安装之后）。"""
+    with _VERSIONS_LOCK:
+        _VERSIONS.clear()
+
+
 # ---- 本机 Claude Code 的环境：第三方中转、API Key 这类设置在哪、装了几份；一键清理（cam env fix）和撤销
 
 # 会让 Claude Code 不用订阅登录（切换账号看起来“不生效”）、或者把请求发到别处的设置。第三方中转一般就是 BASE_URL + AUTH_TOKEN。
@@ -9114,7 +9168,7 @@ def install_findings(latest=None, auto=True):
     if not found:
         return out + [_finding("bad", "Claude Code 命令：没找到", "运行 cam env install 用官方安装器安装")], None, None
     p, real, kind = found[0]
-    ver = claude_version(p)
+    ver = claude_version_soon(p)
     if ver and "claude code" not in ver.lower():
         out.append(_finding("warn", f"实际运行的 claude（{short_path(p)}）报的版本是“{ver[:60]}”，不像官方的 Claude Code（官方的写着 Claude Code）",
                             "可能是第三方工具的包装。不用的话卸载它，再运行 cam env install 装官方的"))
@@ -9125,7 +9179,7 @@ def install_findings(latest=None, auto=True):
     terminal = "在终端里运行 cam env fix 处理（面板看到的 PATH 可能和你的终端不一样）"
     if len(found) > 1:
         keep = kept_install(found)
-        keep_ver = ver if keep == found[0] else claude_version(keep[0])
+        keep_ver = ver if keep == found[0] else claude_version_soon(keep[0])
         extra = [f for f in found if f != keep]
         npm = {q: npm_next_to(q) for q, r, k in extra if k == "npm"}
         items = [{"npm": npm[q][0], "prefix": npm[q][1], "path": q, "keep": keep[0]} for q, r, k in extra if npm.get(q)]
@@ -9276,20 +9330,26 @@ def default_findings():
     return out
 
 
-def env_fix_plan(latest=None, with_cache=True, auto_install=True):
+def env_fix_plan(latest=None, with_cache=True, auto_install=True, prog=None):
     """一键清理要做什么：{"fix": [默认就改的], "optional": [官方支持的用法、缓存，勾上才改], "manual": [要人自己处理的],
     "defaults": [Claude Code 默认开着的几样，见 default_findings；不属于清理，单独做],
     "live": [当前进程里还带着的变量], "running": 在跑的 claude 数（查不出来是 None，当作有）, "digest": 清单的指纹}。
-    每条 {"level", "text", "advice", "fix", "optional"}，fix 是怎么改（不含任何值）。auto_install 见 install_findings。"""
-    items, live = env_findings()
-    inst = install_findings(latest, auto_install)[0]
-    items = inst + items + (cache_finding() if with_cache else [])
-    procs = running_claude_processes()
+    每条 {"level", "text", "advice", "fix", "optional"}，fix 是怎么改（不含任何值）。auto_install 见 install_findings。
+    latest 也可以是个取结果的函数（in_background 给的：联网查版本和读本机设置同时做，用到时才等它）；
+    prog 给了就把每一步记进去（ENV_FIX_STEPS，面板的进度卡用）。"""
+    prog = prog or NO_PROGRESS
+    step = lambda key, fn: tracked(prog, key, fn)()  # noqa: E731
+    items, live = step("settings", env_findings)
+    if callable(latest):
+        latest = latest()
+    inst = step("installs", lambda: install_findings(latest, auto_install)[0])
+    items = inst + items + (step("cache", cache_finding) if with_cache else [])
+    procs = step("procs", running_claude_processes)
     plan = {"fix": [i for i in items if i["fix"] and not i["optional"]], "optional": [i for i in items if i["fix"] and i["optional"]],
             "manual": [i for i in items if not i["fix"] and i["level"] != "ok"],
             "live": live, "running": None if isinstance(procs, ProcsUnknown) else len(procs)}
     plan["digest"], plan["digest_optional"] = env_plan_digest(plan["fix"]), env_plan_digest(plan["optional"])
-    plan["defaults"] = default_findings()
+    plan["defaults"] = step("defaults", default_findings)
     plan["digest_defaults"] = env_plan_digest([f for f in plan["defaults"] if f["fix"]])
     return plan
 
@@ -9559,7 +9619,7 @@ def _sha(data):
 ENV_FIX_KEEP = 10  # 一键清理的备份留最近几次（里面有整份配置文件，可能带着别的密钥，不一直攒着）
 
 
-def env_fix_apply(store, plan, force=False, optional=False, only=None):
+def env_fix_apply(store, plan, force=False, optional=False, only=None, prog=None):
     """按 env_fix_plan 的结果改，同一时间只让一个清理在跑。only="defaults"：不清理，只把“Claude Code 默认开着的”里能关的几项关掉。
 
     改之前把要动的文件原样存进 cam 的 env-backups/时间-fix/（只有自己能读），清单 manifest.json 每做完一步就写一次
@@ -9571,12 +9631,15 @@ def env_fix_apply(store, plan, force=False, optional=False, only=None):
     if not lock.try_acquire():
         raise CamError("另一个一键清理正在进行，等它做完再试")
     try:
-        return _env_fix_apply(store, plan, force, optional, only)
+        with sizes_paused():  # 后台正在量大小的先停：清缓存要删配置目录里的东西（Windows 上有人列着目录就删不掉）
+            return _env_fix_apply(store, plan, force, optional, only, prog or NO_PROGRESS)
     finally:
         lock.release()
 
 
-def _env_fix_apply(store, plan, force, optional, only=None):
+def _env_fix_apply(store, plan, force, optional, only=None, prog=None):
+    prog = prog or NO_PROGRESS
+    prog.start("files")
     # 目录名带到微秒：一秒里清理两次也各是各的备份（同名的话后一次会盖掉前一次的清单，前一次就撤销不了了）
     bdir = os.path.join(store.root, "env-backups", dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-fix")
     os.makedirs(bdir)
@@ -9694,6 +9757,11 @@ def _env_fix_apply(store, plan, force, optional, only=None):
         if busy and t in ENV_FIX_SLOW:
             skipped.append(f["text"])
             continue
+        slow = f"slow-{t}" if t in ENV_FIX_SLOW else None
+        if slow:  # 卸载、升级、清缓存：可能要很久，进度卡上单独一步
+            prog.add(slow, SLOW_STEP_LABELS[t], rank=1)
+            prog.start(slow)
+        n_failed = len(failed)
         try:
             if t == "win_env" and fx.get("system"):  # 系统环境变量：先记下原值，删要管理员权限，攒到最后
                 import winreg  # noqa: PLC0415
@@ -9723,6 +9791,7 @@ def _env_fix_apply(store, plan, force, optional, only=None):
                 if r.returncode != 0:
                     raise CamError(f"launchctl unsetenv 失败（退出码 {r.returncode}）")
             elif t == "npm_uninstall":
+                versions_forget()
                 for one in fx["items"]:
                     r = subprocess.run([one["npm"], "uninstall", "-g", "--prefix", one["prefix"], "@anthropic-ai/claude-code"],
                                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
@@ -9737,6 +9806,7 @@ def _env_fix_apply(store, plan, force, optional, only=None):
                     if one.get("keep") and (not os.path.exists(one["keep"]) or not claude_version(one["keep"])):
                         raise CamError(f"要留下的 {short_path(one['keep'])} 运行不了了：运行 cam env install 重新装一份")
             elif t == "update":
+                versions_forget()
                 r = subprocess.run([fx["exe"], "update"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                                    timeout=600, stdin=subprocess.DEVNULL, **NO_WINDOW)
                 if r.returncode != 0:
@@ -9755,8 +9825,18 @@ def _env_fix_apply(store, plan, force, optional, only=None):
             failed.append({"text": f["text"], "error": "超时了"})
         except (OSError, CamError, subprocess.SubprocessError) as e:
             failed.append({"text": f["text"], "error": str(e) or type(e).__name__})
+        if slow:
+            prog.finish(slow, len(failed) == n_failed, "没做成")
+    prog.finish("files")
     if admin_ops:
-        for (it, fs), err in zip(admin_items, admin_ops_run(admin_ops, bdir)):
+        # 要弹 Windows 的管理员确认：面板是后台程序，确认框常常不跳到最前面，页面上明说在等什么（不然看着就是一直转）
+        prog.add("admin", f"{ADMIN_STEP}（{len(admin_ops)} 项）", rank=2)
+        prog.start("admin")
+        if not win_is_admin():
+            prog.note("admin", ADMIN_WAIT_NOTE)
+        admin_res = admin_ops_run(admin_ops, bdir)
+        prog.finish("admin", all(e is None for e in admin_res), next((e for e in admin_res if e), ""))
+        for (it, fs), err in zip(admin_items, admin_res):
             new = os.path.join(bdir, it.pop("new")) if it.get("new") else None
             if err is None:
                 if new:  # 换上去的就是准备好的那份
@@ -9963,20 +10043,121 @@ def _undo_file(bdir, it, collect=False):
         return put(f.read(), short_path(path))
 
 
-def path_size(p):
+def path_size(p, stop=None):
+    """p 占多少字节：文件就是它自己，目录是里面所有文件加起来（链接不跟过去）。
+    用 scandir 而不是 walk + lstat：Windows 上列目录时就带着每个文件的大小，不用再逐个文件问一次系统，
+    几万个文件的会话记录、整份配置的备份量起来快很多（面板上点“一键清理”就卡在这）。
+    stop 给了（无参函数）就边量边问：它说停就马上放开手里的目录，返回 None（后台量大小时有人要搬、要删这个目录）。"""
     if not os.path.isdir(p) or os.path.islink(p):
         try:
             return os.lstat(p).st_size
         except OSError:
             return 0
-    total = 0
-    for root, _, files in os.walk(p):
-        for f in files:
-            try:
-                total += os.lstat(os.path.join(root, f)).st_size
-            except OSError:
-                pass
+    total, stack, seen = 0, [p], 0
+    while stack:
+        if stop and stop():
+            return None
+        try:
+            with os.scandir(stack.pop()) as it:
+                for e in it:
+                    seen += 1
+                    if stop and seen % 256 == 0 and stop():
+                        return None
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(e.path)
+                        else:
+                            total += e.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
     return total
+
+
+SIZE_TTL = 120   # 面板上显示的大小记多久（秒）：会话记录一直在长，差一点不要紧
+SIZE_WAIT = 2.5  # 面板问大小时最多让它等几秒：没量完先回“还在量”，后台接着量，量完记下，下次问直接给
+SIZE_STOP_WAIT = 5  # 要搬、要删目录之前，最多等正在量的几秒让它们停下
+_SIZES, _SIZING, _SIZES_LOCK, _SIZES_GEN, _SIZES_HOLD = {}, {}, threading.Lock(), [0], [0]
+
+
+def sizes_soon(items, wait=SIZE_WAIT, ttl=SIZE_TTL):
+    """几个路径各占多少字节，给面板用：一共最多等 wait 秒，到时还没量完的那个是 None（后台线程接着量，量完记着）。
+    items 是 [(路径, 记号)]：记号是 None 的按时间认新旧（ttl 秒内量过的直接用）；给了记号的只要记号没变就一直用
+    （彻底清理留下的备份：内容不会再变，不用每次重量）。几个路径同时量。
+    有人正在搬、删这些目录时（sizes_paused）不开始量，没量过的直接是 None。"""
+    now, end = time.monotonic(), time.monotonic() + max(0, wait)
+    threads = []
+    with _SIZES_LOCK:
+        gen = _SIZES_GEN[0]
+        for path, stamp in items:
+            key = os.path.normcase(os.path.abspath(path))
+            got = _SIZES.get(key)
+            fresh = got is not None and (got["stamp"] == stamp if stamp is not None else got["stamp"] is None and now - got["t"] < ttl)
+            th = None if fresh else _SIZING.get(key)
+            if not fresh and (th is None or not th.is_alive()) and not _SIZES_HOLD[0]:
+                def work(path=path, key=key, stamp=stamp, gen=gen):
+                    try:
+                        n = path_size(path, stop=lambda: gen != _SIZES_GEN[0])
+                    except Exception:  # noqa: BLE001  量不出来：不记，下次问再量
+                        n = None
+                    with _SIZES_LOCK:
+                        if gen != _SIZES_GEN[0]:  # 量的时候目录被清理 / 恢复过（sizes_forget）：这个数不作数了
+                            return
+                        if n is not None:
+                            _SIZES[key] = {"bytes": n, "t": time.monotonic(), "stamp": stamp}
+                        if _SIZING.get(key) is threading.current_thread():
+                            del _SIZING[key]
+                th = _SIZING[key] = threading.Thread(target=work, daemon=True)
+                th.start()
+            threads.append((key, stamp, th, fresh))
+    out = []
+    for key, stamp, th, fresh in threads:
+        if th is not None:
+            th.join(max(0, end - time.monotonic()))
+        with _SIZES_LOCK:
+            got = _SIZES.get(key)
+        ok = got is not None and got["stamp"] == stamp and (fresh or got["t"] >= now)  # 本来就新的，或者刚量出来的
+        out.append(got["bytes"] if ok else None)
+    return out
+
+
+def sizes_forget(wait=0):
+    """量过的大小都作废（清理、删备份、恢复之后目录变了）；正在量的让它们停，wait 秒内等它们放开手里的目录。"""
+    with _SIZES_LOCK:
+        _SIZES_GEN[0] += 1
+        _SIZES.clear()
+        running = list(_SIZING.values())
+        _SIZING.clear()
+    end = time.monotonic() + max(0, wait)
+    for th in running:
+        if th is not threading.current_thread():
+            th.join(max(0, end - time.monotonic()))
+
+
+@contextlib.contextmanager
+def sizes_paused(wait=SIZE_STOP_WAIT):
+    """要搬、要删目录的时候包在外面：先让正在量大小的停下、放开目录，这段时间里也不再开始量；出来时量过的都作废。
+    Windows 上只要有人正列着一个目录，它和它上面的目录就改不了名、删不掉：不停下来的话，彻底清理会以为“有程序开着里面的文件”，
+    改成整个复制（几个 GB 要几分钟），或者干脆删不掉。"""
+    with _SIZES_LOCK:
+        _SIZES_HOLD[0] += 1
+    try:
+        sizes_forget(wait)
+        yield
+    finally:
+        with _SIZES_LOCK:
+            _SIZES_HOLD[0] -= 1
+        sizes_forget()
+
+
+def _sizes_paused(fn):
+    """装饰器：这个函数做的时候量大小先停（见 sizes_paused）。"""
+    def run(*args, **kwargs):
+        with sizes_paused():
+            return fn(*args, **kwargs)
+    run.__name__, run.__doc__ = fn.__name__, fn.__doc__
+    return run
 
 
 def human_size(n):
@@ -10049,6 +10230,7 @@ def env_uninstall(force=False):
     返回 {"done": [说明], "failed": [{"path", "error"}], "manual": [说明], "left": 卸完还剩的 claude 路径}。"""
     if claude_may_be_running() and not force:
         raise CamError("有 claude 在运行（或者看不出来）：先退出所有 claude 再卸载，不然文件正被占用、会卸不干净")
+    versions_forget()
     done, failed, manual = [], [], []
     for t in uninstall_targets():
         if not t["auto"]:
@@ -10076,6 +10258,7 @@ def env_uninstall(force=False):
 def env_native_install(capture=True):
     """用官方原生安装器装一份（不依赖 Node.js）。capture=False 时输出直接打到终端。返回 (成功, 最后一行输出)。"""
     cmd, _ = native_install_cmd()
+    versions_forget()
     try:
         if not capture:
             return subprocess.call(cmd) == 0, ""
@@ -10218,7 +10401,7 @@ def purge_env_items():
     return [f for f in plan["fix"] + plan["optional"] if not ((f["fix"] or {}).get("path") and _under(f["fix"]["path"], gone))]
 
 
-def _purge_env(store):
+def _purge_env(store, prog=None):
     """彻底清理的第二步（配置已经搬走了）：别处还留着的中转设置也清掉，环境变量（Windows 的用户和系统的、macOS 的 launchctl）、
     shell / PowerShell 配置文件、托管设置，包括一键清理默认不动的那几项；走一键清理那一套，先备份，要管理员权限的弹一次确认。
     返回 {"done", "failed", "backup"}。"""
@@ -10226,7 +10409,7 @@ def _purge_env(store):
         plan = env_fix_plan(None, with_cache=False, auto_install=False)
         if not plan["fix"] and not plan["optional"]:
             return {"done": [], "failed": [], "backup": None}
-        r = env_fix_apply(store, plan, force=True, optional=True)
+        r = env_fix_apply(store, plan, force=True, optional=True, prog=prog)
     except CamError as e:
         return {"done": [], "failed": [{"text": "别处的中转设置（环境变量、配置文件）", "error": str(e)}], "backup": None}
     return {"done": r["done"], "failed": r["failed"], "backup": r["backup"]}
@@ -10238,11 +10421,13 @@ def purge_env_result(dest):
     return {"done": env.get("done") or [], "failed": env.get("failed") or []}
 
 
-def _env_purge_move(store, kc=None):
+@_sizes_paused
+def _env_purge_move(store, kc=None, prog=None):
     """彻底清理（调用方已经确认过、存好了当前登录）：
     1. purge_targets 里的整个移进 env-backups/<时间>-purge/（要么都搬走、要么一点不动），macOS 钥匙串里的登录先存进去再删；
     2. 再把别处还留着的中转设置清掉（_purge_env）。
     purge.json 记移的是哪儿、第二步的备份在哪，恢复时都按它放回去。返回备份目录。"""
+    prog = prog or NO_PROGRESS
     cfg, cj = claude_config_dir(), claude_json_file()
     targets = purge_targets()
     dest = os.path.join(store.root, "env-backups", dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-purge")
@@ -10254,22 +10439,30 @@ def _env_purge_move(store, kc=None):
     # 要么整个搬走，要么一点不动（见 _move_whole）。不用 shutil.move：它改名失败时先复制再删，Windows 上删到只读或被占用的文件
     # （插件目录里的 git 文件）就停在半路，原来的配置只剩一部分
     moved = []
+    prog.start("move")
     try:
         for src, name in targets:
             if os.path.lexists(src):
-                _move_whole(src, os.path.join(dest, name))
+                _move_whole(src, os.path.join(dest, name),
+                            on_copy=lambda src=src: prog.note("move", f"{short_path(src)} 改名搬不动（有程序开着里面的文件），"
+                                                              "正在整个复制过去，几个 GB 的话要几分钟"))
                 moved.append((src, os.path.join(dest, name)))
     except CamError:
+        prog.note("move", "没搬成，正在放回原样")
         for src, dst in reversed(moved):  # 已经搬走的放回去
             with contextlib.suppress(OSError, CamError):
                 _move_whole(dst, src)
         _rmtree_quiet(dest)
+        prog.finish("move", False, "没搬成，原来的配置没动")
         raise
+    prog.finish("move")
     if kc:  # 文件都搬好了再动钥匙串
         write_json_atomic(os.path.join(dest, "keychain.json"), kc, private=True)
         keychain_delete()
     mark_logged_out(store)
-    env = _purge_env(store)
+    prog.start("env")
+    env = _purge_env(store, prog)
+    prog.finish("env", not env["failed"], "有几项没清掉")
     meta["fix_backup"], meta["env"] = env.pop("backup"), env
     write_json_atomic(os.path.join(dest, "purge.json"), meta, private=True)
     return dest
@@ -10305,9 +10498,9 @@ def _rmtree_quiet(path):
         shutil.rmtree(path, onerror=quiet)
 
 
-def _move_whole(src, dst):
+def _move_whole(src, dst, on_copy=None):
     """把 src（文件或目录）整个搬到 dst，要么成功、要么 src 原样不动：
-    1. 改名（同一个盘上就是一步），失败了隔一秒再试，一共 PURGE_RENAME_TRIES 次；
+    1. 改名（同一个盘上就是一步），失败了隔一秒再试，一共 PURGE_RENAME_TRIES 次；都不行、要走第 2 步之前调一次 on_copy；
     2. 还不行（Windows 上目录里有文件开着就改不了名）：先完整复制到 dst，再删 src，只读的去掉只读再删；
     3. 删到一半删不动（文件真被锁住）：把 dst 里的复制回 src，补回删掉的，src 恢复原样，dst 删掉，报是哪个文件。"""
     last = None
@@ -10321,6 +10514,8 @@ def _move_whole(src, dst):
                 break
             if i + 1 < PURGE_RENAME_TRIES:
                 time.sleep(1)
+    if on_copy:  # 要整个复制了（可能很久）：让调用方在进度里说一声
+        on_copy()
     try:
         if os.path.isdir(src) and not os.path.islink(src):
             shutil.copytree(src, dst, symlinks=True)
@@ -10371,20 +10566,47 @@ def _copy_over(src, dst):
         one(src, dst)
 
 
-def env_purge_view(store):
+def env_purge_view(store, wait=None, sizes_only=False):
     """面板“彻底清理”要先给人看的：会移走哪些（多大），还会清掉别处的哪些中转设置（哪几项要管理员确认），
-    有没有能恢复的上一次，有没有 claude 在跑。"""
-    move = [{"path": short_path(p), "size": human_size(path_size(p))} for p, _ in purge_targets()]
-    env = [{"text": f["text"], "admin": needs_admin(f)} for f in purge_env_items()]
-    last = next(((d, m) for d, m in env_purge_backups(store) if not (m or {}).get("restored_at")), None)
-    procs = running_claude_processes()
-    b = purge_backup_size(store)  # 以前留下的备份：几份、多大（确认框里可以勾“同时删掉”，也可以单独删）
-    return {"move": move, "env": env, "keychain": use_keychain() and keychain_exists(), "restore_at": (last[1] or {}).get("at") if last else None,
-            "running": None if isinstance(procs, ProcsUnknown) else len(procs), "backups": {"count": b["count"], "size": b["size"]}}
+    有没有能恢复的上一次，有没有 claude 在跑。wait：量大小最多等几秒（默认 SIZE_WAIT），没量完的大小是 None、"sizing" 为真。
+    sizes_only：只回大小那几样（"move"、"backups"、"sizing"），面板等大小量完时隔两秒问一次用，不重查别的。"""
+    wait = SIZE_WAIT if wait is None else wait
+    end = time.monotonic() + wait
+    targets = [p for p, _ in purge_targets()]
+    backups = env_purge_backups(store)  # 以前留下的备份：几份、多大（确认框里可以勾“同时删掉”，也可以单独删）
+    # 大小限时量：整份配置、每一份备份都可能是几个 GB、几万个文件，Windows 上逐个量要很久。到时没量完的先空着
+    # （"sizing": true，面板写“正在量大小”，过一会儿再问），不让整张清单等它。先让它们量着，同时查别的
+    items = [(p, None) for p in targets] + [(d, _backup_stamp(d)) for d, _ in backups]
+    sizes_soon(items, 0)
+    rest = {}
+    if not sizes_only:
+        last = next(((d, m) for d, m in backups if not (m or {}).get("restored_at")), None)
+        procs = running_claude_processes()
+        rest = {"env": [{"text": f["text"], "admin": needs_admin(f)} for f in purge_env_items()],
+                "keychain": use_keychain() and keychain_exists(), "restore_at": (last[1] or {}).get("at") if last else None,
+                "running": None if isinstance(procs, ProcsUnknown) else len(procs)}
+    sizes = sizes_soon(items, max(0, end - time.monotonic()))
+    tsz, bsz = sizes[:len(targets)], sizes[len(targets):]
+    move = [{"path": short_path(p), "size": None if n is None else human_size(n)} for p, n in zip(targets, tsz)]
+    return {"move": move, **rest, "sizing": any(n is None for n in sizes),
+            "backups": {"count": len(backups), "size": None if any(n is None for n in bsz) else human_size(sum(bsz))}}
 
 
-def env_purge(store, force=False):
-    """彻底清理（面板用，同 cam env clean --purge --apply -y）：先把当前登录存进 cam，再把整个 Claude Code 配置移进备份目录。返回备份目录。"""
+def _backup_stamp(d):
+    """一份彻底清理的备份变没变过的记号：目录和它的 purge.json 的修改时间（恢复、删除会动到）。"""
+    out = []
+    for p in (d, os.path.join(d, "purge.json")):
+        try:
+            out.append(os.lstat(p).st_mtime_ns)
+        except OSError:
+            out.append(0)
+    return tuple(out)
+
+
+def env_purge(store, force=False, prog=None):
+    """彻底清理（面板用，同 cam env clean --purge --apply -y）：先把当前登录存进 cam，再把整个 Claude Code 配置移进备份目录。返回备份目录。
+    prog 给了就把每一步记进去（ENV_PURGE_STEPS）。"""
+    prog = prog or NO_PROGRESS
     if claude_may_be_running() and not force:
         raise CamError("有 claude 在运行（或者看不出来）：先退出所有 claude 再彻底清理，不然它们会把配置又写回来")
     kc = None
@@ -10392,11 +10614,13 @@ def env_purge(store, force=False):
         kc = keychain_read()
         if not kc and keychain_exists():
             raise CamError("钥匙串里有 Claude Code 的登录，但读取失败（被拒绝或超时）。为了不丢掉最新的登录，这次什么都没改")
+    prog.start("save")
     with store.lock():
         data = store.load()
         snapshot_live(store, data)  # 先把当前账号的最新 token 存好，以后 cam switch 能切回来
         store.save(data)
-    return _env_purge_move(store, kc)
+    prog.finish("save")
+    return _env_purge_move(store, kc, prog)
 
 
 def env_purge_backups(store):
@@ -10425,6 +10649,7 @@ def purge_backup_size(store):
     return {"count": len(dirs), "bytes": total, "size": human_size(total)}
 
 
+@_sizes_paused
 def env_purge_drop_backups(store, keep=()):
     """把彻底清理留下的备份删掉（删了恢复不了）：env-backups 里每一份彻底清理的备份，连同它第二步留的那份 -fix 备份
     （别处的中转设置改之前的样子）。keep 里的目录不删。只删 cam 数据目录 env-backups 正下方、env_purge_backups 认得的真目录，
@@ -10453,14 +10678,19 @@ def env_purge_drop_backups(store, keep=()):
     return {"removed": removed, "freed": human_size(freed), "left": left}
 
 
-def env_purge_run(store, force=False, drop_backups=False, keep_backup=True):
+def env_purge_run(store, force=False, drop_backups=False, keep_backup=True, prog=None):
     """面板的“确认彻底清理”：env_purge，再按勾选的删备份。drop_backups：把以前留下的备份删掉；keep_backup=False：这次的也不留
     （搬进备份目录的配置、第二步的备份都删掉，恢复不了；当前登录已经先存进 cam 了）。
     返回 {"backup": 备份目录或 None, "done", "failed", "dropped": {...} 或 None, "kept_backup"}。"""
-    dest = env_purge(store, force)
+    prog = prog or NO_PROGRESS
+    if drop_backups or not keep_backup:
+        prog.add("drop", "删掉备份" if keep_backup else "删掉备份（这次的也不留）", rank=3)
+    dest = env_purge(store, force, prog)
     res = {"backup": dest, **purge_env_result(dest), "dropped": None, "kept_backup": True}
     if drop_backups or not keep_backup:
+        prog.start("drop")
         res["dropped"] = env_purge_drop_backups(store, keep=(dest,) if keep_backup else ())
+        prog.finish("drop", not res["dropped"]["left"], "有几份没删干净")
     if not keep_backup:
         res["kept_backup"] = os.path.lexists(dest)  # 删不掉（文件被占用）时那一份还在
         if not res["kept_backup"]:
@@ -10468,6 +10698,7 @@ def env_purge_run(store, force=False, drop_backups=False, keep_backup=True):
     return res
 
 
+@_sizes_paused
 def env_purge_restore(store, force=False):
     """把最近一次彻底清理移走的放回去，第二步清掉的中转设置也改回去（env_fix_undo 那一次）。现在那份（清理后新生成的）不删，
     改名留着（加 .before-restore-时间）。返回 {"restored": [...], "kept": [...], "failed": [...], "notes": [...], "backup"}。"""
@@ -10647,6 +10878,7 @@ CC_UPDATE_SHOW = 24 * 3600  # 自动升级的结果在面板上留多久
 def _claude_update_now(store, inst):
     """对这份 claude 跑一次 claude update。返回 (成功没有, 说法)。退出码是 0 但版本没变也算没升上去。"""
     before = inst.get("version")
+    versions_forget()
     try:
         r = subprocess.run([inst["path"], "update"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=600, stdin=subprocess.DEVNULL, **NO_WINDOW)
@@ -11410,7 +11642,7 @@ def service_steps(lookup_off=False, has_proxy=False):
 
 
 class CheckProgress:
-    """一次检测的进度，给界面的进度卡用：每一步是在等（wait）、在做（run）、做完了（ok，带用了多少毫秒）、
+    """一次检测（或者一次清理）的进度，给界面的进度卡用：每一步是在等（wait）、在做（run）、做完了（ok，带用了多少毫秒）、
     没连上 / 没查到（fail）、超过时限没等到（timeout），还是这次不用做（skip）。
     只有步骤名和状态，不带任何检测到的内容。一步里可以有几件事同时做（start 几次、finish 几次），全做完才算完，有一件没成就是 fail。
     几件事在不同线程里做，所以带锁；已经有了结论的步骤，晚到的 finish 不再改它（超时以后才回来的那件）。"""
@@ -11451,6 +11683,13 @@ class CheckProgress:
             if s["pending"] <= 0:
                 s.update(state="ok" if s["ok"] else "fail", ms=int((time.monotonic() - s["t0"]) * 1000))
 
+    def note(self, key, text):
+        """正在做的这一步现在在干什么（“等你点管理员确认”“改名不成，正在整个复制”）：界面把它写在这一步后面。"""
+        with self._lock:
+            s = self._steps.get(key)
+            if s and s["state"] == "run":
+                s["doing"] = str(text or "")
+
     def skip(self, key, note=""):
         """这一步这次不用做（还没开始的才算）。"""
         with self._lock:
@@ -11480,7 +11719,9 @@ class CheckProgress:
         """{"steps": [{"key", "label", "state", "ms", "note"}], "done", "ms"}，ms 是到现在（或到结束）一共用了多久。"""
         with self._lock:
             rows = sorted(self._steps.items(), key=lambda kv: (kv[1]["rank"], kv[1]["seq"]))
-            return {"steps": [{"key": k, "label": s["label"], "state": s["state"], "ms": s["ms"], "note": s["note"]} for k, s in rows],
+            # 正在做的那一步，note 是它现在在干什么（note() 写的）；做完以后只留“怎么没成的”
+            return {"steps": [{"key": k, "label": s["label"], "state": s["state"], "ms": s["ms"],
+                               "note": s.get("doing") or "" if s["state"] == "run" else s["note"]} for k, s in rows],
                     "done": self._total is not None,
                     "ms": self._total if self._total is not None else int((time.monotonic() - self._t0) * 1000)}
 
@@ -11491,7 +11732,7 @@ class _NoProgress:
     def add(self, *a, **k):
         pass
 
-    start = finish = skip = expire = close = add
+    start = finish = skip = expire = close = note = add
 
 
 NO_PROGRESS = _NoProgress()
@@ -11517,6 +11758,72 @@ def progress_view(run):
     with _PROGRESS_LOCK:
         prog = _PROGRESS.get(run) if isinstance(run, str) else None
     return prog.view() if prog else {"steps": [], "done": False, "ms": 0}
+
+
+# 面板上“一键清理”“确认清理”“彻底清理”的进度卡：做到哪一步、每步用了多久。慢在哪一步（量大小、等管理员确认、整个复制）一眼看得出
+ENV_FIX_STEPS = (
+    ("latest", "查 Claude Code 最新版本（联网）"),
+    ("settings", "读设置、环境变量和配置文件"),
+    ("installs", "看装了几份 claude、各是什么版本"),
+    ("cache", "量缓存有多大"),
+    ("procs", "看有没有 claude 在运行"),
+    ("defaults", "看 Claude Code 默认开着的几样"),
+)
+ENV_APPLY_STEPS = (
+    ("recheck", "重新核对要改什么"),
+    ("files", "先备份，再改设置、环境变量和配置文件"),
+)
+ENV_PURGE_STEPS = (
+    ("save", "把当前登录存进 cam"),
+    ("move", "把整个 Claude Code 配置搬到备份目录"),
+    ("env", "清掉别处还留着的中转设置"),
+)
+ADMIN_STEP = "要管理员权限的几项"
+ADMIN_WAIT_NOTE = "等你在 Windows 的确认框里点“是”（确认框可能没跳到最前面：看任务栏上闪的那个图标）"
+SLOW_STEP_LABELS = {"npm_uninstall": "卸载多装的 claude（npm）", "update": "升级 Claude Code（可能要几分钟）", "cache": "清缓存"}
+
+
+LATEST_TTL = (600, 60)  # 面板列清单时查到的最新版本记多久（秒）：查到了的、没查到的（连不上时不让每次点都再等一遍）
+_LATEST_SEEN = {}
+
+
+def _latest_soon(prog, offline):
+    """面板列清单时用：现在就开始联网查最新版本（offline 时不查），返回取结果的函数，交给 env_fix_plan。
+    刚查过的（LATEST_TTL，按 PATH 里留下的那份 claude 跟的来源和渠道记）直接用，不再联网。"""
+    if offline:
+        prog.skip("latest", "这次不联网")
+        return None
+
+    def ask():
+        key = _quiet(lambda: update_source(kept_install(claude_installs())))[0]
+        got = _LATEST_SEEN.get("got")
+        if got and got[0] == key and time.monotonic() - got[1] < LATEST_TTL[0 if got[2] else 1]:
+            return got[2]
+        v = _quiet(latest_claude_version)[0]
+        _LATEST_SEEN["got"] = (key, time.monotonic(), v)
+        return v
+    return in_background(tracked(prog, "latest", ask, good=bool, note="没查到"))
+
+
+def in_background(fn):
+    """现在就在另一个线程里开始做 fn，返回取结果的函数：调用它时等 fn 做完，fn 抛的错这时原样抛出。
+    用来把联网查版本和读本机设置同时做。"""
+    box = {}
+
+    def work():
+        try:
+            box["v"] = fn()
+        except BaseException as e:  # noqa: BLE001  留到取结果时再抛
+            box["e"] = e
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+
+    def get():
+        th.join()
+        if "e" in box:
+            raise box["e"]
+        return box.get("v")
+    return get
 
 
 def tracked(prog, key, fn, good=None, note=""):

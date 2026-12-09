@@ -637,6 +637,12 @@ details.src[open] summary::before { content: "▾"; }
 .pg-step.skip .pg-name { color: var(--muted); }
 @keyframes pg-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .pg-step.run .pg-ico { animation: none; } .pg-bar i { transition: none; } }
+/* 清理的进度：一步一行，右边那句可能很长（“等你在 Windows 的确认框里点‘是’…”），放不下就折到下一行 */
+.pg.fix .pg-steps { grid-template-columns: 1fr; }
+.pg.fix .pg-step { flex-wrap: wrap; align-items: flex-start; }
+.pg.fix .pg-ico { margin-top: 2px; }
+.pg.fix .pg-name { flex: 0 1 auto; white-space: normal; }
+.pg.fix .pg-st { flex: 1 1 auto; white-space: normal; text-align: right; }
 details.pg-kept { margin-top: 12px; font-size: 13px; }
 details.pg-kept > summary { cursor: pointer; color: var(--muted); }
 details.pg-kept[open] > summary { margin-bottom: 10px; }
@@ -1887,7 +1893,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   let envChecks = null, envChecking = false;
   // ---- 检测进度：“重新检测”“全面体检”进行时，拿自己生成的 run 每 300 毫秒问一次 GET /api/progress?run=…（只有步骤名和状态），
   // 画成环境页顶上的进度卡；做完后留一份收在结果上面（“检测过程”），点开还能看哪一步慢。老的服务没有这个接口：问不到就只显示“正在开始”
-  let envProg = null, envProgTitle = "", envProgTimer = null, envProgKept = null;
+  let envProg = null, envProgTitle = "", envProgTimer = null, envProgKept = null, envProgKind = "check", envProgDoing = "正在测…", envProgAt = "top";
   const newRun = () => {
     const a = new Uint8Array(12);
     if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(a); else a.forEach((_, i) => { a[i] = Math.random() * 256; });
@@ -1900,20 +1906,20 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (s.state === "fail") return `${s.note || "没成"} · ${fmtMs(s.ms || 0)}`;
     if (s.state === "timeout") return `等了 ${fmtMs(s.ms || 0)}，没回应`;
     if (s.state === "skip") return s.note || "这次不用做";
-    return s.state === "run" ? "正在测…" : "排队中";
+    return s.state === "run" ? (s.note || envProgDoing) : "排队中";
   }
   const progCount = (p) => p.steps.length ? `${p.steps.filter((s) => !progOpen(s)).length} / ${p.steps.length} 步 · ${(p.ms / 1000).toFixed(1)} 秒` : "正在开始…";
   const progPct = (p) => p.steps.length ? Math.round(p.steps.filter((s) => !progOpen(s)).length / p.steps.length * 100) : 0;
   const progStep = (s) => `<li class="pg-step ${esc(s.state)}" data-k="${esc(s.key)}"><span class="pg-ico"></span><span class="pg-name" title="${esc(s.label)}">${esc(s.label)}</span><span class="pg-st">${esc(progStatus(s))}</span></li>`;
   const progSteps = (p) => `<ul class="pg-steps">${p.steps.map(progStep).join("")}</ul>`;
-  const progHtml = () => !envProg ? "" : `<div class="panel ecard pg" id="env-prog" role="status" aria-live="polite">
+  const progHtml = () => !envProg ? "" : `<div class="panel ecard pg${envProgKind === "fix" ? " fix" : ""}" id="env-prog" role="status" aria-live="polite">
       <h3><span class="eico"><svg><use href="#i-signal"/></svg></span>${esc(envProgTitle)}<span class="chip pg-count">${esc(progCount(envProg))}</span></h3>
       <div class="pg-bar"><i style="width:${progPct(envProg)}%"></i></div>${progSteps(envProg)}</div>`;
   function progKeptHtml() {  // 做完以后收成一行，放在结果上面
     const p = envProgKept;
     if (!p) return "";
     const odd = p.steps.filter((s) => s.state === "fail" || s.state === "timeout").length;
-    return `<details class="panel ecard pg pg-kept"><summary>${esc(p.title)}过程：${p.steps.length} 步，用了 ${(p.ms / 1000).toFixed(1)} 秒${odd ? `，${odd} 步没连上或没等到` : ""}（点开看每一步）</summary>${progSteps(p)}</details>`;
+    return `<details class="panel ecard pg pg-kept${p.kind === "fix" ? " fix" : ""}"><summary>${esc(p.title)}${p.kind === "fix" ? "：" : "过程："}${p.steps.length} 步，用了 ${(p.ms / 1000).toFixed(1)} 秒${odd ? `，${odd} 步${p.kind === "fix" ? "没做成" : "没连上或没等到"}` : ""}（点开看每一步用了多久）</summary>${progSteps(p)}</details>`;
   }
   function paintProg() {  // 进度变了只改这张卡里变了的地方：整块重画的话转圈的动画会一顿一顿
     const card = $("#env-prog"), p = envProg;
@@ -1929,10 +1935,14 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       if (st.textContent !== text) st.textContent = text;
     });
   }
-  function progStart(title) {  // 开始记一次检测的进度，返回这次的 run（带在检测请求的 ?run= 里）
+  // 开始记一次检测的进度，返回这次的 run（带在检测请求的 ?run= 里）。一键清理、彻底清理也用它（kind 是 "fix"，doing 是“正在做…”）：
+  // 慢在哪一步（量大小、等 Windows 管理员确认、整个复制）看得见，不是光转圈
+  // at："top" 进度卡放在“环境”那一栏最上面（按钮就在那），"result" 放在清理那张卡上面（点“确认清理”时人在那）
+  function progStart(title, kind, doing, at) {
     const run = newRun();
     clearInterval(envProgTimer);
     envProg = { steps: [], done: false, ms: 0 }; envProgTitle = title; envProgKept = null;
+    envProgKind = kind || "check"; envProgDoing = doing || "正在测…"; envProgAt = at || "top";
     const tick = async () => {
       if (!envProg || envProg.run !== run) return;
       try {
@@ -1949,8 +1959,11 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     clearInterval(envProgTimer); envProgTimer = null;
     let last = null;
     if (keep) { try { last = await api("GET", "/api/progress?run=" + run, undefined, 4000); } catch (_) { last = null; } }
-    if (envProg && envProg.run === run) { envProgKept = last && last.steps && last.steps.length ? { ...last, title: envProgTitle } : null; envProg = null; }
+    if (envProg && envProg.run === run) { envProgKept = last && last.steps && last.steps.length ? { ...last, title: envProgTitle, kind: envProgKind } : null; envProg = null; }
   }
+  // 清理这类请求带上进度：别的检测正在用进度卡时不抢（照常做，只是不显示步骤）
+  const fixProgStart = (title, at) => envProg ? null : progStart(title, "fix", "正在做…", at);
+  const withRun = (url, run) => run ? url + (url.includes("?") ? "&" : "?") + "run=" + run : url;
   const CHECK_TIP = "完整检测 DNS、出口地区（对照 Anthropic 官方名单）、IP 类型、IPv4 / IPv6、UDP 出口（STUN）、DNS 出口（泄漏探测）、api.anthropic.com、claude.ai、续登录的地址、HTTPS 证书、代理 / VPN（设了代理的话看它在不在运行）、时区、时钟、官方状态页和账号使用地区，Claude Code 用的 API、续登录的地址各自看到的出口地区，再加上安全项（命令历史里的密钥、不问就执行、钩子和 MCP、远程控制软件、对局域网开着的面板和代理），要等几秒钟。只提醒，不拦任何操作。";
   // “全面体检”（同 cam doctor）只有脚本版 cam serve 有：桌面版内置的服务返回 404，按钮不显示。结果展开在同一个位置
   let checkup = null, checkupBusy = false, checkupAvail = false, checkupProbed = false;
@@ -1998,7 +2011,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       if (top < 0 || top > window.innerHeight * 0.6) el.scrollIntoView({ block: "start", behavior: "smooth" });
     });
   }
-  const envChecksHtml = () => envFixHtml() + (checkup || envChecks ? progKeptHtml() : "") + (checkup ? `<div class="cards check-groups">${renderCheckup(checkup)}</div>`
+  // 清理做完后的“每一步用了多久”一行放在清理那张卡上面；“确认清理”“彻底清理”正在做时的进度卡也放这
+  // （点的时候人就在这张卡上，放页面顶上看不到）。查清单的进度卡在页面顶上：按钮在那
+  const fixKept = () => envProg && envProgAt === "result" ? progHtml() : !envProg && envProgKept && envProgKept.kind === "fix" ? progKeptHtml() : "";
+  const envChecksHtml = () => fixKept() + envFixHtml() + ((checkup || envChecks) && !(envProgKept && envProgKept.kind === "fix") ? progKeptHtml() : "") + (checkup ? `<div class="cards check-groups">${renderCheckup(checkup)}</div>`
     : envChecks ? `<div class="cards check-groups">${renderChecks(envChecks)}</div>` : "");
   // 一键清理的卡：能一键改的、官方支持的用法（勾上才改）、要自己处理的；改完换成结果
   function envFixHtml() {
@@ -2042,7 +2058,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       ${f.fix.length ? `<h4>可以一键清理的（${f.fix.length} 项）</h4>${rows(f.fix)}` : `<p>✓ 没有第三方中转这类要清理的。</p>`}
       ${optHtml}
       ${f.manual.length ? `<h4>要你自己处理的（${f.manual.length} 项）</h4>${rows(f.manual)}` : ""}${slow}${uac}
-      <div class="sec-acts"><span class="purge-acts">${purge ? `<button class="btn quiet danger" data-act="purge-ask"${dis} title="把整个 Claude Code 配置移到备份目录，相当于重装，别处的中转设置也一起清掉；会先列出来再确认">彻底清理…</button>` : ""}${purge && purge.restore_at ? `<button class="btn quiet" data-act="purge-restore"${dis} title="把上一次彻底清理移走的配置放回去">恢复彻底清理前的样子（${esc(ago(purge.restore_at))}）</button>` : ""}${purge && purge.backups && purge.backups.count ? `<button class="btn quiet danger" data-act="purge-drop-only"${dis} title="把以前彻底清理留下的备份删掉，腾出空间；删了恢复不了">删除备份（${esc(purge.backups.count)} 份，${esc(purge.backups.size)}）…</button>` : ""}</span>${close}${undo}${go}</div>${purgeHtml()}</div>${defCard}</div>`;
+      <div class="sec-acts"><span class="purge-acts">${purge ? `<button class="btn quiet danger" data-act="purge-ask"${dis} title="把整个 Claude Code 配置移到备份目录，相当于重装，别处的中转设置也一起清掉；会先列出来再确认">彻底清理…</button>` : ""}${purge && purge.restore_at ? `<button class="btn quiet" data-act="purge-restore"${dis} title="把上一次彻底清理移走的配置放回去">恢复彻底清理前的样子（${esc(ago(purge.restore_at))}）</button>` : ""}${purge && purge.backups && purge.backups.count ? `<button class="btn quiet danger" data-act="purge-drop-only"${dis} title="把以前彻底清理留下的备份删掉，腾出空间；删了恢复不了">删除备份（${esc(purge.backups.count)} 份，${esc(sizeText(purge.backups.size))}）…</button>` : ""}</span>${close}${undo}${go}</div>${purgeHtml()}</div>${defCard}</div>`;
   }
   // 面板自己的确认框（和“移除账号”“切换账号”一个样子），不用浏览器自带的 confirm。点“确定”得 true，取消 / Esc 得 false
   function askConfirm({ title, body, ok = "确定", danger = false, html = false }) {
@@ -2196,16 +2212,26 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     // 备份怎么处理：以前留下的可以一起删，这次的也可以不留。都默认不勾，勾了的在“确认彻底清理”时再问一次
     const bk = purge.backups || { count: 0 };
     const backups = `<p>备份（每次彻底清理都把整个配置留一份在 cam 的备份目录里，会话记录多的话一份就有几个 GB）：</p>
-      ${bk.count ? `<label class="fix-all"><input type="checkbox" data-act="purge-drop"${purgeDrop ? " checked" : ""}${dis}> 同时删掉以前留下的备份（${esc(bk.count)} 份，共 ${esc(bk.size)}）</label>` : ""}
+      ${bk.count ? `<label class="fix-all"><input type="checkbox" data-act="purge-drop"${purgeDrop ? " checked" : ""}${dis}> 同时删掉以前留下的备份（${esc(bk.count)} 份，共 ${esc(sizeText(bk.size))}）</label>` : ""}
       <label class="fix-all"><input type="checkbox" data-act="purge-nobackup"${purgeNoBackup ? " checked" : ""}${dis}> 这次也不留备份：清掉的配置直接删除，恢复不了</label>`;
     return `<div class="purge-box"><h4>彻底清理（相当于重装 Claude Code）</h4>
       <p>${purgeNoBackup ? "会把下面这些整个<b>删除，不留备份，恢复不了</b>：" : "会把下面这些整个移到 cam 的备份目录（不删，能恢复）："}</p>
-      <ul>${purge.move.map((m) => `<li>${esc(m.path)}（${esc(m.size)}）</li>`).join("")}${purge.keychain ? "<li>钥匙串里的 Claude Code 登录</li>" : ""}</ul>
+      <ul>${purge.move.map((m) => `<li>${esc(m.path)}（${esc(sizeText(m.size))}）</li>`).join("")}${purge.keychain ? "<li>钥匙串里的 Claude Code 登录</li>" : ""}</ul>
       <p>包括会话记录、设置、CLAUDE.md、插件、MCP 配置。当前登录会先存进 cam，之后在这里点“切换到这个账号”或者运行 claude 重新登录就行。</p>${envs}${backups}${run}
       <div class="sec-acts"><button class="btn quiet" data-act="purge-cancel"${dis}>取消</button><button class="btn danger-fill" data-act="purge-go"${dis || (run ? " disabled" : "")}>${purgeBusy ? "正在搬…" : "确认彻底清理"}</button></div></div>`;
   }
-  async function loadPurge() {
-    try { purge = await api("GET", "/api/env-purge"); } catch (_) { purge = null; }
+  // 大小是限时量的（整份配置、每份备份可能几个 GB）：没量完的先写“正在量大小”，后台量着，隔两秒再问，量完自己换上
+  const sizeText = (v) => v == null ? "正在量大小…" : v;
+  let purgePoll = 0, purgeTimer = null;
+  async function loadPurge(again) {
+    clearTimeout(purgeTimer);
+    if (again && (purgeBusy || envFixBusy)) return;  // 正在清理：不问大小（后台一量，Windows 上那个目录就搬不动、删不掉）
+    if (!again || !purge) { again = false; purgePoll = 0; }
+    try {
+      const v = await api("GET", "/api/env-purge" + (again ? "?sizes=1" : ""));  // 再问时只问大小，别的不重查
+      purge = again && purge ? { ...purge, ...v } : v;
+    } catch (_) { if (!again) purge = null; }
+    if (purge && purge.sizing && purgePoll++ < 90 && (envFix || envFixRes || purgeAsk)) purgeTimer = setTimeout(() => loadPurge(true), 2000);
     render();
   }
   // “确认彻底清理”：勾了删备份的（恢复不了）再问一次，写明删的是什么
@@ -2213,7 +2239,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const bk = (purge && purge.backups) || { count: 0 };
     const drop = purgeDrop && bk.count > 0;
     if (drop || purgeNoBackup) {
-      const what = [drop ? `以前留下的 ${bk.count} 份备份（共 ${bk.size}）` : "", purgeNoBackup ? "这次清掉的整个 Claude Code 配置（会话记录、设置、插件这些）" : ""].filter(Boolean).join("，还有");
+      const what = [drop ? `以前留下的 ${bk.count} 份备份（共 ${sizeText(bk.size)}）` : "", purgeNoBackup ? "这次清掉的整个 Claude Code 配置（会话记录、设置、插件这些）" : ""].filter(Boolean).join("，还有");
       const ok = await askConfirm({ title: "删了恢复不了", body: `会直接删除：${what}。\n${purgeNoBackup ? "这次不留备份，“恢复彻底清理前的样子”用不了。" : "这次的还留一份，能恢复。"}账号的登录已经存在 cam 里，不受影响。`, ok: "确认删除", danger: true });
       if (!ok) return;
     }
@@ -2223,9 +2249,9 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   async function dropPurgeBackups() {
     const bk = (purge && purge.backups) || { count: 0 };
     if (!bk.count || purgeBusy) return;
-    const ok = await askConfirm({ title: "删除备份", body: `把以前彻底清理留下的 ${bk.count} 份备份（共 ${bk.size}）删掉。\n删了恢复不了：“恢复彻底清理前的样子”就用不了了。现在的 Claude Code 配置和账号不受影响。`, ok: "删除", danger: true });
+    const ok = await askConfirm({ title: "删除备份", body: `把以前彻底清理留下的 ${bk.count} 份备份（共 ${sizeText(bk.size)}）删掉。\n删了恢复不了：“恢复彻底清理前的样子”就用不了了。现在的 Claude Code 配置和账号不受影响。`, ok: "删除", danger: true });
     if (!ok) return;
-    purgeBusy = true; render();
+    purgeBusy = true; clearTimeout(purgeTimer); render();
     try {
       const r = (await api("POST", "/api/env-purge", { drop_backups: true, confirm: "删除备份" })).dropped || {};
       toast(`已删除 ${r.removed || 0} 份备份，腾出 ${r.freed || "0 B"}` + ((r.left || []).length ? `，有 ${r.left.length} 份没删掉（里面有文件被占用）` : ""), !!(r.left || []).length);
@@ -2235,35 +2261,44 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   }
   async function runPurge(body) {
     if (purgeBusy) return;
-    purgeBusy = true; render();
+    purgeBusy = true; clearTimeout(purgeTimer);
+    const run = body.purge ? fixProgStart("彻底清理", "result") : null;
+    render();
+    let ok = false;
     try {
-      purgeRes = await api("POST", "/api/env-purge", body);
+      purgeRes = await api("POST", withRun("/api/env-purge", run), body, 0);
+      ok = true;
       purgeAsk = false;
       toast((body.restore ? "已恢复彻底清理前的样子" : "已彻底清理") + ((purgeRes.failed || []).length ? `，有 ${purgeRes.failed.length} 项没做成（见下面）` : ""), !!(purgeRes.failed || []).length);
       envFix = null; checkup = null;
       load();
     } catch (err) { toast(err.message, true); }
-    finally { purgeBusy = false; render(); }
+    finally { if (run) await progStop(run, true); purgeBusy = false; render(); }
   }
   async function loadEnvFix() {
     if (envFixBusy) return;
-    envFixBusy = true; envFixRes = null; envFixAll = false; purgeAsk = false; purgeRes = null; render();
-    loadPurge();
-    try { envFix = await api("GET", "/api/env-fix"); } catch (err) { toast(err.message, true); }
-    finally { envFixBusy = false; render(); revealEnvResult(); }
+    envFixBusy = true; envFixRes = null; envFixAll = false; purgeAsk = false; purgeRes = null;
+    const run = fixProgStart("一键清理 · 查清单");
+    render();
+    let ok = false;
+    try { envFix = await api("GET", withRun("/api/env-fix", run)); ok = true; } catch (err) { toast(err.message, true); }
+    finally { if (run) await progStop(run, ok); envFixBusy = false; render(); revealEnvResult(); }
+    loadPurge();  // 清单先出来；“彻底清理”那一块（要量整份配置和备份的大小）接着查，不让清单等它
   }
   async function runEnvFix(body) {
     if (envFixBusy) return;
-    envFixBusy = true; render();
+    envFixBusy = true; clearTimeout(purgeTimer);
+    const run = body.undo ? null : fixProgStart(body.only ? "关掉默认开着的" : "一键清理 · 清理", "result");
+    render();
     let reload = false;
     try {
-      envFixRes = await api("POST", "/api/env-fix", body);
+      envFixRes = await api("POST", withRun("/api/env-fix", run), body, 0);
       if (body.only) envFixRes.only = body.only;
       envFix = null;
       toast(body.undo ? "已撤销上次清理" : (envFixRes.failed || []).length ? (body.only ? "有几项没关成，看下面的说明" : "有几项没清理成功，看下面的说明") : body.only ? "已关掉" : "清理完成");
       if (checkup) checkup = null;  // 体检结果过时了，收起来，要看再点一次
     } catch (err) { toast(err.message, true); reload = !body.undo; }
-    finally { envFixBusy = false; render(); }
+    finally { if (run) await progStop(run, true); envFixBusy = false; render(); }
     if (reload) loadEnvFix();  // 清单变了（或者没改成）：重新拉一份给人看
   }
   async function runCheckup() {
@@ -2731,7 +2766,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const log = ready ? scoreLogCard(st) : "";  // 检测过才有分数可记
     return `<section class="block" id="env" aria-label="环境状态">
       <div class="sec-head"><h2>环境</h2><span class="hint">本机能看到的信号：出口 IP、IP 类型、代理 / VPN、时区语言、出口变化、账号地区、安全项。只提醒，不拦任何操作</span>${envButton(ready ? "重新检测" : "立即检测")}</div>
-      ${progHtml()}<div class="cards env${log ? "" : " nolog"}">${exitCard(reg)}${scoreCard(st)}${log}</div>
+      ${envProgAt === "result" ? "" : progHtml()}<div class="cards env${log ? "" : " nolog"}">${exitCard(reg)}${scoreCard(st)}${log}</div>
       ${accountsCard(st)}
       ${regionsCard(st)}
       <div id="env-result">${envChecksHtml()}</div>

@@ -5961,8 +5961,22 @@ foreach ($dark in @($false, $true)) {{
         self.assertIn("默认不动的", out)
         self.assertIn("公司 IT", out)
         self.assertEqual(elevations, [])
-        # 清理（连默认不动的一起）：只弹一次
-        res = cam.env_fix_apply(cam.Store(), plan, optional=True)
+        # 清理（连默认不动的一起）：只弹一次。进度里单独一步，等确认的时候写明在等什么
+        # （面板是后台程序，Windows 的确认框常常不跳到最前面，页面上不说的话看着就是一直转）
+        prog = cam.CheckProgress(cam.ENV_APPLY_STEPS)
+        waiting = []
+        real_admin = cam.admin_ops_run
+
+        def watched(ops, workdir):
+            waiting.append({x["key"]: (x["state"], x["note"]) for x in prog.view()["steps"]})
+            return real_admin(ops, workdir)
+        with mock.patch.object(cam, "admin_ops_run", watched):
+            res = cam.env_fix_apply(cam.Store(), plan, optional=True, prog=prog)
+        self.assertEqual(waiting[0]["files"][0], "ok")
+        self.assertEqual(waiting[0]["admin"], ("run", cam.ADMIN_WAIT_NOTE))
+        self.assertIn("任务栏", cam.ADMIN_WAIT_NOTE)
+        after = {x["key"]: (x["state"], x["note"], x["label"]) for x in prog.view()["steps"]}
+        self.assertEqual(after["admin"], ("ok", "", f"{cam.ADMIN_STEP}（3 项）"))
         self.assertEqual(res["failed"], [])
         self.assertEqual(len(res["done"]), 4)
         self.assertEqual(len(elevations), 1)
@@ -7078,8 +7092,20 @@ foreach ($dark in @($false, $true)) {{
                     self.assertEqual(cam.env_purge_backups(store), [])
             finally:
                 os.chmod(locked, 0o700)
-            # 2. 改名不行但都删得掉（只读的也删）：复制过去再删，清理成功
-            dest = cam.env_purge(store)
+            # 2. 改名不行但都删得掉（只读的也删）：复制过去再删，清理成功。进度里说明是在整个复制（几个 GB 要几分钟，不能光转圈）
+            prog = cam.CheckProgress(cam.ENV_PURGE_STEPS)
+            copying = []
+            real_copytree = shutil.copytree
+
+            def watched(*a, **k):
+                copying.append({x["key"]: (x["state"], x["note"]) for x in prog.view()["steps"]}["move"])
+                return real_copytree(*a, **k)
+            with mock.patch.object(cam.shutil, "copytree", watched):
+                dest = cam.env_purge(store, prog=prog)
+            self.assertEqual(copying[0][0], "run")
+            self.assertIn("整个复制", copying[0][1])
+            self.assertEqual([(x["key"], x["state"], x["note"]) for x in prog.view()["steps"]],
+                             [("save", "ok", ""), ("move", "ok", ""), ("env", "ok", "")])
         self.assertFalse(os.path.exists(cfg))
         self.assertFalse(os.path.exists(self.cj_path))
         with open(os.path.join(dest, "claude-config", "settings.json"), encoding="utf-8") as f:
@@ -7492,6 +7518,199 @@ foreach ($dark in @($false, $true)) {{
         cam.check_region(store, max_age=0)
         self.assertFalse([r for r in cam.risk_items(self.data()) if r["kind"] == "creds_perm"])
 
+    @unittest.skipIf(os.name == "nt", "假的 claude 是 shell 脚本")
+    def test_claude_version_is_asked_once_while_listing(self):
+        """列清单时问 claude 的版本：同一份程序刚问过就不再起一次进程（Windows 上起一次要一两秒，点一次“一键清理”前后要问好几遍）；
+        程序文件变了（升级、重装）、或者 cam 自己卸载 / 升级 / 安装之后重问；没问到的不记。"""
+        cam = self.cam
+        cam.versions_forget()
+        bindir, log = os.path.join(self.tmp, "ver-bin"), os.path.join(self.tmp, "ver.log")
+        exe = os.path.join(bindir, "claude")
+        stub(bindir, "claude", f'echo x >> "{log}"\necho "2.1.0 (Claude Code)"')
+
+        def asked():
+            with open(log, encoding="utf-8") as f:
+                return len(f.read().split())
+        self.assertEqual(cam.claude_version_soon(exe), "2.1.0 (Claude Code)")
+        self.assertEqual(cam.claude_version_soon(exe), "2.1.0 (Claude Code)")
+        self.assertEqual(asked(), 1)
+        self.assertEqual(cam.claude_version(exe), "2.1.0 (Claude Code)")  # 不带“记着”的那个每次都真问（升级后核对用）
+        self.assertEqual(asked(), 2)
+        self.assertEqual(cam.claude_version_soon(exe, ttl=0), "2.1.0 (Claude Code)")  # 过了时限
+        self.assertEqual(asked(), 3)
+        stub(bindir, "claude", f'echo x >> "{log}"\necho "2.1.10 (Claude Code)"')  # 文件变了：重问
+        self.assertEqual(cam.claude_version_soon(exe), "2.1.10 (Claude Code)")
+        self.assertEqual(asked(), 4)
+        cam.versions_forget()
+        self.assertEqual(cam.claude_version_soon(exe), "2.1.10 (Claude Code)")
+        self.assertEqual(asked(), 5)
+        # 列清单（两遍）：只起一次进程
+        cam.versions_forget()
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([bindir, "/usr/bin", "/bin"])}):
+            cam.env_fix_plan(None, auto_install=False)
+            cam.purge_env_items()
+        self.assertEqual(asked(), 6)
+        # 没问到的（坏了的程序）不记：修好就能马上问到
+        cam.versions_forget()
+        stub(bindir, "claude", "exit 3")
+        self.assertIsNone(cam.claude_version_soon(exe))
+        self.assertEqual(cam._VERSIONS, {})
+        self.assertIsNone(cam.claude_version_soon(os.path.join(bindir, "nope")))
+
+    def test_sizes_are_measured_fast_cached_and_never_hold_up_the_purge_view(self):
+        """量大小：目录里所有文件加起来，链接不跟过去。面板问“彻底清理”那一块时限时量：没量完的先空着（"sizing"），
+        后台接着量，量完记着——整份配置按时间认新旧，备份按变没变过认；清理、删备份、恢复之后作废重量。"""
+        cam = self.cam
+        cam.sizes_forget()
+        d = os.path.join(self.tmp, "sized")
+        os.makedirs(os.path.join(d, "a", "b"))
+        for rel, n in (("one", 10), (os.path.join("a", "two"), 200), (os.path.join("a", "b", "three"), 3000)):
+            with open(os.path.join(d, rel), "wb") as f:
+                f.write(b"x" * n)
+        self.assertEqual(cam.path_size(d), 3210)
+        self.assertEqual(cam.path_size(os.path.join(d, "one")), 10)
+        self.assertEqual(cam.path_size(os.path.join(d, "nope")), 0)
+        if os.name != "nt":
+            os.symlink(os.path.join(d, "a"), os.path.join(d, "again"))  # 指到目录的链接：不跟过去再算一遍
+            self.assertLess(cam.path_size(d), 3210 + 200)
+            os.unlink(os.path.join(d, "again"))
+        real, calls, gate = cam.path_size, [], threading.Event()
+
+        def slow(p, stop=None):
+            calls.append(p)
+            gate.wait(10)
+            return real(p)
+        with mock.patch.object(cam, "path_size", slow):
+            self.assertEqual(cam.sizes_soon([(d, None)], wait=0.05), [None])  # 没量完：先空着
+            self.assertEqual(cam.sizes_soon([(d, None)], wait=0.05), [None])  # 还在量：不另起一个
+            self.assertEqual(len(calls), 1)
+            gate.set()
+            self.assertEqual(cam.sizes_soon([(d, None)], wait=10), [3210])
+            self.assertEqual(cam.sizes_soon([(d, None)], wait=0), [3210])  # 记着：不再量
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(cam.sizes_soon([(d, None)], wait=10, ttl=0), [3210])  # 过了时限：重量
+            self.assertEqual(len(calls), 2)
+            # 给了记号的（备份）：记号不变一直用，变了才重量
+            self.assertEqual(cam.sizes_soon([(d, (1, 1))], wait=10), [3210])
+            self.assertEqual(cam.sizes_soon([(d, (1, 1))], wait=10, ttl=0), [3210])
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(cam.sizes_soon([(d, (2, 1))], wait=10), [3210])
+            self.assertEqual(len(calls), 4)
+            cam.sizes_forget()
+            self.assertEqual(cam.sizes_soon([(d, (2, 1))], wait=10), [3210])
+            self.assertEqual(len(calls), 5)
+        # 量到一半目录被清理 / 恢复过（sizes_forget）：那次量出来的数不作数，重新量
+        gate2, n2 = threading.Event(), []
+
+        def late(p, stop=None):
+            n2.append(p)
+            if len(n2) == 1:
+                gate2.wait(10)
+                return 999
+            return real(p)
+        with mock.patch.object(cam, "path_size", late):
+            cam.sizes_forget()
+            self.assertEqual(cam.sizes_soon([(d, None)], wait=0.05), [None])
+            old = cam._SIZING[os.path.normcase(os.path.abspath(d))]
+            cam.sizes_forget()
+            gate2.set()
+            old.join(10)
+            self.assertEqual(cam.sizes_soon([(d, None)], wait=10), [3210])
+        # 要搬、要删目录时（sizes_paused）：正在量的马上停下、放开目录（Windows 上有人列着目录就搬不动），这段时间里不再开始量；
+        # 出来以后照常量。量到一半叫停返回 None
+        self.assertIsNone(cam.path_size(d, stop=lambda: True))
+        self.assertEqual(cam.path_size(d, stop=lambda: False), 3210)
+        walking, seen_stop = threading.Event(), []
+
+        def walker(p, stop=None):
+            walking.set()
+            for _ in range(1000):
+                if stop():
+                    seen_stop.append(1)
+                    return None
+                time.sleep(0.01)
+            return real(p)
+        with mock.patch.object(cam, "path_size", walker):
+            cam.sizes_forget()
+            self.assertEqual(cam.sizes_soon([(d, None)], wait=0.05), [None])
+            self.assertTrue(walking.wait(5))
+            th = cam._SIZING[os.path.normcase(os.path.abspath(d))]
+            t0 = time.monotonic()
+            with cam.sizes_paused():
+                self.assertFalse(th.is_alive())  # 进来时已经等它停了
+                self.assertLess(time.monotonic() - t0, 4)
+                self.assertEqual(seen_stop, [1])
+                self.assertEqual(cam.sizes_soon([(d, None)], wait=0.2), [None])  # 这段时间不开始量
+                self.assertEqual(cam._SIZING, {})
+                with cam.sizes_paused():  # 可以套着用（彻底清理里面还有一次一键清理）
+                    pass
+                self.assertEqual(cam.sizes_soon([(d, None)], wait=0.2), [None])
+        self.assertEqual(cam.sizes_soon([(d, None)], wait=10), [3210])
+        # 量的时候出了意想不到的错：不记，不卡住，下次问再量
+        with mock.patch.object(cam, "path_size", lambda p, stop=None: (_ for _ in ()).throw(RuntimeError("boom"))):
+            cam.sizes_forget()
+            self.assertEqual(cam.sizes_soon([(d, None)], wait=10), [None])
+        self.assertEqual(cam.sizes_soon([(d, None)], wait=10), [3210])
+        # “彻底清理”那一块：量不完也马上回，清单照样有；量完了下次就带上大小
+        store = cam.Store()
+        cam.sizes_forget()
+        v = cam.env_purge_view(store)
+        self.assertFalse(v["sizing"])
+        self.assertTrue(v["move"] and all(isinstance(m["size"], str) for m in v["move"]))
+        self.assertEqual(v["backups"], {"count": 0, "size": "0 B"})
+        first = cam.env_purge(store)  # 留下一份备份
+        os.makedirs(os.path.join(self.tmp, ".claude"))
+        with open(os.path.join(self.tmp, ".claude", "settings.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        hold = threading.Event()
+
+        def stuck(p, stop=None):
+            hold.wait(10)
+            return real(p)
+        try:
+            with mock.patch.object(cam, "path_size", stuck):
+                t0 = time.monotonic()
+                v = cam.env_purge_view(store, wait=0.05)
+                self.assertLess(time.monotonic() - t0, 5)
+                self.assertTrue(v["sizing"])
+                self.assertTrue(v["move"] and all(m["size"] is None for m in v["move"]))
+                self.assertEqual(v["backups"], {"count": 1, "size": None})
+                self.assertTrue(v["restore_at"])
+                # 面板等大小时隔两秒问一次：只回大小那几样，别的不重查
+                with mock.patch.object(cam, "purge_env_items", lambda: (_ for _ in ()).throw(AssertionError("只问大小时不该重查清单"))):
+                    self.assertEqual(sorted(cam.env_purge_view(store, wait=0.05, sizes_only=True)), ["backups", "move", "sizing"])
+                hold.set()
+                for _ in range(100):
+                    v = cam.env_purge_view(store, wait=0.2)
+                    if not v["sizing"]:
+                        break
+            self.assertFalse(v["sizing"])
+            self.assertRegex(v["backups"]["size"], r"^\d")
+            self.assertTrue(all(isinstance(m["size"], str) for m in v["move"]))
+        finally:
+            hold.set()
+        # 彻底清理、恢复、一键清理、删备份动手的时候量大小都是停着的，做完放开
+        def held_while(name, do, result=None):
+            seen, orig = [], getattr(cam, name)
+            with mock.patch.object(cam, name, lambda *a, **k: (seen.append(cam._SIZES_HOLD[0]), orig(*a, **k) if result is None else result)[1]):
+                out = do()
+            self.assertTrue(seen and all(n >= 1 for n in seen), (name, seen))
+            self.assertEqual(cam._SIZES_HOLD[0], 0)
+            return out
+        second = held_while("_move_whole", lambda: cam.env_purge(store))
+        held_while("now_iso", lambda: cam.env_purge_restore(store))
+        held_while("_env_fix_apply", lambda: cam.env_fix_apply(store, cam.env_fix_plan(None)),
+                   result={"done": [], "failed": [], "skipped": [], "backup": None, "next": []})
+        held_while("_rmtree_quiet", lambda: cam.env_purge_drop_backups(store, keep=(first,)))
+        self.assertFalse(os.path.exists(second))
+        # 备份没变过：再问不重量（换成一量就出错的也没事）；删掉以后作废
+        self.assertRegex(cam.env_purge_view(store)["backups"]["size"], r"^\d")  # 上面动过目录，量过的作废了：先量一遍
+        with mock.patch.object(cam, "path_size", lambda p, stop=None: (_ for _ in ()).throw(AssertionError("不该再量备份"))
+                               if os.path.abspath(p) == os.path.abspath(first) else real(p)):
+            self.assertRegex(cam.env_purge_view(store)["backups"]["size"], r"^\d")
+        cam.env_purge_drop_backups(store)
+        self.assertEqual(cam.env_purge_view(store)["backups"], {"count": 0, "size": "0 B"})
+
     def test_env_purge_can_delete_backups(self):
         """彻底清理留下的备份可以删：确认时勾“同时删掉以前的”、勾“这次也不留”，或者单独删。只删 cam 备份目录里自己的那几份，
         一键清理的备份（-fix）、目录外面的东西不碰；删了就恢复不了，账号还在 cam 里。"""
@@ -7625,10 +7844,19 @@ foreach ($dark in @($false, $true)) {{
             self.assertEqual(st, 400)
             self.assertIn("不一样", res.get("error", ""))
             self.assertEqual(_rb(files["settings"]), before)
-            st, res = call("POST", "/api/env-fix?offline=1", {"apply": True, "digest": plan["digest"]})
+            st, res = call("POST", "/api/env-fix?offline=1&run=apply-run-1", {"apply": True, "digest": plan["digest"]})
             self.assertEqual((st, res["failed"]), (200, []))
             self.assertNotEqual(_rb(files["settings"]), before)
-            self.assertTrue(call("GET", "/api/env-fix?offline=1")[1]["undo_at"])
+            # 进度卡：列清单、确认清理各有哪几步，做完了都记着用时（页面上看得出慢在哪一步）
+            pv = call("GET", "/api/progress?run=apply-run-1")[1]
+            self.assertEqual([(x["key"], x["state"]) for x in pv["steps"]], [("recheck", "ok"), ("files", "ok")])
+            self.assertTrue(pv["done"])
+            self.assertTrue(call("GET", "/api/env-fix?offline=1&run=list-run-1")[1]["undo_at"])
+            pv = call("GET", "/api/progress?run=list-run-1")[1]
+            self.assertEqual([x["key"] for x in pv["steps"]], [k for k, _ in self.cam.ENV_FIX_STEPS])
+            self.assertEqual({x["key"]: x["state"] for x in pv["steps"]}["latest"], "skip")  # ?offline=1：不联网查版本
+            self.assertTrue(all(x["state"] == "ok" and isinstance(x["ms"], int) for x in pv["steps"] if x["key"] != "latest"), pv)
+            self.assertTrue(pv["done"])
             st, res = call("POST", "/api/env-fix", {"undo": True})
             self.assertEqual((st, res["failed"]), (200, []))
             self.assertEqual(_rb(files["settings"]), before)
@@ -7649,11 +7877,33 @@ foreach ($dark in @($false, $true)) {{
             st, res = call("POST", "/api/env-fix", {"undo": True})
             self.assertEqual((st, res["failed"]), (200, []))
             self.assertEqual(_rb(files["settings"]), before)
+            # 联网查最新版本：列清单时查一次、记一会儿（连不上时不让每点一次都再等一遍）；点“确认清理”不查
+            # （面板上升级只提示、不替人做，查到查不到要改的东西都一样）
+            asked = []
+            self.cam._LATEST_SEEN.clear()
+            with mock.patch.object(self.cam, "latest_claude_version", lambda *a, **k: asked.append(1)):  # 返回 None：没查到
+                self.assertEqual(call("GET", "/api/env-fix?run=net-run-1")[0], 200)
+                self.assertEqual(len(asked), 1)
+                pv = call("GET", "/api/progress?run=net-run-1")[1]
+                self.assertEqual({x["key"]: (x["state"], x["note"]) for x in pv["steps"]}["latest"], ("fail", "没查到"))
+                self.assertEqual(call("GET", "/api/env-fix")[0], 200)
+                self.assertEqual(len(asked), 1)
+                st, res = call("POST", "/api/env-fix", {"apply": True, "only": "defaults", "digest_defaults": "0" * 16})
+                self.assertEqual(st, 400)
+                self.assertEqual(len(asked), 1)
+                self.cam._LATEST_SEEN.clear()
+                st, res = call("POST", "/api/env-fix", {"apply": True, "only": "defaults", "digest_defaults": "0" * 16})
+                self.assertEqual((st, len(asked)), (400, 1))
+            self.cam._LATEST_SEEN.clear()
+            self.assertEqual(_rb(files["settings"]), before)
             self.assertEqual(call("POST", "/api/env-purge", {"purge": True})[0], 400)  # 没带“彻底清理”四个字：不动
             self.assertTrue(os.path.isdir(os.path.join(self.tmp, ".claude")))
             st, v = call("GET", "/api/env-purge")
             self.assertEqual(st, 200)
             self.assertTrue(v["move"])
+            self.assertFalse(v["sizing"])  # 这点东西一下就量完了
+            self.assertTrue(all(isinstance(m["size"], str) for m in v["move"]))
+            self.assertEqual(sorted(call("GET", "/api/env-purge?sizes=1")[1]), ["backups", "move", "sizing"])
             st, v = call("GET", "/api/claude-version")
             self.assertEqual(st, 200)
             self.assertIn("outdated", v)
@@ -9209,8 +9459,21 @@ class SharedFixtureTest(unittest.TestCase):
         self.assertEqual(cam.progress_view(None)["steps"], [])
         # 没人看进度时的空壳：什么都不记，不出错
         for call in (lambda p: p.add("a", "甲"), lambda p: p.start("a"), lambda p: p.finish("a", False, "x"), lambda p: p.skip("a"),
-                     lambda p: p.expire(["a"]), lambda p: p.close()):
+                     lambda p: p.expire(["a"]), lambda p: p.close(), lambda p: p.note("a", "x")):
             call(cam.NO_PROGRESS)
+        # note：正在做的那一步现在在干什么（清理时“等你点管理员确认”）。只在做的时候显示，做完就没了；没开始的不记
+        prog = cam.CheckProgress([("a", "甲"), ("b", "乙")])
+        prog.note("a", "还没开始")
+        prog.start("a")
+        self.assertEqual(prog.view()["steps"][0]["note"], "")
+        prog.note("a", "等你确认")
+        self.assertEqual([(x["state"], x["note"]) for x in prog.view()["steps"]], [("run", "等你确认"), ("wait", "")])
+        prog.finish("a")
+        self.assertEqual(prog.view()["steps"][0]["note"], "")
+        prog.start("b")
+        prog.note("b", "正在复制")
+        prog.finish("b", False, "没搬成")
+        self.assertEqual((prog.view()["steps"][1]["state"], prog.view()["steps"][1]["note"]), ("fail", "没搬成"))
         # tracked：做完按 good(结果) 记，抛错也算没成，错照样抛出来
         prog = cam.CheckProgress([("a", "甲"), ("b", "乙"), ("c", "丙")])
         self.assertEqual(cam.tracked(prog, "a", lambda: 7)(), 7)
