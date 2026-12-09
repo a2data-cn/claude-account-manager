@@ -1161,7 +1161,7 @@ def render(store, st, out=print, rich=None, phase=None):
             if u.get("error") or a.get("incidents"):
                 out(f"--{DIAG_ITEM} | sfimage=doc.text {diag_action(a['id'])}")
             elif not u:
-                out("--填入 sessionKey 可显示额度（见 README） | color=gray")
+                out("--填入 sessionKey 可显示额度（见 docs/accounts.md） | color=gray")
             out(f"--只刷新这个账号 | {action('usage', a['id'])}")
             if rich and f5 is not None:
                 out(f"{detail_line(a)} | {image_param(quota_bar, f5, 56, 6)} size=11")

@@ -5,7 +5,7 @@
 - 脚本版 `scripts/cam.py`：只用 Python 3.8+ 标准库，命令行 `cam`，`cam serve` 提供网页面板 `web/panel.html`
 - 桌面版 `desktop/`：Tauri + React，核心逻辑在 `desktop/src-tauri/engine`（Rust，和 cam.py 对应），内置同一个网页面板
 - macOS 菜单栏插件 `extras/swiftbar/`
-- 数据都在 `~/.claude-accounts/`（`CAM_HOME` 可改），格式和流程见 `docs/DESIGN.md`，用户说明见 `README.md`
+- 数据都在 `~/.claude-accounts/`（`CAM_HOME` 可改），格式和流程见 `docs/DESIGN.md`，用户说明见 `README.md`（三步上手和文档目录）和 `docs/` 下各份（`commands.md` 是命令速查）
 
 ## 在新电脑上装
 
@@ -34,11 +34,11 @@
 - 测试里不要真的去续 token：用 `scripts/test_cam.py` 里的假接口（`MockAnthropic`）和临时的 HOME / `CAM_HOME` / `CLAUDE_CONFIG_DIR`；`install.sh` 只在临时 HOME 里跑
 - 两个版本要一致的规则写在 `tests/shared/`，改 Python 版时 Rust 版一起改
 - 改完任何文件、提交之前运行 `python3 scripts/gen-sums.py` 重新生成 `SHA256SUMS`（测试会检查）
-- 界面文字用中文，说法和 README 一致
+- 界面文字用中文，说法和 README、`docs/` 下的说明一致
 
 ## 故意没做的功能
 
-不要加，用户问起时简单说明（大多和 Anthropic 的条款有关，README 里有原因）：
+不要加，用户问起时简单说明（大多和 Anthropic 的条款有关，`docs/privacy.md` 里有原因）：
 
 - 额度用完自动切到下一个账号（只提醒，换不换由用户一键决定）
 - 自动登录：代填验证码、自动点登录邮件里的链接完成 Claude 登录

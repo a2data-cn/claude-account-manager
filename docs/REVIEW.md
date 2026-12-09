@@ -30,4 +30,4 @@
 - 前端 TypeScript / Vite 构建、整个 Rust workspace 编译检查、Python 语法与差异空白检查通过。
 - 浏览器实际检查临时账号库表单、密码默认隐藏、Outlook 缺配置提示；没有连接真实邮箱。
 
-参考项目、首次配置步骤见 [README](../README.md)，账号库接口与加密互通格式见 [VAULT_API](VAULT_API.md)。
+参考项目、首次配置步骤见 [账号](accounts.md#claude-desktop-客户端切换)，账号库接口与加密互通格式见 [VAULT_API](VAULT_API.md)。

@@ -8081,6 +8081,39 @@ def cmd_set(store, args):
     print(f"已更新 {acc['label']}")
 
 
+def cmd_backups(store, args):
+    """cam backups：列出不会自动清理的备份（移除账号、退出登录、清理设置时留下的，里面可能有还能用的登录）。
+    --clean 删掉放了 --older 天以上的（默认 OLD_BACKUP_DAYS，0 是全删）；删之前问一句，-y 不问。删了找不回来。"""
+    items = kept_backups()
+    if not items:
+        print(f"没有要手动清理的备份（切换前的现场备份只留最近 {BACKUP_KEEP} 份，自己会清）")
+        return 0
+    root = store.backups_dir
+    days = OLD_BACKUP_DAYS if args.older is None else max(0, args.older)
+    row = lambda n, d: f"  {n}  放了 {d} 天，{human_size(path_size(os.path.join(root, n)))}"  # noqa: E731
+    if not args.clean:
+        print(f"不会自动清理的备份 {len(items)} 份，在 {short_path(root)}：")
+        for n, d in items:
+            print(row(n, d))
+        print(f"里面可能有还能用的登录。确认用不着了再清：cam backups --clean（删放了 {OLD_BACKUP_DAYS} 天以上的；加 --older 0 全删）")
+        return 0
+    old = [(n, d) for n, d in items if d >= days]
+    if not old:
+        print(f"没有放了 {days} 天以上的备份")
+        return 0
+    print(f"要删除 {len(old)} 份放了 {days} 天以上的备份，删了找不回来（移除账号时留下的那份，可能是这个号的登录仅有的一份）：")
+    for n, d in old:
+        print(row(n, d))
+    if not (args.yes or confirm("确认删除？")):
+        print("没有删除（非交互环境要加 -y）")
+        return 1
+    for n, _ in old:
+        shutil.rmtree(os.path.join(root, n), ignore_errors=True)
+    left = [n for n, _ in old if os.path.lexists(os.path.join(root, n))]
+    print(f"✓ 已删除 {len(old) - len(left)} 份" + (f"；{len(left)} 份没删掉（{'、'.join(left)}），看一下权限后自己删" if left else ""))
+    return 1 if left else 0
+
+
 def cmd_regions(store, args):
     """cam regions [名字或代码]：Anthropic 支持哪些国家和地区、当前出口在不在里面；跟一个词就只查那一个。不联网。"""
     q = (args.query or "").strip()
@@ -12027,6 +12060,77 @@ REMOTE_APP_ADVICE = ("远程控制软件开着时，别人拿到设备代码和�
                      "别把代码和密码告诉别人；自称客服、要你装远程软件“帮你处理”的，多半是骗子。只列出来，不扣分。")
 
 CC_SETTINGS_SHOWN = 3  # 评分卡上最多写出几条本机设置，其余只说个数；完整清单在“一键清理”里
+STORE_EXPOSED_ADVICE = ("里面是能直接用的登录，传到云端、推送出去别人就能拿到。把目录挪回本机的普通位置（cam 的账号库默认在 ~/.claude-accounts）；在 git 仓库里的加进 .gitignore，已经提交过的要从历史里清掉，并把涉及的账号重新登录一次。")
+OLD_BACKUPS_ADVICE = ("移除账号、退出登录时留下的备份不会自动清理。确认用不着了：cam backups 看清单，cam backups --clean 清掉（删了找不回来）。")
+ROOT_CA_ADVICE = ("根证书的主人可以解密这台电脑上的 HTTPS，包括登录。公司的安全网关、杀毒软件、抓包工具都会装，认识的不用管；不认识的到系统的证书管理里看一下来历，不需要就删掉。cam 认不出是谁装的。")
+MCP_RISK_ADVICE = ("http 地址：内容在路上没有加密，能换成 https 就换。没锁版本：上游的包被人动了手脚，下次启动就会在你的电脑上运行，把版本写死（包名@版本号）。别人能改的钩子脚本：收紧权限（chmod go-w 文件和所在目录）。")
+TRANSCRIPT_KEY_ADVICE = ("对话记录是明文存在这台电脑上的。最稳妥的是到 Claude Console 把这把密钥作废、换一把新的；示例里的假密钥也会被算进来，确认是假的就不用管。cam 只数有几处，不保存密钥。")
+CLAUDE_BINARY_ADVICE = ("校验和对不上：可能是下载不完整，也可能被别的工具改过（有些“汉化”“破解”补丁会改它），重新装一份官方的：claude install --force。PATH 里谁都能写的目录：别人在里面放一个也叫 claude 的程序，你运行到的就是它，把这个目录从 PATH 里拿掉或者收紧权限。")
+
+
+def security2_items(env, env_old=""):
+    """安全项第二批 → 提醒条目（env 是 local_env() 的结果，用里面的 security2）。规则和 Rust 版 health::security2_items 一致
+    （tests/shared/environment_risk.json）。"""
+    s2 = (env or {}).get("security2")
+    if not isinstance(s2, dict):
+        return []
+    num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else 0  # noqa: E731
+    strs = lambda v: [x for x in v if isinstance(x, str) and x] if isinstance(v, list) else []  # noqa: E731
+    more = lambda lines: lines[:SECURITY2_SHOWN] + ([f"另有 {len(lines) - SECURITY2_SHOWN} 处"] if len(lines) > SECURITY2_SHOWN else [])  # noqa: E731
+    out = []
+    ex = [e for e in s2.get("exposed") or [] if isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"]] if isinstance(s2.get("exposed"), list) else []
+    if ex:
+        def line(e):
+            what = "cam 的账号库" if e.get("what") == "cam" else "Claude Code 的登录凭据"
+            if e.get("how") == "sync":
+                return f"{what}在 {e.get('name') or '网盘'} 的同步目录里：{e['path']}"
+            if e.get("how") == "git_tracked":
+                return f"{what}已经被 git 记录，推送出去就带着它：{e['path']}"
+            return f"{what}在一个 git 仓库的目录里，没有被忽略：{e['path']}"
+        serious = any(e.get("how") in ("sync", "git_tracked") for e in ex)
+        out.append({"kind": "store_exposed", "level": "warn" if serious else "info",
+                    "text": ("保存的登录会被带出这台电脑" if serious else "保存的登录放在 git 仓库的目录里") + env_old,
+                    "lines": more([line(e) for e in ex]), "advice": STORE_EXPOSED_ADVICE})
+    ob = s2.get("old_backups")
+    if isinstance(ob, dict) and num(ob.get("n")) > 0:
+        out.append({"kind": "old_backups", "level": "info",
+                    "text": f"备份目录里有 {ob['n']} 份放了 {OLD_BACKUP_DAYS} 天以上的备份（最早的是 {num(ob.get('days'))} 天前），里面可能有还能用的登录" + env_old,
+                    "advice": OLD_BACKUPS_ADVICE})
+    rc = s2.get("root_cas")
+    if isinstance(rc, dict) and num(rc.get("n")) > 0:
+        names = strs(rc.get("names"))
+        out.append({"kind": "root_ca", "level": "info",
+                    "text": f"这台电脑上有 {rc['n']} 张自己加的根证书" + (f"：{'、'.join(names)}{' 等' if rc['n'] > len(names) else ''}" if names else "") + env_old,
+                    "advice": ROOT_CA_ADVICE})
+    mr = s2.get("mcp_risk")
+    if isinstance(mr, dict):
+        lines = ([f"MCP {x} 用的是没加密的 http 地址" for x in strs(mr.get("http"))]
+                 + [f"MCP {x} 每次启动都从网上拉最新版（没锁版本）" for x in strs(mr.get("unpinned"))]
+                 + [f"钩子脚本 {x} 这台电脑上别的用户也能改" for x in strs(mr.get("hook_writable"))])
+        if lines:
+            out.append({"kind": "mcp_risk", "level": "info", "text": f"MCP 和钩子里有 {len(lines)} 处要留意" + env_old,
+                        "lines": more(lines), "advice": MCP_RISK_ADVICE})
+    tk = s2.get("transcript_keys")
+    if isinstance(tk, dict) and num(tk.get("hits")) > 0:
+        projects = strs(tk.get("projects"))
+        out.append({"kind": "transcript_key", "level": "warn",
+                    "text": f"Claude Code 的对话记录里有 {tk['hits']} 处像 Claude 密钥的内容（{num(tk.get('files'))} 个会话文件"
+                            + (f"，在 {'、'.join(projects)}" if projects else "") + "）" + ("，还没扫完" if tk.get("partial") is True else "") + env_old,
+                    "advice": TRANSCRIPT_KEY_ADVICE})
+    cb = s2.get("claude_bin")
+    if isinstance(cb, dict):
+        mm = cb.get("mismatch")
+        lines = ([f"{mm['path']} 的校验和，和 Anthropic 公布的 {mm.get('version') or '这个版本'} 对不上"]
+                 if isinstance(mm, dict) and isinstance(mm.get("path"), str) and mm["path"] else [])
+        lines += [f"PATH 里排在 claude 前面的 {d} 谁都能往里放文件" for d in strs(cb.get("path_writable"))]
+        if cb.get("path_relative") is True:
+            lines.append("PATH 里排在 claude 前面的有“当前目录”：在别人给的文件夹里运行 claude，可能运行到里面的同名程序")
+        if lines:
+            out.append({"kind": "claude_binary", "level": "warn", "text": f"运行的 claude 程序有 {len(lines)} 处要留意" + env_old,
+                        "lines": more(lines), "advice": CLAUDE_BINARY_ADVICE})
+    return out
+
+
 CC_SETTINGS_ADVICE = ("第三方中转、API Key 这类设置会让 Claude Code 不用订阅登录、或者把请求发到别处，切换账号可能看起来不生效；"
                       "多装的 claude 容易出现“升级了却没生效”。完整清单在环境页的“一键清理”里（命令行：cam env fix），默认只列出来，"
                       "确认了才改。是你自己设的（公司网关、按量计费的 API Key）就不用管。")
@@ -12947,13 +13051,482 @@ def cc_settings_summary():
     return {"n": len(texts), "relay": relay, "texts": texts[:CC_SETTINGS_SHOWN]}
 
 
+# ---- 安全项第二批：保存的登录会不会被带出这台电脑、旧备份里留着的登录、自己加进系统的根证书、MCP 和钩子的风险、
+# 对话记录里的密钥、运行的 claude 程序本身。都只看、不改，只记名字和个数，不记密钥。
+# 只有脚本版的后台查（结果放在 region.env.security2，桌面版引擎照着缓存显示）。规则见 security2_items。
+# 测试用 CAM_TEST_SECURITY2：JSON 直接当结果，空字符串表示都没有
+SYNC_DIR_NAMES = (  # (真实路径里某一段的名字（小写）, 给人看的名字)。只认常见的几家，名字对不上的认不出来
+    ("mobile documents", "iCloud 云盘"), ("dropbox", "Dropbox"), ("onedrive", "OneDrive"),
+    ("google drive", "Google 云端硬盘"), ("googledrive", "Google 云端硬盘"), ("nutstore files", "坚果云"), ("nutstore", "坚果云"),
+    ("我的坚果云", "坚果云"), ("坚果云", "坚果云"), ("synologydrive", "Synology Drive"), ("nextcloud", "Nextcloud"),
+    ("baidusyncdisk", "百度网盘同步空间"),
+)
+OLD_BACKUP_DAYS = 30                      # 备份放了这么多天还在就提醒一句
+SECURITY2_SHOWN = 6                       # 名字、路径最多列几个
+TRANSCRIPT_SCAN_BUDGET = 1024 * 1024 * 1024  # 一次检测最多新读这么多对话记录，读不完的下次接着读
+TRANSCRIPT_SCAN_SECS = 3                  # 也最多读这么多秒（磁盘慢的电脑读不到上面那么多）
+TRANSCRIPT_CHUNK = 1 << 20                # 对话记录一块一块读，每块这么大
+SECURITY2_SECS = 6                        # 安全项第二批总共最多等这么多秒；哪一项没等到，这次沿用上次的结果
+MCP_FETCHERS = ("npx", "bunx", "pnpx", "uvx")  # 每次启动都去网上取包来运行的几个命令
+LOCAL_CA_DIRS = ("/usr/local/share/ca-certificates", "/etc/pki/ca-trust/source/anchors", "/etc/ca-certificates/trust-source/anchors")
+WIN_USER_ROOTS_PS = ("Get-ChildItem Cert:\\CurrentUser\\Root | Where-Object { -not (Test-Path ('Cert:\\LocalMachine\\Root\\' + $_.Thumbprint)) }"
+                     " | ForEach-Object { $_.Subject }")
+
+
+def synced_by(path):
+    """这个目录在不在网盘的同步目录里：在的话返回是哪一家，不在返回 None。按真实路径里每一段的名字认（SYNC_DIR_NAMES），
+    macOS 新版把各家网盘放在 ~/Library/CloudStorage/<网盘名>-<账号> 下面，按下一段的名字说是哪家。"""
+    parts = [x for x in re.split(r"[\\/]+", os.path.realpath(path)) if x]
+    for i, part in enumerate(parts):
+        low = part.lower()
+        if low == "cloudstorage" and i + 1 < len(parts):
+            return re.split(r"[-\s]", parts[i + 1])[0] or "网盘"
+        for key, name in SYNC_DIR_NAMES:
+            if low == key or (key == "onedrive" and low.startswith(("onedrive - ", "onedrive-"))):
+                return name
+    return None
+
+
+def _git(root, *args):
+    """在 root 里运行一条只读的 git 命令：(退出码, 输出)；没装 git、超时是 (None, "")。"""
+    try:
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, timeout=5, **NO_WINDOW)
+        return r.returncode, decode_output(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None, ""
+
+
+def git_state(target):
+    """这个文件 / 目录是不是在某个 git 仓库的工作区里：None 不在、被忽略了、或者问不了 git；"tracked" 已经被 git 记录
+    （推送出去就带着它）；"untracked" 在仓库里、没被忽略、还没被记录（一句 git add . 就带上了）。往上找 .git，找到了再问 git。"""
+    real = os.path.realpath(target)
+    d = real if os.path.isdir(real) else os.path.dirname(real)
+    while not os.path.exists(os.path.join(d, ".git")):
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+    rc, out = _git(d, "ls-files", "--", real)
+    if rc != 0:
+        return None
+    if out.strip():
+        return "tracked"
+    rc, _ = _git(d, "check-ignore", "-q", "--", real)
+    return "untracked" if rc == 1 else None
+
+
+def store_exposure():
+    """保存的登录会不会被带出这台电脑：[{"what": cam / claude, "path", "how": sync / git_tracked / git, "name": 哪家网盘}]。
+    看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）。"""
+    targets = [("cam", cam_home(), cam_home())]
+    if os.path.exists(claude_credentials_file()):
+        targets.append(("claude", claude_config_dir(), claude_credentials_file()))
+    out = []
+    for what, folder, target in targets:
+        if not os.path.exists(folder):
+            continue
+        name = synced_by(folder)
+        if name:
+            out.append({"what": what, "path": short_path(os.path.realpath(folder)), "how": "sync", "name": name})
+            continue
+        g = git_state(target)
+        if g:
+            out.append({"what": what, "path": short_path(os.path.realpath(target)), "how": "git_tracked" if g == "tracked" else "git", "name": ""})
+    return out
+
+
+def kept_backups(now=None):
+    """不会自动清理的备份（移除账号、退出登录、清理设置时留下的）：[(名字, 放了几天)]，旧的在前。
+    切换前的现场备份（…-before-…）只留最近 BACKUP_KEEP 份、自己会清，不算。"""
+    root = os.path.join(cam_home(), "backups")
+    now = time.time() if now is None else now
+    out = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(root, n)
+        if n[16:].startswith("before-") or not os.path.isdir(p):
+            continue
+        try:
+            out.append((n, max(0, int((now - os.path.getmtime(p)) // 86400))))
+        except OSError:
+            continue
+    return sorted(out, key=lambda x: -x[1])
+
+
+def old_login_backups(now=None):
+    """放了 OLD_BACKUP_DAYS 天以上、不会自动清理的备份：{"n": 几份, "days": 最早的放了几天}，没有是 None。"""
+    old = [d for _, d in kept_backups(now) if d >= OLD_BACKUP_DAYS]
+    return {"n": len(old), "days": max(old)} if old else None
+
+
+def pem_cert_names(text):
+    """一段 PEM 里每张证书的名字（组织名，没有就用通用名；自签的根证书颁发者就是它自己）。解析不了的那张叫“?”。"""
+    out = []
+    for b64 in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", str(text or ""), re.S):
+        try:
+            who = der_issuer(base64.b64decode("".join(b64.split()))) or {}
+        except (ValueError, IndexError, TypeError):
+            who = {}
+        out.append((who.get("org") or who.get("cn") or "?")[:60])
+    return out
+
+
+def parse_trust_settings(text):
+    """macOS `security dump-trust-settings` 的输出里列的证书名（“Cert 0: 名字”那几行）。"""
+    return [m.strip()[:60] for m in re.findall(r"^Cert \d+:\s*(.+)$", str(text or ""), re.M) if m.strip()]
+
+
+def parse_cert_subjects(text):
+    """Windows 证书的 Subject（一行一个，“CN=名字, O=…”）→ 名字：有 O 用 O，没有用 CN，都没有用整行。"""
+    out = []
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        m = re.search(r"(?:^|,\s*)O=([^,]+)", line) or re.search(r"(?:^|,\s*)CN=([^,]+)", line)
+        out.append((m.group(1) if m else line).strip().strip('"')[:60])
+    return out
+
+
+def extra_ca_files():
+    """NODE_EXTRA_CA_CERTS 指的证书文件（当前进程的环境变量和 settings.json 的 env 里的），存在的才算，去重。"""
+    vals = [os.environ.get("NODE_EXTRA_CA_CERTS")]
+    for n in ("settings.json", "settings.local.json"):
+        try:
+            st = read_json(os.path.join(claude_config_dir(), n), {}) or {}
+        except CamError:
+            continue
+        if isinstance(st, dict) and isinstance(st.get("env"), dict):
+            vals.append(st["env"].get("NODE_EXTRA_CA_CERTS"))
+    files = [os.path.expanduser(str(v)) for v in vals if v]
+    return [f for f in dict.fromkeys(files) if os.path.isfile(f)]
+
+
+def local_root_cas(dirs=None):
+    """自己加进信任名单的根证书（系统自带的不算）：{"n": 几张, "names": [前几张的名字]}，没有是 None。
+    Linux：本机添加证书的几个目录（LOCAL_CA_DIRS）里的；macOS：`security dump-trust-settings` 列的（当前用户的和管理员加的）；
+    Windows：当前用户的“受信任的根证书颁发机构”里、本机证书库里没有的。另外算上 NODE_EXTRA_CA_CERTS 指的文件里的（Claude Code 额外信任它们）。
+    只说有哪些，认不出谁装的、是好是坏。"""
+    names = []
+    if dirs is not None or not (IS_MAC or IS_WIN):
+        for d in LOCAL_CA_DIRS if dirs is None else dirs:
+            try:
+                files = sorted(os.listdir(d))
+            except OSError:
+                continue
+            for f in files:
+                if f.lower().endswith((".crt", ".pem", ".cer")):
+                    names += pem_cert_names(read_text_file(os.path.join(d, f))[0] or "")
+    elif IS_MAC:
+        names += parse_trust_settings(_run_text(["security", "dump-trust-settings"]))
+        names += parse_trust_settings(_run_text(["security", "dump-trust-settings", "-d"]))
+    else:
+        names += parse_cert_subjects(_run_text(["powershell", "-NoProfile", "-Command", WIN_USER_ROOTS_PS], timeout=15))
+    for f in extra_ca_files():
+        names += pem_cert_names(read_text_file(f)[0] or "")
+    names = list(dict.fromkeys(names))
+    return {"n": len(names), "names": names[:SECURITY2_SHOWN]} if names else None
+
+
+def mcp_entry_risk(cfg):
+    """一个 MCP 服务器的配置有没有这两种情况："http" 用没加密的 http 地址连别的机器；"unpinned" 用 npx / uvx 这类命令
+    每次启动都从网上取包，而且没写死版本（或写的是 @latest）。都没有返回 None。"""
+    if not isinstance(cfg, dict):
+        return None
+    url = cfg.get("url")
+    if isinstance(url, str) and url.lower().startswith("http://"):
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        if host not in ("localhost", "127.0.0.1", "::1") and not host.endswith(".localhost"):
+            return "http"
+    cmd = re.split(r"[\\/]", str(cfg.get("command") or ""))[-1].lower()
+    cmd = re.sub(r"\.(cmd|exe|ps1)$", "", cmd)
+    if cmd not in MCP_FETCHERS:
+        return None
+    args = [str(a) for a in cfg.get("args") or []] if isinstance(cfg.get("args"), list) else []
+    spec, i = None, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-p", "--package", "--from") and i + 1 < len(args):
+            spec = args[i + 1]
+            break
+        if not a.startswith("-"):
+            spec = a
+            break
+        i += 1
+    if not spec or spec.startswith((".", "/", "~")) or re.match(r"^[A-Za-z]:[\\/]", spec):  # 本机上的路径：不是从网上取的
+        return None
+    pinned = bool(re.search(r"(?<!^)@\d", spec) or re.search(r"==\s*\d", spec))
+    return None if pinned else "unpinned"
+
+
+def hook_writable_file(cmd):
+    """钩子命令里指向的那个脚本文件，这台电脑上别的用户能不能改：能改返回它的路径，否则 None（Windows 不看）。
+    “能改”：文件本身对所有人可写，或者它所在的目录对所有人可写（可以把它换成另一个文件；/tmp 那种带粘滞位的目录不算）。"""
+    if IS_WIN:
+        return None
+    try:
+        toks = shlex.split(str(cmd or ""))
+    except ValueError:
+        toks = str(cmd or "").split()
+    for t in toks:
+        p = os.path.expanduser(os.path.expandvars(t))
+        if os.path.isabs(p) and os.path.isfile(p):
+            try:
+                dm = os.stat(os.path.dirname(p)).st_mode
+                if os.stat(p).st_mode & 0o002 or (dm & 0o002 and not dm & 0o1000):  # 带粘滞位的目录（/tmp 那种）里别人换不掉你的文件
+                    return p
+            except OSError:
+                pass
+    return None
+
+
+def mcp_risks():
+    """MCP 和钩子里要留意的：{"http": [MCP 名], "unpinned": [MCP 名], "hook_writable": [脚本路径]}，都没有是 None。
+    MCP 看 ~/.claude.json 里所有项目都能用的和各个项目自己的，加上用过的项目目录里的 .mcp.json（最多 MCP_PROJECTS_MAX 个项目）；
+    钩子看用户设置和系统统一设置里 command 类型的（cam 自己装的不算）。"""
+    http, unpinned, hooks = [], [], []
+    try:
+        cj = read_json(claude_json_file(), {}) or {}
+    except CamError:
+        cj = {}
+    groups = [cj.get("mcpServers")] if isinstance(cj, dict) else []
+    projects = cj.get("projects") if isinstance(cj, dict) and isinstance(cj.get("projects"), dict) else {}
+    groups += [p.get("mcpServers") for p in projects.values() if isinstance(p, dict)]
+    for proj in list(projects)[:MCP_PROJECTS_MAX]:  # 项目目录里的 .mcp.json，和 mcp_findings 看的是同一批
+        try:
+            m = read_json(os.path.join(str(proj), ".mcp.json"), None)
+        except CamError:
+            continue
+        if isinstance(m, dict):
+            groups.append(m.get("mcpServers"))
+    for g in groups:
+        for name, cfg in (g.items() if isinstance(g, dict) else ()):
+            r = mcp_entry_risk(cfg)
+            if r:
+                (http if r == "http" else unpinned).append(str(name)[:40])
+    for p in [os.path.join(claude_config_dir(), n) for n in ("settings.json", "settings.local.json")] + managed_settings_paths():
+        try:
+            st = read_json(p, None)
+        except CamError:
+            continue
+        hk = st.get("hooks") if isinstance(st, dict) else None
+        for groups_ in (hk.values() if isinstance(hk, dict) else ()):
+            for g in groups_ if isinstance(groups_, list) else ():
+                for h in (g.get("hooks") if isinstance(g, dict) else None) or ():
+                    cmd = h.get("command") if isinstance(h, dict) and h.get("type", "command") == "command" else None
+                    if cmd and not HOOK_MARK.search(str(cmd)):
+                        f = hook_writable_file(cmd)
+                        if f:
+                            hooks.append(short_path(f))
+    out = {"http": sorted(set(http)), "unpinned": sorted(set(unpinned)), "hook_writable": sorted(set(hooks))}
+    return out if any(out.values()) else None
+
+
+def real_key_lines(raw):
+    """一行对话记录（字节）里有没有像真密钥的东西。占位的写法（sk-ant-api03-xxxxxxxx 这类，后半截翻来覆去就几个字符）不算。"""
+    if b"sk-ant-" not in raw:
+        return 0
+    for m in KEY_RE.finditer(raw.decode("utf-8", "replace")):
+        if len(set(m.group(0).split("-", 3)[-1])) >= 8:
+            return 1
+    return 0
+
+
+def transcript_keys(budget=None, secs=None):
+    """Claude Code 的对话记录（配置目录下 projects 里的 .jsonl）里有多少处像 Claude 密钥的内容：
+    {"files": 几个会话文件, "hits": 几处（一条消息算一处）, "projects": [前几个项目目录名], "partial": 还没扫完}，没有是 None。
+    每个文件记着读到哪、数到几处（CAM_HOME/scan-cache/keys-….json：[读到的位置, 修改时间, 几处, 读完了没有]，只有数，没有密钥）：
+    没变的不重读；上次读到一半的接着读；里面没有密钥、只是变长了的只读新加的部分（对话记录是往后追加的）；
+    别的情况（新文件、变短了、数到过密钥的又变了）从头读——所以把密钥从记录里删掉以后，下次检测这条就没了。
+    一次最多新读 budget 字节（默认 TRANSCRIPT_SCAN_BUDGET）、secs 秒（默认 TRANSCRIPT_SCAN_SECS），新的先读，读不完的下次接着读。"""
+    root = os.path.join(claude_config_dir(), "projects")
+    left = TRANSCRIPT_SCAN_BUDGET if budget is None else budget
+    deadline = time.monotonic() + (TRANSCRIPT_SCAN_SECS if secs is None else secs)
+    cache_file = os.path.join(cam_home(), "scan-cache", "keys-" + hashlib.sha1(os.path.abspath(root).encode("utf-8")).hexdigest()[:12] + ".json")
+    try:
+        old = read_json(cache_file, {}) or {}
+    except CamError:
+        old = {}
+    old = old.get("files") if isinstance(old, dict) and isinstance(old.get("files"), dict) else {}
+    found = []
+    for base, _, names in os.walk(root):
+        for n in names:
+            if n.endswith(".jsonl"):
+                p = os.path.join(base, n)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                found.append((st.st_mtime, os.path.relpath(p, root), st.st_size))
+    new, partial, stop = {}, False, False
+    for mtime, rel, size in sorted(found, reverse=True):
+        c = old.get(rel)
+        c = c if isinstance(c, list) and len(c) == 4 and all(isinstance(x, int) and not isinstance(x, bool) for x in c) else None
+        if c and c[3] and c[0] == size and c[1] == int(mtime):
+            new[rel] = c
+            continue
+        if stop:  # 这一轮的额度用完了：上次数到的先留着
+            partial = True
+            if c:
+                new[rel] = c
+            continue
+        if c and not c[3] and size >= c[0]:
+            start, hits = c[0], c[2]  # 上次读到一半
+        elif c and c[3] and not c[2] and size > c[0]:
+            start, hits = c[0], 0  # 没有密钥的记录变长了：只读新加的
+        else:
+            start, hits = 0, 0
+        pos, done, carry = start, False, b""
+        try:
+            with open(os.path.join(root, rel), "rb") as f:
+                f.seek(start)
+                while True:
+                    chunk = f.read(TRANSCRIPT_CHUNK)
+                    if not chunk:
+                        hits += real_key_lines(carry)  # 最后一行没有换行符也算
+                        pos, done = pos + len(carry), True
+                        break
+                    buf = carry + chunk
+                    cut = buf.rfind(b"\n") + 1
+                    whole, carry = buf[:cut], buf[cut:]
+                    if b"sk-ant-" in whole:
+                        hits += sum(real_key_lines(line) for line in whole.split(b"\n") if b"sk-ant-" in line)
+                    pos += len(whole)
+                    left -= len(chunk)
+                    if whole and (left <= 0 or time.monotonic() > deadline):  # 只在整行的边上停，下次从这里接着读
+                        break
+        except OSError:
+            continue
+        new[rel] = [pos, int(mtime), hits, 1 if done else 0]
+        if not done or left <= 0 or time.monotonic() > deadline:
+            stop = True
+            partial = partial or not done
+    if new != old:
+        try:
+            os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+            write_json_atomic(cache_file, {"files": new}, private=True, compact=True)
+        except (OSError, CamError):
+            pass
+    hit = {rel: c[2] for rel, c in new.items() if c[2]}
+    if not hit:
+        return None
+    short = lambda n: n if len(n) <= 32 else "…" + n[-31:]  # noqa: E731
+    projects = list(dict.fromkeys(short(re.split(r"[\\/]", rel)[0]) for rel in sorted(hit, key=lambda r: -hit[r])))
+    return {"files": len(hit), "hits": sum(hit.values()), "projects": projects[:3], "partial": partial}
+
+
+def release_checksums(version, cache):
+    """Anthropic 公布的这个版本各个平台的程序校验和（SHA256，releases 地址下 <版本>/manifest.json 的 platforms.*.checksum）。
+    查到的记在 cache["sums"] 里不再问；没查到返回 None，一小时内不重复问。"""
+    sums = cache.setdefault("sums", {})
+    if isinstance(sums.get(version), list) and sums[version]:
+        return sums[version]
+    tried = cache.setdefault("tried", {})
+    if time.time() - float(tried.get(version) or 0) < 3600:
+        return None
+    tried[version] = time.time()
+    st, txt = http_text(f"{CLAUDE_RELEASES_URL}/{version}/manifest.json", 6)
+    try:
+        plats = json.loads(txt).get("platforms") if st == 200 else None
+    except (ValueError, AttributeError):
+        plats = None
+    got = [str(v["checksum"]).lower() for v in (plats or {}).values() if isinstance(v, dict) and re.fullmatch(r"[0-9a-fA-F]{64}", str(v.get("checksum") or ""))]
+    if not got:
+        return None
+    sums[version] = got
+    return got
+
+
+def claude_bin_check():
+    """运行的 claude 程序本身：{"mismatch": {"path", "version"} 或 None, "path_writable": [目录], "path_relative": bool}，都没有是 None。
+    mismatch：官方安装器装的那份，SHA256 和 Anthropic 公布的这个版本的校验和（任何一个平台的）都对不上。只查“原生”这种装法；
+    文件没变（大小、修改时间）就用上次算的（CAM_HOME/scan-cache/claude-bin.json）。清单走 HTTPS 取，没有另外验它的 GPG 签名。
+    path_writable：PATH 里排在 claude 所在目录前面（含它自己）、谁都能往里放文件的目录；path_relative：前面有“当前目录”。Windows 不看这两样。"""
+    inst = claude_installs()
+    if not inst:
+        return None
+    path, real, kind = inst[0]
+    out = {"mismatch": None, "path_writable": [], "path_relative": False}
+    if not IS_WIN:
+        here = os.path.realpath(os.path.dirname(path))
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            if d in ("", "."):
+                out["path_relative"] = True
+                continue
+            try:
+                if os.stat(d).st_mode & 0o002:
+                    out["path_writable"].append(short_path(d))
+            except OSError:
+                pass
+            if os.path.realpath(d) == here:
+                break
+    if kind == "原生":
+        base = os.path.basename(real)
+        ver = base if re.fullmatch(r"\d+\.\d+\.\d+", base) else (re.search(r"\d+\.\d+\.\d+", claude_version(path) or "") or [None])[0]
+        cache_file = os.path.join(cam_home(), "scan-cache", "claude-bin.json")
+        try:
+            cache = read_json(cache_file, {}) or {}
+        except CamError:
+            cache = {}
+        cache = cache if isinstance(cache, dict) else {}
+        before = json.dumps(cache, sort_keys=True)
+        try:
+            st = os.stat(real)
+            sums = release_checksums(ver, cache) if ver else None
+            if sums:
+                key = [real, st.st_size, int(st.st_mtime)]
+                if cache.get("file") != key or not cache.get("sha"):
+                    h = hashlib.sha256()
+                    with open(real, "rb") as f:
+                        for chunk in iter(lambda: f.read(1 << 20), b""):
+                            h.update(chunk)
+                    cache["file"], cache["sha"] = key, h.hexdigest()
+                if cache["sha"] not in sums:
+                    out["mismatch"] = {"path": short_path(real), "version": ver}
+        except OSError:
+            pass
+        if json.dumps(cache, sort_keys=True) != before:
+            try:
+                os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+                write_json_atomic(cache_file, cache, private=True, compact=True)
+            except (OSError, CamError):
+                pass
+    return out if out["mismatch"] or out["path_writable"] or out["path_relative"] else None
+
+
+def security2_scan(prev=None):
+    """安全项第二批的结果：{"exposed", "old_backups", "root_cas", "mcp_risk", "transcript_keys", "claude_bin"}。
+    六项同时查，总共最多等 SECURITY2_SECS 秒（系统命令慢、清单取不到的时候不拖着整次环境检测）；
+    哪一项出了错或者没等到，这次沿用 prev（上次的结果）里的那一项，没有上次就是 None，不影响别的。"""
+    t = os.environ.get("CAM_TEST_SECURITY2")
+    if t is not None:
+        return json.loads(t) if t else {}
+    scans = {"exposed": store_exposure, "old_backups": old_login_backups, "root_cas": local_root_cas,
+             "mcp_risk": mcp_risks, "transcript_keys": transcript_keys, "claude_bin": claude_bin_check}
+
+    def guarded(fn):
+        def run():
+            try:
+                return (fn(),)
+            except Exception:  # noqa: BLE001
+                return None
+        return run
+    res = run_parallel({k: guarded(fn) for k, fn in scans.items()}, SECURITY2_SECS)
+    prev = prev if isinstance(prev, dict) else {}
+    return {k: res[k][0] if res[k] else prev.get(k) for k in scans}
+
+
 def local_env():
     """本机的区域设置、代理和 VPN 快照，和出口一起缓存，免得界面每次刷新都去跑系统命令。
     顶部环境卡和服务检测都用这一份，两边的分数才一致。hosts：hosts 文件里把 Claude 的域名指到了哪（没有是 []）；
     creds_mode：登录凭据文件别的用户也读得到时是它的权限，正常是 None；wifi：连着的 Wi-Fi 的名字和加没加密，有线、没查到是 None。
     安全项：history_keys（命令历史里留着密钥的文件）、perm_bypass（设成不问就执行的那份设置）、auto_run（钩子和 MCP 服务器）、
     config_mode（~/.claude.json 别人也读得到时的权限）、remote（在跑的远程控制软件）、lan（对局域网开放的面板和代理）。
-    cc_settings：第三方中转、API Key 这类设置和多装的 claude 的摘要（cc_settings_summary；只有脚本版查，桌面版引擎没有这一项）。"""
+    cc_settings：第三方中转、API Key 这类设置和多装的 claude 的摘要（cc_settings_summary；只有脚本版查，桌面版引擎没有这一项）。
+    安全项第二批（security2）不在这里查：它们慢一些，check_region 另起一件事去查（security2_scan），查完放进同一份 env。"""
     tz = system_timezone()
     lc = system_locale()
     tun = default_route_tunnel()
@@ -13427,14 +14000,19 @@ def check_region(store, max_age=300, note=True, prog=None):
     cfg = ip_lookup_config(store)
     # 出口、状态页、本机设置几件事并行，互不等待
     jobs = {"r": lambda: detect_region(6, cfg, old, prog), "sp": tracked(prog, "status", fetch_status_page, bool, "没查到"),
-            "env": tracked(prog, "local", local_env), "net": net_fingerprint, "proxy": lambda: proxies_back(data)}
+            "env": tracked(prog, "local", local_env), "net": net_fingerprint, "proxy": lambda: proxies_back(data),
+            "sec2": lambda: security2_scan((old.get("env") or {}).get("security2"))}
     if cfg["mode"] != "off":  # 明文网页有没有被改：要访问一个 Anthropic 以外的地址，“外部 IP 查询”关掉时不做
         jobs["plain"] = tracked(prog, "plain", plain_http_check, lambda v: v is not None, "没连上")
     try:
-        res = run_parallel(jobs, REGION_CHECK_BUDGET, {"sp": 7, "env": 10, "net": 2, "proxy": PROXY_PROBE_SECS + 1, "plain": PLAIN_HTTP_SECS + 1})
+        res = run_parallel(jobs, REGION_CHECK_BUDGET, {"sp": 7, "env": 10, "net": 2, "proxy": PROXY_PROBE_SECS + 1, "plain": PLAIN_HTTP_SECS + 1,
+                                                         "sec2": SECURITY2_SECS + 1})
     finally:
         prog.expire(REGION_STEPS)
     r, sp, env, back = res["r"] or {}, res["sp"], res["env"], res["proxy"] or set()
+    if env is not None:  # 安全项第二批放进同一份本机设置里；这次没等到就沿用上次的
+        prev_env = old.get("env") if isinstance(old.get("env"), dict) else {}
+        env["security2"] = res["sec2"] if res["sec2"] is not None else prev_env.get("security2")
     with store.lock():
         data = store.load()
         old = data.get("region") or {}
@@ -13734,6 +14312,7 @@ def risk_items(data, include_region=True, note_age=True):
                     "text": f"本机的 Claude Code 设置里有 {n} 项要留意" + (f"，其中 {relay} 项是第三方中转这类" if relay > 0 else "") + env_old,
                     "lines": texts + ([f"另有 {n - len(texts)} 项" if texts else f"共 {n} 项"] if n > len(texts) else []),
                     "advice": CC_SETTINGS_ADVICE})
+    out.extend(security2_items(env, env_old))
     if reg.get("warp"):
         add("warp", "info", "出口经过 Cloudflare WARP / Zero Trust",
             "上面的出口地区是 WARP 的出口，不是本机网络的真实出口；Anthropic 按使用者所在地判断。")
@@ -13814,6 +14393,9 @@ RISK_WEIGHTS = {
     ("usage_time", "info"): 0, ("sessions_many", "warn"): 10, ("sessions_many", "info"): 0,
     ("vpn_process", "info"): 0, ("virtual_nic", "info"): 0, ("keyboard", "info"): 0,
     ("cc_settings", "info"): 0,
+    # 安全项第二批：六项都只提醒、不扣分（靠目录名、文件内容的样子认，认不准；有的提醒了也没法一下子消掉）
+    ("store_exposed", "warn"): 0, ("store_exposed", "info"): 0, ("transcript_key", "warn"): 0, ("old_backups", "info"): 0,
+    ("root_ca", "info"): 0, ("mcp_risk", "info"): 0, ("claude_binary", "warn"): 0,
 }
 # 扣分规则写给人看的说法（面板评分卡里的“扣分规则”、cam risk --rules）：每条对应 RISK_WEIGHTS 里扣分的一项，分数从那里取，
 # 所以界面上列的和实际扣的不会对不上。和 Rust 版 RISK_RULES / RISK_NOTICES 一致（tests/shared/risk_rules.json）
@@ -13879,6 +14461,7 @@ RISK_NOTICES = (
     "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
     "本机保存了几个 Claude Code 账号（几个都不扣分；账号不能给别人用）",
     "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）",
+    "保存的登录在不在网盘同步目录或 git 仓库里、对话记录里像密钥的内容、放了很久的备份、自己加的根证书、MCP 和钩子里要留意的地方、claude 程序的校验和与 PATH（只列出来，不扣分）",
 )
 
 
@@ -13937,6 +14520,18 @@ RISK_METHODS = (
      "数 Claude Code 设置里 command 类型的钩子（cam 自己装的不算）和 ~/.claude.json 里的 MCP 服务器。只列出来让你知道哪些会自动运行，不扣分。"),
     (("remote_app",), "远程控制软件", "measured", "env",
      "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
+    (("store_exposed",), "保存的登录放在哪", "measured", "env",
+     "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。"),
+    (("old_backups",), "放了很久的备份", "measured", "env",
+     "看 cam 备份目录里不会自动清理的那些（移除账号、退出登录、清理设置时留下的），按文件夹的修改时间算放了几天，30 天以上的算进来。切换前的现场备份只留最近 30 份、自己会清，不算。"),
+    (("root_ca",), "自己加的根证书", "measured", "env",
+     "Linux 看本机添加证书的目录（/usr/local/share/ca-certificates 等三处）；macOS 问 security dump-trust-settings（当前用户的和管理员加的）；Windows 看当前用户的“受信任的根证书颁发机构”里、本机证书库里没有的。另外算上 NODE_EXTRA_CA_CERTS 指的证书文件。只列名字，认不出是谁装的、是好是坏。"),
+    (("mcp_risk",), "MCP 和钩子的风险", "measured", "env",
+     "读 ~/.claude.json 里的 MCP 服务器（所有项目都能用的和各项目自己的）和用过的项目目录里的 .mcp.json：地址是 http:// 开头、又不是本机的，算没加密；命令是 npx、bunx、pnpx、uvx，包名后面没写死版本的，算每次拉最新版。钩子看用户设置和系统统一设置里 command 类型的（cam 自己装的不算）：脚本文件所有人可写，或者它所在的目录所有人可写（/tmp 那种不算）就提醒，Windows 不看。"),
+    (("transcript_key",), "对话记录里的密钥", "measured", "env",
+     "读 Claude Code 配置目录 projects 里的对话记录（.jsonl），数有几条消息里有长得像 Claude 密钥的内容（sk-ant- 开头；后半截翻来覆去就几个字符的占位写法不算）。只记个数，不保存密钥。读过的不重读，每次检测最多新读 3 秒，记录多的话头几次检测会写“还没扫完”。"),
+    (("claude_binary",), "claude 程序本身", "official", "env",
+     "官方安装器装的那份：算它的 SHA256，和 Anthropic 公布的这个版本的校验和比（downloads.claude.ai 上 <版本>/manifest.json 里各平台的，对上任何一个就算对）。清单走 HTTPS 取，没有另外验它的签名；npm、Homebrew 装的不查。另外看 PATH 里排在 claude 前面的目录是不是所有人可写、有没有“当前目录”，Windows 不看这两样。"),
     (("cc_settings",), "Claude Code 的登录相关设置", "measured", "env",
      "和 cam env fix 用的是同一套检查：Claude Code 设置、shell 配置、系统环境变量里指向第三方中转或带 API Key 的设置，claude-code-router，PATH 里多装的 claude。只有脚本版的后台查，不扣分。"),
     (("account_regions",), "当前账号用过的地区", "judgement", "live",
@@ -16757,7 +17352,7 @@ def main(argv=None):
     s.add_argument("--check", action="store_true", help="只检查有没有新版本，列出新改动，不更新")
     s.add_argument("--json", action="store_true", help="输出 JSON（给菜单栏、脚本用）")
     sub.add_parser("verify", help="按 SHA256SUMS 校验代码文件是否完整（安装和更新时会自动做）")
-    s = sub.add_parser("completion", help="输出 Tab 补全脚本（子命令和账号名），见 README“命令行补全”")
+    s = sub.add_parser("completion", help="输出 Tab 补全脚本（子命令和账号名），见 docs/commands.md“命令行补全”")
     s.add_argument("shell", choices=["bash", "zsh", "powershell"])
     s = sub.add_parser("hooks", help="Claude Code 钩子：会话页和红绿灯靠它认出“在回答 / 等你确认”，新版 Claude Code 自己也记着，"
                                      "这是给老版本兜底（status / install / remove）")
@@ -16813,6 +17408,10 @@ def main(argv=None):
     s.add_argument("--rules", action="store_true", help="列出环境评分的扣分规则：每个信号扣几分，哪些只提醒不扣分")
     s.add_argument("--guard", choices=["on", "off"], help="切换拦截：on 开启（环境有严重问题时拦截切换账号），off 关闭（默认关）")
     s.add_argument("--min-score", type=int, metavar="分", help="切换拦截的最低评分（默认 70），低于这个分数也拦截")
+    s = sub.add_parser("backups", help="列出不会自动清理的备份（移除账号、退出登录时留下的）；--clean 删掉放了很久的")
+    s.add_argument("--clean", action="store_true", help="删掉放了 --older 天以上的（删之前问一句）")
+    s.add_argument("--older", type=int, metavar="天", help=f"配合 --clean：放了多少天以上的才删（默认 {OLD_BACKUP_DAYS}，0 是全删）")
+    s.add_argument("-y", "--yes", action="store_true", help="不问，直接删")
     s = sub.add_parser("regions", help="Anthropic 支持哪些国家和地区，当前出口在不在里面（跟一个名字或代码只查那一个）")
     s.add_argument("query", nargs="?", help="国家 / 地区名或两位代码，比如 日本、JP")
     s = sub.add_parser("rule", help="切号规则")
@@ -16959,6 +17558,8 @@ def main(argv=None):
             cmd_rule(store, args)
         elif c == "risk":
             cmd_risk(store, args)
+        elif c == "backups":
+            return cmd_backups(store, args)
         elif c == "regions":
             return cmd_regions(store, args)
         elif c == "json":

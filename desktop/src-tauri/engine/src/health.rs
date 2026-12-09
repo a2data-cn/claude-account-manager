@@ -3772,6 +3772,202 @@ fn cc_settings_item(env: &Value, env_old: &str) -> Option<Value> {
     }))
 }
 
+/// 安全项第二批的建议，文字与 cam.py 一致
+#[rustfmt::skip]
+const STORE_EXPOSED_ADVICE: &str = "里面是能直接用的登录，传到云端、推送出去别人就能拿到。把目录挪回本机的普通位置（cam 的账号库默认在 ~/.claude-accounts）；在 git 仓库里的加进 .gitignore，已经提交过的要从历史里清掉，并把涉及的账号重新登录一次。";
+#[rustfmt::skip]
+const OLD_BACKUPS_ADVICE: &str = "移除账号、退出登录时留下的备份不会自动清理。确认用不着了：cam backups 看清单，cam backups --clean 清掉（删了找不回来）。";
+#[rustfmt::skip]
+const ROOT_CA_ADVICE: &str = "根证书的主人可以解密这台电脑上的 HTTPS，包括登录。公司的安全网关、杀毒软件、抓包工具都会装，认识的不用管；不认识的到系统的证书管理里看一下来历，不需要就删掉。cam 认不出是谁装的。";
+#[rustfmt::skip]
+const MCP_RISK_ADVICE: &str = "http 地址：内容在路上没有加密，能换成 https 就换。没锁版本：上游的包被人动了手脚，下次启动就会在你的电脑上运行，把版本写死（包名@版本号）。别人能改的钩子脚本：收紧权限（chmod go-w 文件和所在目录）。";
+#[rustfmt::skip]
+const TRANSCRIPT_KEY_ADVICE: &str = "对话记录是明文存在这台电脑上的。最稳妥的是到 Claude Console 把这把密钥作废、换一把新的；示例里的假密钥也会被算进来，确认是假的就不用管。cam 只数有几处，不保存密钥。";
+#[rustfmt::skip]
+const CLAUDE_BINARY_ADVICE: &str = "校验和对不上：可能是下载不完整，也可能被别的工具改过（有些“汉化”“破解”补丁会改它），重新装一份官方的：claude install --force。PATH 里谁都能写的目录：别人在里面放一个也叫 claude 的程序，你运行到的就是它，把这个目录从 PATH 里拿掉或者收紧权限。";
+const OLD_BACKUP_DAYS: i64 = 30; // 备份放了这么多天还在就提醒一句
+const SECURITY2_SHOWN: usize = 6; // 名字、路径最多列几个
+
+/// 安全项第二批 → 提醒条目：保存的登录会不会被带出这台电脑、旧备份、自己加的根证书、MCP 和钩子、对话记录里的密钥、
+/// 运行的 claude 程序。env 是缓存里的本机设置，用里面的 security2。扫描只有脚本版做（cam.py 的 security2_scan），
+/// 桌面版引擎自己测的缓存里没有，读到了照样显示。规则与 cam.py 的 security2_items 一致（tests/shared/environment_risk.json）。
+fn security2_items(env: &Value, env_old: &str) -> Vec<Value> {
+    let Some(s2) = env.get("security2").filter(|v| v.is_object()) else {
+        return vec![];
+    };
+    let num = |v: Option<&Value>| v.and_then(|x| x.as_i64()).unwrap_or(0);
+    let strs = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .filter(|x| !x.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let more = |mut lines: Vec<String>| -> Vec<String> {
+        if lines.len() > SECURITY2_SHOWN {
+            let rest = lines.len() - SECURITY2_SHOWN;
+            lines.truncate(SECURITY2_SHOWN);
+            lines.push(format!("另有 {} 处", rest));
+        }
+        lines
+    };
+    let mut out = vec![];
+    let ex: Vec<&Value> = s2
+        .get("exposed")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|e| e.is_object() && s(e, "path").is_some_and(|p| !p.is_empty()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !ex.is_empty() {
+        let line = |e: &Value| {
+            let what = if s(e, "what") == Some("cam") {
+                "cam 的账号库"
+            } else {
+                "Claude Code 的登录凭据"
+            };
+            let path = s(e, "path").unwrap_or("");
+            match s(e, "how") {
+                Some("sync") => format!(
+                    "{}在 {} 的同步目录里：{}",
+                    what,
+                    s(e, "name").filter(|n| !n.is_empty()).unwrap_or("网盘"),
+                    path
+                ),
+                Some("git_tracked") => {
+                    format!("{}已经被 git 记录，推送出去就带着它：{}", what, path)
+                }
+                _ => format!("{}在一个 git 仓库的目录里，没有被忽略：{}", what, path),
+            }
+        };
+        let serious = ex
+            .iter()
+            .any(|e| matches!(s(e, "how"), Some("sync") | Some("git_tracked")));
+        out.push(json!({
+            "kind": "store_exposed",
+            "level": if serious { "warn" } else { "info" },
+            "text": format!("{}{}", if serious { "保存的登录会被带出这台电脑" } else { "保存的登录放在 git 仓库的目录里" }, env_old),
+            "lines": more(ex.iter().map(|e| line(e)).collect()),
+            "advice": STORE_EXPOSED_ADVICE,
+        }));
+    }
+    if let Some(ob) = s2.get("old_backups").filter(|v| v.is_object()) {
+        let n = num(ob.get("n"));
+        if n > 0 {
+            out.push(json!({
+                "kind": "old_backups",
+                "level": "info",
+                "text": format!(
+                    "备份目录里有 {} 份放了 {} 天以上的备份（最早的是 {} 天前），里面可能有还能用的登录{}",
+                    n, OLD_BACKUP_DAYS, num(ob.get("days")), env_old
+                ),
+                "advice": OLD_BACKUPS_ADVICE,
+            }));
+        }
+    }
+    if let Some(rc) = s2.get("root_cas").filter(|v| v.is_object()) {
+        let n = num(rc.get("n"));
+        if n > 0 {
+            let names = strs(rc.get("names"));
+            let mut text = format!("这台电脑上有 {} 张自己加的根证书", n);
+            if !names.is_empty() {
+                text.push_str(&format!(
+                    "：{}{}",
+                    names.join("、"),
+                    if n as usize > names.len() { " 等" } else { "" }
+                ));
+            }
+            text.push_str(env_old);
+            out.push(
+                json!({"kind": "root_ca", "level": "info", "text": text, "advice": ROOT_CA_ADVICE}),
+            );
+        }
+    }
+    if let Some(mr) = s2.get("mcp_risk").filter(|v| v.is_object()) {
+        let mut lines: Vec<String> = strs(mr.get("http"))
+            .iter()
+            .map(|x| format!("MCP {} 用的是没加密的 http 地址", x))
+            .collect();
+        lines.extend(
+            strs(mr.get("unpinned"))
+                .iter()
+                .map(|x| format!("MCP {} 每次启动都从网上拉最新版（没锁版本）", x)),
+        );
+        lines.extend(
+            strs(mr.get("hook_writable"))
+                .iter()
+                .map(|x| format!("钩子脚本 {} 这台电脑上别的用户也能改", x)),
+        );
+        if !lines.is_empty() {
+            out.push(json!({
+                "kind": "mcp_risk",
+                "level": "info",
+                "text": format!("MCP 和钩子里有 {} 处要留意{}", lines.len(), env_old),
+                "lines": more(lines),
+                "advice": MCP_RISK_ADVICE,
+            }));
+        }
+    }
+    if let Some(tk) = s2.get("transcript_keys").filter(|v| v.is_object()) {
+        let hits = num(tk.get("hits"));
+        if hits > 0 {
+            let projects = strs(tk.get("projects"));
+            let mut text = format!(
+                "Claude Code 的对话记录里有 {} 处像 Claude 密钥的内容（{} 个会话文件",
+                hits,
+                num(tk.get("files"))
+            );
+            if !projects.is_empty() {
+                text.push_str(&format!("，在 {}", projects.join("、")));
+            }
+            text.push('）');
+            if tk.get("partial").and_then(|v| v.as_bool()) == Some(true) {
+                text.push_str("，还没扫完");
+            }
+            text.push_str(env_old);
+            out.push(json!({"kind": "transcript_key", "level": "warn", "text": text, "advice": TRANSCRIPT_KEY_ADVICE}));
+        }
+    }
+    if let Some(cb) = s2.get("claude_bin").filter(|v| v.is_object()) {
+        let mut lines: Vec<String> = vec![];
+        if let Some(mm) = cb.get("mismatch").filter(|v| v.is_object()) {
+            if let Some(path) = s(mm, "path").filter(|p| !p.is_empty()) {
+                lines.push(format!(
+                    "{} 的校验和，和 Anthropic 公布的 {} 对不上",
+                    path,
+                    s(mm, "version")
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or("这个版本")
+                ));
+            }
+        }
+        lines.extend(
+            strs(cb.get("path_writable"))
+                .iter()
+                .map(|d| format!("PATH 里排在 claude 前面的 {} 谁都能往里放文件", d)),
+        );
+        if cb.get("path_relative").and_then(|v| v.as_bool()) == Some(true) {
+            lines.push("PATH 里排在 claude 前面的有“当前目录”：在别人给的文件夹里运行 claude，可能运行到里面的同名程序".to_string());
+        }
+        if !lines.is_empty() {
+            out.push(json!({
+                "kind": "claude_binary",
+                "level": "warn",
+                "text": format!("运行的 claude 程序有 {} 处要留意{}", lines.len(), env_old),
+                "lines": more(lines),
+                "advice": CLAUDE_BINARY_ADVICE,
+            }));
+        }
+    }
+    out
+}
+
 pub fn risk_items(data: &Value, include_region: bool, note_age: bool) -> Vec<Value> {
     let now = chrono::Utc::now();
     let reg = data.get("region").cloned().unwrap_or_else(|| json!({}));
@@ -4133,6 +4329,9 @@ pub fn risk_items(data: &Value, include_region: bool, note_age: bool) -> Vec<Val
     if let Some(item) = env.as_ref().and_then(|e| cc_settings_item(e, &env_old)) {
         out.borrow_mut().push(item);
     }
+    if let Some(e) = env.as_ref() {
+        out.borrow_mut().extend(security2_items(e, &env_old));
+    }
     if reg.get("warp").and_then(|v| v.as_bool()).unwrap_or(false) {
         add(
             "warp",
@@ -4369,6 +4568,14 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("auto_run", "info", 0),
     ("remote_app", "info", 0),
     ("cc_settings", "info", 0),
+    // 安全项第二批：六项都只提醒、不扣分
+    ("store_exposed", "warn", 0),
+    ("store_exposed", "info", 0),
+    ("transcript_key", "warn", 0),
+    ("old_backups", "info", 0),
+    ("root_ca", "info", 0),
+    ("mcp_risk", "info", 0),
+    ("claude_binary", "warn", 0),
 ];
 /// (最低分, 档位, 说明)
 const RISK_GRADES: &[(i64, &str, &str)] = &[
@@ -4671,6 +4878,7 @@ const RISK_NOTICES: &[&str] = &[
     "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
     "本机保存了几个 Claude Code 账号（几个都不扣分；账号不能给别人用）",
     "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）",
+    "保存的登录在不在网盘同步目录或 git 仓库里、对话记录里像密钥的内容、放了很久的备份、自己加的根证书、MCP 和钩子里要留意的地方、claude 程序的校验和与 PATH（只列出来，不扣分）",
 ];
 
 /// 给人看的扣分规则：{rules: [{points, text}]（扣得多的在前，同分按表里的顺序）, notices: [只提醒不扣分的]}。
@@ -4728,6 +4936,18 @@ const RISK_METHODS: &[(&[&str], &str, &str, &str, &str)] = &[
      "数 Claude Code 设置里 command 类型的钩子（cam 自己装的不算）和 ~/.claude.json 里的 MCP 服务器。只列出来让你知道哪些会自动运行，不扣分。"),
     (&["remote_app"], "远程控制软件", "measured", "env",
      "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
+    (&["store_exposed"], "保存的登录放在哪", "measured", "env",
+     "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。"),
+    (&["old_backups"], "放了很久的备份", "measured", "env",
+     "看 cam 备份目录里不会自动清理的那些（移除账号、退出登录、清理设置时留下的），按文件夹的修改时间算放了几天，30 天以上的算进来。切换前的现场备份只留最近 30 份、自己会清，不算。"),
+    (&["root_ca"], "自己加的根证书", "measured", "env",
+     "Linux 看本机添加证书的目录（/usr/local/share/ca-certificates 等三处）；macOS 问 security dump-trust-settings（当前用户的和管理员加的）；Windows 看当前用户的“受信任的根证书颁发机构”里、本机证书库里没有的。另外算上 NODE_EXTRA_CA_CERTS 指的证书文件。只列名字，认不出是谁装的、是好是坏。"),
+    (&["mcp_risk"], "MCP 和钩子的风险", "measured", "env",
+     "读 ~/.claude.json 里的 MCP 服务器（所有项目都能用的和各项目自己的）和用过的项目目录里的 .mcp.json：地址是 http:// 开头、又不是本机的，算没加密；命令是 npx、bunx、pnpx、uvx，包名后面没写死版本的，算每次拉最新版。钩子看用户设置和系统统一设置里 command 类型的（cam 自己装的不算）：脚本文件所有人可写，或者它所在的目录所有人可写（/tmp 那种不算）就提醒，Windows 不看。"),
+    (&["transcript_key"], "对话记录里的密钥", "measured", "env",
+     "读 Claude Code 配置目录 projects 里的对话记录（.jsonl），数有几条消息里有长得像 Claude 密钥的内容（sk-ant- 开头；后半截翻来覆去就几个字符的占位写法不算）。只记个数，不保存密钥。读过的不重读，每次检测最多新读 3 秒，记录多的话头几次检测会写“还没扫完”。"),
+    (&["claude_binary"], "claude 程序本身", "official", "env",
+     "官方安装器装的那份：算它的 SHA256，和 Anthropic 公布的这个版本的校验和比（downloads.claude.ai 上 <版本>/manifest.json 里各平台的，对上任何一个就算对）。清单走 HTTPS 取，没有另外验它的签名；npm、Homebrew 装的不查。另外看 PATH 里排在 claude 前面的目录是不是所有人可写、有没有“当前目录”，Windows 不看这两样。"),
     (&["cc_settings"], "Claude Code 的登录相关设置", "measured", "env",
      "和 cam env fix 用的是同一套检查：Claude Code 设置、shell 配置、系统环境变量里指向第三方中转或带 API Key 的设置，claude-code-router，PATH 里多装的 claude。只有脚本版的后台查，不扣分。"),
     (&["account_regions"], "当前账号用过的地区", "judgement", "live",

@@ -2,7 +2,7 @@
 
 cam 帮你在一台电脑上管理**自己的**多个 Claude 账号：一键切换 Claude Code 的登录、给每个号开一份独立的 Claude 桌面版配置、看 5 小时和 7 天额度、记套餐和到期日。
 
-这一页是从零到能用的最短路径，大约十分钟。每一步的细节见 [README](../README.md)。
+这一页是从零到能用的最短路径，大约十分钟。每一步的细节见各份文档，[README](../README.md) 里有目录；找命令看 [命令速查](commands.md)。
 
 ## 1. 安装
 
@@ -32,15 +32,22 @@ git clone https://github.com/a2data-cn/claude-account-manager.git
 
 装完新开一个终端，运行 `cam --version` 能看到版本号就好了。还没装 Claude Code 的，运行 `cam env install`。
 
-不想用命令行的，可以到 [Releases](https://github.com/a2data-cn/claude-account-manager/releases) 下载桌面版安装包。安装包没有签名，第一次打开时的提示怎么处理，见 README 的“桌面版”。
+不想用命令行的，可以到 [Releases](https://github.com/a2data-cn/claude-account-manager/releases) 下载桌面版安装包。安装包没有签名，第一次打开时的提示怎么处理，见 [安装 · 桌面版](install.md#桌面版)。
 
 ## 2. 把账号加进来（每个号一次）
 
 ### Claude Code（命令行）的号
 
+在浏览器里登录第一个号，登录完自动保存：
+
 ```bash
-cam login 工作号     # 在浏览器里登录第一个号，登录完自动保存
-cam login 个人号     # 再登录第二个号，前一个号不会丢
+cam login 工作号
+```
+
+再登录第二个号，前一个号不会丢：
+
+```bash
+cam login 个人号
 ```
 
 - 登录走邮箱链接或 Google 授权，由你自己在浏览器里完成，cam 不代劳。
@@ -49,18 +56,32 @@ cam login 个人号     # 再登录第二个号，前一个号不会丢
 
 ### Claude 桌面版的号
 
+这台电脑上已经登录着的那个号：
+
 ```bash
-cam add-desktop --label 工作桌面 --current   # 这台电脑上已经登录着的那个号
-cam add-desktop --label 家里桌面             # 另一个号：第一次打开时在 Claude 窗口里登录
+cam add-desktop --label 工作桌面 --current
+```
+
+另一个号（第一次打开时在 Claude 窗口里登录）：
+
+```bash
+cam add-desktop --label 家里桌面
 ```
 
 也可以在面板里点“添加账号 → Claude 桌面版”。桌面版的登录和 Claude Code 的登录是分开的，同一个邮箱两边各加一次。
 
 ### 网页号、API Key（用得到再加）
 
+网页号，每个号一个独立的浏览器窗口：
+
 ```bash
-cam add-web --label 网页号                       # 每个网页号一个独立的浏览器窗口
-cam add-api --label 项目A --key sk-ant-api03-...  # 填了 Admin Key 还能看本月花费
+cam add-web --label 网页号
+```
+
+API Key（填了 Admin Key 还能看本月花费）：
+
+```bash
+cam add-api --label 项目A --key sk-ant-api03-...
 ```
 
 ## 3. 日常使用
@@ -73,7 +94,7 @@ cam add-api --label 项目A --key sk-ant-api03-...  # 填了 Admin Key 还能看
 | 打开管理面板 | 菜单栏里点“打开管理面板”，或者运行 `cam panel` |
 | 在手机上看和切换 | 运行 `cam serve --lan`，手机连同一个 Wi-Fi 扫码打开 |
 | 记到期日 | 面板里点“编辑”；命令行 `cam set 工作号 --expires 2026-12-03 --auto-renew` |
-| 按时间或目录自动切号 | `cam rule add-time …`、`cam rule add-dir …`，写法见 README 的“切号规则” |
+| 按时间或目录自动切号 | `cam rule add-time …`、`cam rule add-dir …`，写法见 [切号规则](accounts.md#切号规则) |
 
 切换时如果有 `claude` 会话正在运行，cam 会问你：等它们结束再切、现在就切，还是取消。正在运行的会话要退出重开，才会用上新的账号。
 
@@ -121,18 +142,20 @@ cam add-api --label 项目A --key sk-ant-api03-...  # 填了 Admin Key 还能看
 
 ## 常用命令
 
-```
-cam                     列出账号和额度（顺便保存新登录的号）
-cam login 名字          登录并保存一个新的 Claude Code 号
-cam switch 名字         切换 Claude Code 的号（加 --wait 等会话结束再切）
-cam usage               马上刷新额度
-cam open 名字           切换桌面版的号，或者打开网页号的窗口
-cam panel               打开管理面板
-cam serve --lan         让手机也能访问面板
-cam doctor              全面体检（加 --offline 只看不改）
-cam diag 名字           导出这个号的诊断报告（不含密钥）
-cam update              更新
-cam --help              全部命令
-```
+| 命令 | 做什么 |
+|---|---|
+| `cam` | 列出账号和额度（顺便保存新登录的号） |
+| `cam login 名字` | 登录并保存一个新的 Claude Code 号 |
+| `cam switch 名字` | 切换 Claude Code 的号（加 `--wait` 等会话结束再切） |
+| `cam usage` | 马上刷新额度 |
+| `cam open 名字` | 切换桌面版的号，或者打开网页号的窗口 |
+| `cam panel` | 打开管理面板 |
+| `cam serve --lan` | 让手机也能访问面板 |
+| `cam doctor` | 全面体检（加 `--offline` 只看不改） |
+| `cam diag 名字` | 导出这个号的诊断报告（不含密钥） |
+| `cam update` | 更新 |
+| `cam --help` | 全部命令 |
 
-想按 Tab 补全命令和账号名：bash 在 `~/.bashrc` 里加一行 `eval "$(cam completion bash)"`，zsh（macOS 默认）在 `~/.zshrc` 里加 `source <(cam completion zsh)`，PowerShell 见 README 的“命令行补全”。
+要一条一条复制，看 [命令速查](commands.md)：每条命令单独一个代码块，点右上角的复制按钮就行。
+
+想按 Tab 补全命令和账号名：bash 在 `~/.bashrc` 里加一行 `eval "$(cam completion bash)"`，zsh（macOS 默认）在 `~/.zshrc` 里加 `source <(cam completion zsh)`，PowerShell 见 [命令行补全](commands.md#命令行补全)。

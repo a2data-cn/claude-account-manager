@@ -565,6 +565,196 @@
           ]
         }
       }
+    },
+    {
+      "name": "安全项第二批：六种都有（都只提醒、不扣分；登录在网盘里、对话记录里有密钥、claude 程序对不上是“注意”）",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now",
+          "env": {
+            "proxy": [],
+            "tunnel": null,
+            "security2": {
+              "exposed": [
+                {
+                  "what": "cam",
+                  "path": "~/Dropbox/.claude-accounts",
+                  "how": "sync",
+                  "name": "Dropbox"
+                },
+                {
+                  "what": "claude",
+                  "path": "~/dotfiles/.claude/.credentials.json",
+                  "how": "git",
+                  "name": ""
+                }
+              ],
+              "old_backups": {
+                "n": 3,
+                "days": 95
+              },
+              "root_cas": {
+                "n": 9,
+                "names": [
+                  "mitmproxy",
+                  "Charles Proxy CA"
+                ]
+              },
+              "mcp_risk": {
+                "http": [
+                  "内网工具"
+                ],
+                "unpinned": [
+                  "a",
+                  "b",
+                  "c",
+                  "d",
+                  "e"
+                ],
+                "hook_writable": [
+                  "~/x.sh"
+                ]
+              },
+              "transcript_keys": {
+                "files": 2,
+                "hits": 5,
+                "projects": [
+                  "-home-u-proj"
+                ],
+                "partial": true
+              },
+              "claude_bin": {
+                "mismatch": {
+                  "path": "~/.local/share/claude/versions/2.1.340",
+                  "version": "2.1.340"
+                },
+                "path_writable": [
+                  "/tmp/bin"
+                ],
+                "path_relative": true
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "levels": {
+          "store_exposed": "warn",
+          "old_backups": "info",
+          "root_ca": "info",
+          "mcp_risk": "info",
+          "transcript_key": "warn",
+          "claude_binary": "warn"
+        },
+        "score": 100,
+        "contains": {
+          "store_exposed": "保存的登录会被带出这台电脑",
+          "old_backups": "备份目录里有 3 份放了 30 天以上的备份（最早的是 95 天前），里面可能有还能用的登录",
+          "root_ca": "这台电脑上有 9 张自己加的根证书：mitmproxy、Charles Proxy CA 等",
+          "mcp_risk": "MCP 和钩子里有 7 处要留意",
+          "transcript_key": "Claude Code 的对话记录里有 5 处像 Claude 密钥的内容（2 个会话文件，在 -home-u-proj），还没扫完",
+          "claude_binary": "运行的 claude 程序有 3 处要留意"
+        },
+        "lines": {
+          "store_exposed": [
+            "cam 的账号库在 Dropbox 的同步目录里：~/Dropbox/.claude-accounts",
+            "Claude Code 的登录凭据在一个 git 仓库的目录里，没有被忽略：~/dotfiles/.claude/.credentials.json"
+          ],
+          "mcp_risk": [
+            "MCP 内网工具 用的是没加密的 http 地址",
+            "MCP a 每次启动都从网上拉最新版（没锁版本）",
+            "MCP b 每次启动都从网上拉最新版（没锁版本）",
+            "MCP c 每次启动都从网上拉最新版（没锁版本）",
+            "MCP d 每次启动都从网上拉最新版（没锁版本）",
+            "MCP e 每次启动都从网上拉最新版（没锁版本）",
+            "另有 1 处"
+          ],
+          "claude_binary": [
+            "~/.local/share/claude/versions/2.1.340 的校验和，和 Anthropic 公布的 2.1.340 对不上",
+            "PATH 里排在 claude 前面的 /tmp/bin 谁都能往里放文件",
+            "PATH 里排在 claude 前面的有“当前目录”：在别人给的文件夹里运行 claude，可能运行到里面的同名程序"
+          ]
+        }
+      }
+    },
+    {
+      "name": "安全项第二批：只在 git 仓库目录里（没被记录）是说明；空的几项不出条目",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now",
+          "env": {
+            "proxy": [],
+            "tunnel": null,
+            "security2": {
+              "exposed": [
+                {
+                  "what": "cam",
+                  "path": "~/work/.claude-accounts",
+                  "how": "git",
+                  "name": ""
+                }
+              ],
+              "old_backups": null,
+              "root_cas": {
+                "n": 1,
+                "names": []
+              },
+              "mcp_risk": {
+                "http": [],
+                "unpinned": [],
+                "hook_writable": []
+              },
+              "transcript_keys": {
+                "files": 0,
+                "hits": 0,
+                "projects": [],
+                "partial": false
+              },
+              "claude_bin": {
+                "mismatch": null,
+                "path_writable": [],
+                "path_relative": false
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "levels": {
+          "store_exposed": "info",
+          "root_ca": "info"
+        },
+        "score": 100,
+        "contains": {
+          "store_exposed": "保存的登录放在 git 仓库的目录里",
+          "root_ca": "这台电脑上有 1 张自己加的根证书"
+        },
+        "lines": {
+          "store_exposed": [
+            "cam 的账号库在一个 git 仓库的目录里，没有被忽略：~/work/.claude-accounts"
+          ]
+        }
+      }
+    },
+    {
+      "name": "安全项第二批：缓存里没有（桌面版引擎自己测的）或者写坏了，不出条目",
+      "data": {
+        "region": {
+          "loc": "US",
+          "checked_at": "$now",
+          "env": {
+            "proxy": [],
+            "tunnel": null,
+            "security2": "坏的"
+          }
+        }
+      },
+      "expect": {
+        "levels": {},
+        "score": 100
+      }
     }
   ],
   "proxy_display": [

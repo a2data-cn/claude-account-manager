@@ -54,6 +54,7 @@ class MockAnthropic(http.server.BaseHTTPRequestHandler):
     status_summary = "operational"  # 状态页摘要 /summary.json：operational / incident / other（只有无关的 Cowork 坏了）；/summary-down.json 总是 503
     usage_code = None  # 设了就让 /api/oauth/usage 返回这个状态码（比如 429 限流）
     release_latest = "2.1.0"  # /releases/latest：Claude Code 原生安装器的最新版本号
+    release_manifests = {}  # /releases/<版本>/manifest.json：{"platforms": {"linux-x64": {"checksum": …}}}
     npm_tags = {"latest": "2.1.0", "stable": "2.0.9", "next": "2.1.1"}  # /npm/-/package/@anthropic-ai/claude-code/dist-tags：npm 源上的版本
     down = ()  # 这些路径（按前缀）一律回 503：接口连得上但答不上来
     slow = {}  # 路径前缀 -> 秒：收到请求先等这么久再回（卡住的接口）；hold.set() 让等着的马上放行
@@ -210,6 +211,9 @@ class MockAnthropic(http.server.BaseHTTPRequestHandler):
             return self._send(503, {"error": "down"})
         if self.path in ("/releases/latest", "/releases/stable"):
             return self._send_html(200, self.release_latest + "\n")
+        if self.path.startswith("/releases/") and self.path.endswith("/manifest.json"):  # 某个版本各平台程序的校验和
+            m = self.release_manifests.get(self.path.split("/")[2])
+            return self._send(200, m) if m else self._send(404, {"error": "no such version"})
         if self.path in ("/npm/-/package/@anthropic-ai/claude-code/dist-tags", "/npm2/-/package/@anthropic-ai/claude-code/dist-tags"):
             return self._send(200, self.npm_tags)
         if self.path == "/api/oauth/usage" and self.usage_code:
@@ -322,6 +326,7 @@ class CamTest(unittest.TestCase):
         os.environ["CAM_TEST_INTERFACES"] = ""  # 不扫描虚拟网卡
         os.environ["CAM_TEST_KEYBOARD"] = ""  # 不检测键盘布局
         os.environ["CAM_TEST_CC_SETTINGS"] = ""  # 不扫这台电脑真的 Claude Code 设置和 PATH 里装了几份（评分卡“本机设置”一行）
+        os.environ["CAM_TEST_SECURITY2"] = ""  # 安全项第二批也不扫这台电脑（证书目录、对话记录、claude 程序）
         os.environ.pop("HISTFILE", None)  # 命令历史只看临时主目录里的
         os.environ["CAM_TEST_PROXY"] = ""  # 不读本机的系统代理设置（macOS 上开着系统代理时结果会变）
         os.environ["CAM_TEST_TZ"] = "America/New_York=US"  # 跑测试的机器时区不定，固定成和 mock 出口一致
@@ -6112,6 +6117,269 @@ foreach ($dark in @($false, $true)) {{
         self.assertEqual(code, 0, out)
         self.assertEqual(_rb(files["settings"]), before)
 
+    def test_security2_where_logins_live_and_old_backups(self):
+        """保存的登录会不会被带出这台电脑（网盘目录、git 仓库）、放了很久的备份、cam backups。"""
+        import argparse
+        import contextlib
+        import io
+        cam = self.cam
+        self.assertEqual(cam.synced_by("/home/u/Dropbox/.claude-accounts"), "Dropbox")
+        self.assertEqual(cam.synced_by("/Users/u/Library/CloudStorage/OneDrive-Personal/cam"), "OneDrive")
+        self.assertEqual(cam.synced_by("/Users/u/Library/Mobile Documents/com~apple~CloudDocs/x"), "iCloud 云盘")
+        self.assertEqual(cam.synced_by("/home/u/OneDrive - 某公司/cam"), "OneDrive")
+        self.assertEqual(cam.synced_by("/home/u/我的坚果云/cam"), "坚果云")
+        self.assertIsNone(cam.synced_by("/home/u/.claude-accounts"))
+        self.assertIsNone(cam.synced_by("/home/u/dropbox-notes/cam"))  # 名字只是沾边的不算
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = os.path.realpath(raw)
+            home, cfg = os.path.join(tmp, "Dropbox", "cam"), os.path.join(tmp, "repo", ".claude")
+            os.makedirs(os.path.join(home, "backups"))
+            os.makedirs(cfg)
+            with mock.patch.dict(os.environ, {"CAM_HOME": home, "CLAUDE_CONFIG_DIR": cfg}):
+                self.assertEqual([(e["what"], e["how"], e["name"]) for e in cam.store_exposure()], [("cam", "sync", "Dropbox")])  # 没有凭据文件：Claude Code 那边不看
+                cred = cam.claude_credentials_file()
+                with open(cred, "w") as f:
+                    f.write("{}")
+                self.assertEqual([e["what"] for e in cam.store_exposure()], ["cam"])  # 不在仓库里
+                if shutil.which("git"):
+                    repo = os.path.join(tmp, "repo")
+                    subprocess.run(["git", "init", "-q", repo], check=True, capture_output=True)
+                    self.assertEqual(cam.git_state(cred), "untracked")
+                    self.assertEqual([(e["what"], e["how"]) for e in cam.store_exposure()], [("cam", "sync"), ("claude", "git")])
+                    with open(os.path.join(repo, ".gitignore"), "w") as f:
+                        f.write(".claude/\n")
+                    self.assertIsNone(cam.git_state(cred))  # 被忽略了
+                    subprocess.run(["git", "-C", repo, "add", "-f", cred], check=True, capture_output=True)
+                    self.assertEqual(cam.git_state(cred), "tracked")
+                    self.assertEqual(cam.store_exposure()[1]["how"], "git_tracked")
+                self.assertIsNone(cam.git_state(os.path.join(tmp, "Dropbox")))
+                # 备份：切换前的现场备份不算，移除 / 退出留下的放了 30 天以上才提醒
+                now = time.time()
+                for name, days in (("20260101-000000-removed-aaaa1111", 95), ("20260301-000000-env-logout", 40),
+                                   ("20261201-000000-removed-bbbb2222", 3), ("20260101-000001-before-cccc3333", 200)):
+                    d = os.path.join(home, "backups", name)
+                    os.makedirs(d)
+                    with open(os.path.join(d, "credentials.json"), "w") as f:
+                        f.write("{}")
+                    os.utime(d, (now - days * 86400, now - days * 86400))
+                self.assertEqual(cam.old_login_backups(now), {"n": 2, "days": 95})
+                self.assertEqual([n for n, _ in cam.kept_backups(now)], ["20260101-000000-removed-aaaa1111", "20260301-000000-env-logout", "20261201-000000-removed-bbbb2222"])
+                store = cam.Store()
+
+                def run(**kw):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        rc = cam.cmd_backups(store, argparse.Namespace(**dict({"clean": False, "older": None, "yes": False}, **kw)))
+                    return rc, out.getvalue()
+                rc, text = run()
+                self.assertEqual(rc, 0)
+                self.assertIn("不会自动清理的备份 3 份", text)
+                self.assertNotIn("before-cccc3333", text)
+                rc, text = run(clean=True)  # 非交互、没加 -y：不删
+                self.assertEqual(rc, 1)
+                self.assertEqual(len(cam.kept_backups(now)), 3)
+                rc, text = run(clean=True, yes=True)
+                self.assertIn("已删除 2 份", text)
+                self.assertEqual(sorted(os.listdir(os.path.join(home, "backups"))), ["20260101-000001-before-cccc3333", "20261201-000000-removed-bbbb2222"])
+                self.assertIsNone(cam.old_login_backups(now))
+                rc, text = run(clean=True, older=0, yes=True)
+                self.assertEqual([n for n, _ in cam.kept_backups(now)], [])
+                self.assertIn("没有要手动清理的备份", run()[1])
+
+    def test_security2_certs_mcp_and_hooks(self):
+        """自己加的根证书（Linux 目录、macOS / Windows 的输出怎么读）、MCP 和钩子里要留意的。"""
+        cam = self.cam
+        ders = {c["name"]: bytes.fromhex(c["der_hex"]) for c in shared("service.json")["der_issuer"] if c.get("der_hex")}
+        pem = lambda der: "-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(der).decode() + "-----END CERTIFICATE-----\n"  # noqa: E731
+        mitm = next(v for k, v in ders.items() if "mitmproxy" in k)
+        other = next(v for k, v in ders.items() if "Fortinet" in k)
+        self.assertEqual(cam.pem_cert_names(pem(mitm) + "杂七杂八\n" + pem(other)), ["mitmproxy", "Fortinet"])
+        self.assertEqual(cam.pem_cert_names("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"), ["?"])
+        self.assertEqual(cam.parse_trust_settings("Number of trusted certs = 2\nCert 0: mitmproxy\n   Number of trust settings : 0\nCert 1: Charles Proxy CA (1 Jan 2026)\n"),
+                         ["mitmproxy", "Charles Proxy CA (1 Jan 2026)"])
+        self.assertEqual(cam.parse_trust_settings("SecTrustSettingsCopyCertificates: No Trust Settings were found.\n"), [])
+        self.assertEqual(cam.parse_cert_subjects("CN=mitmproxy, O=mitmproxy\r\n\r\nCN=Fiddler Root\r\nO=某公司, C=CN\r\n"), ["mitmproxy", "Fiddler Root", "某公司"])
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, "ca")
+            os.makedirs(d)
+            self.assertIsNone(cam.local_root_cas(dirs=[d, os.path.join(tmp, "没有这个目录")]))
+            with open(os.path.join(d, "mitm.crt"), "w") as f:
+                f.write(pem(mitm))
+            with open(os.path.join(d, "README.txt"), "w") as f:
+                f.write(pem(other))  # 不是证书文件的后缀：不看
+            extra = os.path.join(tmp, "corp.pem")
+            with open(extra, "w") as f:
+                f.write(pem(other) + pem(mitm))
+            self.assertEqual(cam.local_root_cas(dirs=[d]), {"n": 1, "names": ["mitmproxy"]})
+            with mock.patch.dict(os.environ, {"NODE_EXTRA_CA_CERTS": extra}):
+                self.assertEqual(cam.local_root_cas(dirs=[d]), {"n": 2, "names": ["mitmproxy", "Fortinet"]})  # 重名的只算一张
+            # MCP：没加密的 http、每次拉最新版
+            risk = cam.mcp_entry_risk
+            self.assertEqual(risk({"type": "http", "url": "http://tools.example.com/mcp"}), "http")
+            self.assertIsNone(risk({"type": "http", "url": "http://localhost:8080/mcp"}))
+            self.assertIsNone(risk({"type": "sse", "url": "https://tools.example.com/sse"}))
+            self.assertEqual(risk({"command": "npx", "args": ["-y", "@scope/server"]}), "unpinned")
+            self.assertEqual(risk({"command": "npx", "args": ["-y", "some-server@latest"]}), "unpinned")
+            self.assertIsNone(risk({"command": "npx", "args": ["-y", "@scope/server@1.2.3"]}))
+            self.assertIsNone(risk({"command": "C:\\Program Files\\nodejs\\npx.cmd", "args": ["some-server@0.4.1"]}))
+            self.assertEqual(risk({"command": "uvx", "args": ["--from", "some-pkg", "run"]}), "unpinned")
+            self.assertIsNone(risk({"command": "uvx", "args": ["some-pkg==2.0"]}))
+            self.assertIsNone(risk({"command": "npx", "args": ["./local-server"]}))
+            self.assertIsNone(risk({"command": "node", "args": ["server.js"]}))
+            self.assertIsNone(risk("坏的"))
+            cfg = os.path.join(tmp, ".claude")
+            os.makedirs(cfg)
+            script = os.path.join(tmp, "hook.sh")
+            with open(script, "w") as f:
+                f.write("#!/bin/sh\n")
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": cfg, "HOME": tmp, "USERPROFILE": tmp}):
+                self.assertIsNone(cam.mcp_risks())
+                with open(cam.claude_json_file(), "w", encoding="utf-8") as f:
+                    json.dump({"mcpServers": {"内网工具": {"type": "http", "url": "http://10.0.0.5/mcp"}, "稳的": {"command": "npx", "args": ["x@1.0.0"]}},
+                               "projects": {"/p": {"mcpServers": {"fs": {"command": "npx", "args": ["-y", "fs-server"]}}}, tmp: {}}}, f)
+                with open(os.path.join(tmp, ".mcp.json"), "w", encoding="utf-8") as f:  # 项目目录里的那份也看
+                    json.dump({"mcpServers": {"团队的": {"command": "uvx", "args": ["team-tool"]}}}, f)
+                with open(os.path.join(cfg, "settings.json"), "w", encoding="utf-8") as f:
+                    json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": f"bash {script} --flag"}]}]}}, f)
+                self.assertEqual(cam.mcp_risks(), {"http": ["内网工具"], "unpinned": ["fs", "团队的"], "hook_writable": []})
+                if not cam.IS_WIN:
+                    os.chmod(script, 0o777)
+                    self.assertEqual(cam.mcp_risks()["hook_writable"], [cam.short_path(script)])
+                    self.assertEqual(cam.hook_writable_file(f"bash {script}"), script)
+                    os.chmod(script, 0o755)
+                    self.assertIsNone(cam.hook_writable_file(f"bash {script}"))
+                    loose = os.path.join(tmp, "loose")
+                    os.makedirs(loose)
+                    script2 = os.path.join(loose, "h.sh")
+                    with open(script2, "w") as f:
+                        f.write("#!/bin/sh\n")
+                    os.chmod(loose, 0o777)
+                    self.assertEqual(cam.hook_writable_file(script2), script2)  # 目录谁都能写：可以把脚本换掉
+                    os.chmod(loose, 0o1777)
+                    self.assertIsNone(cam.hook_writable_file(script2))  # /tmp 那种带粘滞位的：别人换不掉你的文件
+                    os.chmod(loose, 0o755)
+
+    def test_security2_transcript_keys_and_claude_binary(self):
+        """对话记录里的密钥（只数不留，分批读、只读新加的）、claude 程序和官方校验和对不对得上、PATH 里谁都能写的目录。"""
+        import hashlib
+        cam = self.cam
+        key = lambda seed: "sk-ant-" + "api03-" + hashlib.sha256(seed.encode()).hexdigest()[:40]  # noqa: E731  假的，长得像而已
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = os.path.realpath(raw)
+            cfg, home = os.path.join(tmp, ".claude"), os.path.join(tmp, "cam-home")
+            proj = os.path.join(cfg, "projects", "-home-u-demo")
+            os.makedirs(proj)
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": cfg, "CAM_HOME": home}):
+                self.assertIsNone(cam.transcript_keys())
+                now = time.time()
+                a, b = os.path.join(proj, "a.jsonl"), os.path.join(proj, "b.jsonl")
+                with open(a, "w") as f:
+                    f.write(json.dumps({"text": "我的 key 是 " + key("1")}) + "\n" + json.dumps({"text": "没有密钥"}) + "\n")
+                with open(b, "w") as f:
+                    f.write(json.dumps({"text": "示例 sk-ant-api03-" + "x" * 40}) + "\n")  # 占位写法不算
+                self.assertEqual(cam.transcript_keys(), {"files": 1, "hits": 1, "projects": ["-home-u-demo"], "partial": False})
+                cache = os.path.join(home, "scan-cache", os.listdir(os.path.join(home, "scan-cache"))[0])
+                with open(cache, encoding="utf-8") as f:
+                    self.assertNotIn("sk-ant-", f.read())  # 缓存里只有数
+                # 没变的记录不再打开
+                opened, real_open = [], open
+
+                def spy(path, *args, **kw):
+                    if str(path).endswith(".jsonl"):
+                        opened.append(os.path.basename(str(path)))
+                    return real_open(path, *args, **kw)
+                with mock.patch("builtins.open", spy):
+                    self.assertEqual(cam.transcript_keys()["hits"], 1)
+                self.assertEqual(opened, [])
+                # 没有密钥的记录变长了：只读新加的那一行（从头读的话，占位的那一行也会再看一遍）
+                with open(b, "a") as f:
+                    f.write(json.dumps({"text": key("2") + " 和 " + key("3")}) + "\n")  # 一条消息算一处
+                os.utime(b, (now + 5, now + 5))
+                with mock.patch.object(cam, "real_key_lines", wraps=cam.real_key_lines) as counted:
+                    r = cam.transcript_keys()
+                    self.assertEqual((r["files"], r["hits"]), (2, 2))
+                    self.assertEqual(len([c for c in counted.call_args_list if c.args[0]]), 1)
+                # 数到过密钥的记录变了：从头读。所以把密钥从记录里删掉以后，这条就没了
+                with open(a, "w") as f:
+                    f.write(json.dumps({"text": "密钥删掉了"}) + "\n" + json.dumps({"text": "后面又聊了很多" * 20}) + "\n")
+                os.utime(a, (now + 6, now + 6))
+                r = cam.transcript_keys()
+                self.assertEqual((r["files"], r["hits"], r["partial"]), (1, 1, False))
+                # 一次读不完：只在整行的边上停，读到哪记到哪，下次接着读
+                big = os.path.join(proj, "c.jsonl")
+                with open(big, "w") as f:
+                    f.write(json.dumps({"text": key("4") + "填充" * 2000}) + "\n" + json.dumps({"text": key("5")}) + "\n")
+                os.utime(big, (now + 9, now + 9))
+                with mock.patch.object(cam, "TRANSCRIPT_CHUNK", 64):
+                    r = cam.transcript_keys(budget=1)
+                    self.assertEqual((r["files"], r["hits"], r["partial"]), (2, 2, True))  # 读完第一行就停
+                    r = cam.transcript_keys(budget=1)
+                    self.assertEqual((r["hits"], r["partial"]), (3, True))  # 接着读第二行
+                    r = cam.transcript_keys(budget=1)
+                    self.assertEqual((r["files"], r["hits"], r["partial"]), (2, 3, False))
+                with mock.patch("builtins.open", spy):
+                    self.assertEqual(cam.transcript_keys(secs=0)["hits"], 3)
+                self.assertEqual(opened, [])
+            # claude 程序：和 Anthropic 公布的校验和比
+            exe = os.path.join(tmp, ".local", "share", "claude", "versions", "9.9.9")
+            os.makedirs(os.path.dirname(exe))
+            with open(exe, "wb") as f:
+                f.write(b"official build")
+            good = hashlib.sha256(b"official build").hexdigest()
+            bindir, loose = os.path.join(tmp, "bin"), os.path.join(tmp, "loose")
+            os.makedirs(bindir)
+            os.makedirs(loose)
+            link = os.path.join(bindir, "claude")
+            MockAnthropic.release_manifests = {"9.9.9": {"version": "9.9.9", "platforms": {"linux-x64": {"checksum": "0" * 64}, "darwin-arm64": {"checksum": good}}}}
+            try:
+                with mock.patch.dict(os.environ, {"CAM_HOME": home, "PATH": os.pathsep.join([loose, bindir, "/usr/bin"])}), \
+                        mock.patch.object(cam, "claude_installs", return_value=[(link, exe, "原生")]):
+                    self.assertIsNone(cam.claude_bin_check())  # 对上了其中一个平台的
+                    with open(exe, "wb") as f:
+                        f.write(b"patched build!!")
+                    self.assertEqual(cam.claude_bin_check()["mismatch"], {"path": cam.short_path(exe), "version": "9.9.9"})
+                    if not cam.IS_WIN:
+                        os.chmod(loose, 0o777)
+                        r = cam.claude_bin_check()
+                        self.assertEqual((r["path_writable"], r["path_relative"]), ([cam.short_path(loose)], False))
+                        os.chmod(loose, 0o755)
+                with mock.patch.dict(os.environ, {"CAM_HOME": os.path.join(tmp, "home2")}), \
+                        mock.patch.object(cam, "claude_installs", return_value=[(link, exe, "npm")]):
+                    self.assertIsNone(cam.claude_bin_check())  # npm 装的不查校验和
+                MockAnthropic.release_manifests = {}
+                with mock.patch.dict(os.environ, {"CAM_HOME": os.path.join(tmp, "home3")}), \
+                        mock.patch.object(cam, "claude_installs", return_value=[(link, exe, "原生")]):
+                    self.assertIsNone(cam.claude_bin_check())  # 清单取不到：不乱报
+            finally:
+                MockAnthropic.release_manifests = {}
+        # 汇总：测试开关；环境检测把它放进同一份本机设置里，评分卡据此出条目
+        self.assertEqual(cam.security2_scan(), {})
+        with mock.patch.dict(os.environ, {"CAM_TEST_SECURITY2": '{"old_backups": {"n": 1, "days": 40}}'}):
+            self.assertEqual(cam.security2_scan(), {"old_backups": {"n": 1, "days": 40}})
+            store = cam.Store()
+            cam.check_region(store, max_age=0)
+            self.assertEqual(store.load()["region"]["env"]["security2"], {"old_backups": {"n": 1, "days": 40}})
+            item = next(i for i in cam.risk_items(store.load()) if i["kind"] == "old_backups")
+            self.assertEqual((item["level"], cam.risk_points(item)), ("info", 0))
+        self.assertNotIn("security2", cam.local_env())  # 不在 local_env 里查：慢的时候不拖着别的本机设置
+        # 六项同时查：出错的、没等到的沿用上次的结果，查到“没有”的不沿用
+        env = dict(os.environ)
+        env.pop("CAM_TEST_SECURITY2")
+        prev = {"exposed": [{"what": "cam", "path": "~/Dropbox/cam", "how": "sync", "name": "Dropbox"}],
+                "mcp_risk": {"http": ["旧的"], "unpinned": [], "hook_writable": []}, "root_cas": {"n": 1, "names": []}}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(cam, "SECURITY2_SECS", 0.3), \
+                mock.patch.object(cam, "store_exposure", side_effect=RuntimeError("坏了")), \
+                mock.patch.object(cam, "mcp_risks", side_effect=lambda: time.sleep(1.5)), \
+                mock.patch.object(cam, "old_login_backups", return_value={"n": 2, "days": 31}), \
+                mock.patch.object(cam, "local_root_cas", return_value=None), mock.patch.object(cam, "transcript_keys", return_value=None), \
+                mock.patch.object(cam, "claude_bin_check", return_value=None):
+            t0 = time.monotonic()
+            got = cam.security2_scan(prev)
+            self.assertLess(time.monotonic() - t0, 1.2)
+            self.assertEqual(got, {"exposed": prev["exposed"], "old_backups": {"n": 2, "days": 31}, "root_cas": None,
+                                   "mcp_risk": prev["mcp_risk"], "transcript_keys": None, "claude_bin": None})
+            self.assertIsNone(cam.security2_scan()["exposed"])  # 没有上次的
+
     def test_claude_installs_counts_npm_shims_once_and_spots_third_party(self):
         """Windows 上 npm 在同一个目录放 claude.cmd 和 claude 两个启动脚本，算一份（以前误报“2 份”）；nvm 用链接指过去的目录也只算一份；
         启动脚本指向别的 npm 包的是第三方包装。"""
@@ -8979,6 +9247,10 @@ class SharedFixtureTest(unittest.TestCase):
         self.assertIn(f"{cam.TRACE_HEDGE_SECS} 秒", how["region"])
         self.assertIn(f"{cam.SERVICE_DNS_SECS} 秒", how["dns"])
         self.assertIn(cam.REGIONS_CHECKED, how["region"])
+        self.assertIn(f"{cam.OLD_BACKUP_DAYS} 天以上", how["old_backups"])
+        self.assertIn(f"最近 {cam.BACKUP_KEEP} 份", how["old_backups"])
+        self.assertIn(f"最多新读 {cam.TRANSCRIPT_SCAN_SECS} 秒", how["transcript_key"])
+        self.assertTrue(all(c in how["mcp_risk"] for c in cam.MCP_FETCHERS))
 
     def test_risk_log(self):
         """环境评分：每条扣几分、分数变了记一笔、界面上的“分数变化”。"""

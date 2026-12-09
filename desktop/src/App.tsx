@@ -47,7 +47,7 @@ const CHECK_MARK: Record<ServiceCheckItem["level"], string> = { ok: "正常", ba
 const CHECK_GROUPS: [string, string[]][] = [
   ["网络", ["dns", "region", "domain_region", "isp", "ip_origin", "ip_origin_unknown", "ipv6", "dns_servers", "proxy", "vpn", "proxy_down", "proxy_up", "region_change", "region_mismatch", "proxy_ip", "tor_exit", "ipv6_mismatch", "dns_resolver", "hosts", "warp", "wifi", "http_tamper"]],
   ["本机", ["clock", "timezone", "locale", "device", "cc_settings"]],
-  ["安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run"]],
+  ["安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run", "store_exposed", "transcript_key", "claude_binary", "root_ca", "mcp_risk", "old_backups"]],
   ["服务", ["api", "web", "auth", "tls_chain", "tls_intercept", "status"]],
   ["账号", ["account_regions", "accounts"]],
 ];
@@ -340,7 +340,8 @@ const ENV_ROWS: [string, string, string[]][] = [
   ["netsafe", "这张网", ["wifi", "http_tamper"]], // Wi-Fi 加没加密、没加密的网页有没有被中途改动；都没查到时没有这一行
   ["change", "出口变化", ["region_change"]],
   // 安全：凭据和配置文件的权限、命令历史里的密钥、不问就执行、对局域网开着的面板和代理、钩子和 MCP、远程控制软件
-  ["security", "安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run"]],
+  // 后面六种是第二批（登录会不会被带出电脑、对话记录里的密钥、claude 程序、自己加的根证书、MCP 和钩子、旧备份），只有脚本版的后台查
+  ["security", "安全", ["creds_perm", "history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "remote_app", "auto_run", "store_exposed", "transcript_key", "claude_binary", "root_ca", "mcp_risk", "old_backups"]],
   // 第三方中转、API Key 这类设置和多装的 claude：只有脚本版的后台查，桌面版引擎自己测的结果里没有这一行
   ["ccset", "本机设置", ["cc_settings"]],
   ["account", "账号", ["account_regions", "accounts"]],

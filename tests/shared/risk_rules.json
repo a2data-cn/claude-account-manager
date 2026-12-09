@@ -277,7 +277,8 @@
     "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件（只列出来，看看有没有不是你装的）",
     "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
     "本机保存了几个 Claude Code 账号（几个都不扣分；账号不能给别人用）",
-    "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）"
+    "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）",
+    "保存的登录在不在网盘同步目录或 git 仓库里、对话记录里像密钥的内容、放了很久的备份、自己加的根证书、MCP 和钩子里要留意的地方、claude 程序的校验和与 PATH（只列出来，不扣分）"
   ],
   "no_points": [
     {
@@ -447,6 +448,34 @@
     {
       "kind": "cc_settings",
       "level": "info"
+    },
+    {
+      "kind": "store_exposed",
+      "level": "info"
+    },
+    {
+      "kind": "old_backups",
+      "level": "info"
+    },
+    {
+      "kind": "root_ca",
+      "level": "info"
+    },
+    {
+      "kind": "mcp_risk",
+      "level": "info"
+    },
+    {
+      "kind": "claude_binary",
+      "level": "warn"
+    },
+    {
+      "kind": "store_exposed",
+      "level": "warn"
+    },
+    {
+      "kind": "transcript_key",
+      "level": "warn"
     }
   ],
   "methods_说明": "methods：每种检查怎么测的（评分卡每一行展开看），两个版本同一份。basis：official 对着 Anthropic 公布的东西 / measured 本机实测 / judgement 经验判断；when：exit 跟着出口检测 / env 环境检测时读本机 / live 每次现算 / service 点“重新检测”时才测。一种提醒只归一条。",
@@ -673,6 +702,60 @@
       "name": "远程控制软件",
       "how": "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。",
       "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "store_exposed"
+      ],
+      "name": "保存的登录放在哪",
+      "how": "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "old_backups"
+      ],
+      "name": "放了很久的备份",
+      "how": "看 cam 备份目录里不会自动清理的那些（移除账号、退出登录、清理设置时留下的），按文件夹的修改时间算放了几天，30 天以上的算进来。切换前的现场备份只留最近 30 份、自己会清，不算。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "root_ca"
+      ],
+      "name": "自己加的根证书",
+      "how": "Linux 看本机添加证书的目录（/usr/local/share/ca-certificates 等三处）；macOS 问 security dump-trust-settings（当前用户的和管理员加的）；Windows 看当前用户的“受信任的根证书颁发机构”里、本机证书库里没有的。另外算上 NODE_EXTRA_CA_CERTS 指的证书文件。只列名字，认不出是谁装的、是好是坏。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "mcp_risk"
+      ],
+      "name": "MCP 和钩子的风险",
+      "how": "读 ~/.claude.json 里的 MCP 服务器（所有项目都能用的和各项目自己的）和用过的项目目录里的 .mcp.json：地址是 http:// 开头、又不是本机的，算没加密；命令是 npx、bunx、pnpx、uvx，包名后面没写死版本的，算每次拉最新版。钩子看用户设置和系统统一设置里 command 类型的（cam 自己装的不算）：脚本文件所有人可写，或者它所在的目录所有人可写（/tmp 那种不算）就提醒，Windows 不看。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "transcript_key"
+      ],
+      "name": "对话记录里的密钥",
+      "how": "读 Claude Code 配置目录 projects 里的对话记录（.jsonl），数有几条消息里有长得像 Claude 密钥的内容（sk-ant- 开头；后半截翻来覆去就几个字符的占位写法不算）。只记个数，不保存密钥。读过的不重读，每次检测最多新读 3 秒，记录多的话头几次检测会写“还没扫完”。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "claude_binary"
+      ],
+      "name": "claude 程序本身",
+      "how": "官方安装器装的那份：算它的 SHA256，和 Anthropic 公布的这个版本的校验和比（downloads.claude.ai 上 <版本>/manifest.json 里各平台的，对上任何一个就算对）。清单走 HTTPS 取，没有另外验它的签名；npm、Homebrew 装的不查。另外看 PATH 里排在 claude 前面的目录是不是所有人可写、有没有“当前目录”，Windows 不看这两样。",
+      "basis": "official",
       "when": "env"
     },
     {
