@@ -502,7 +502,9 @@ details.src[open] summary::before { content: "▾"; }
 .how ul { list-style: none; margin: 6px 0 4px; padding: 8px 10px; display: grid; gap: 8px; background: var(--paper); border: 1px solid var(--track); border-radius: 8px; line-height: 1.55; overflow-wrap: anywhere; }
 .how .hd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 1px; }
 .how .hd b { color: var(--ink); font-weight: 600; }
-.how .w { display: block; opacity: .85; }
+.how .w { display: block; opacity: .8; }
+.how li.w { border-top: 1px solid var(--track); padding-top: 6px; }
+.chip.b-judge { background: var(--violet-soft); color: var(--violet); border-color: transparent; }
 .kv .bad { color: var(--hot); font-weight: 600; }
 .kv .chip { vertical-align: 1px; margin-left: 4px; }
 .flag { font-size: 15px; margin-right: 5px; }

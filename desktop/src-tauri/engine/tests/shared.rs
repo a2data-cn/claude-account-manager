@@ -979,6 +979,7 @@ fn risk_rules_cases() {
         .collect();
     assert_eq!(got["rules"], json!(want));
     assert_eq!(got["notices"], fx["notices"]);
+    assert_eq!(got["methods"], fx["methods"]); // 每种检查怎么测的：和脚本版同一份
     for r in cases(&fx, "rules") {
         assert_eq!(json!(risk_points(r)), r["points"], "{}", r);
         assert!(r["points"].as_i64().unwrap() > 0, "{}", r);

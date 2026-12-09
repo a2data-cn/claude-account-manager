@@ -13300,7 +13300,7 @@ def region_view(data):
         return {"loc": None, "loc_name": None, "ip": None, "status": None, "checked_at": None, "message": "还没有检测过出口地区", "advice": "",
                 "warp": False, "prev_loc": None, "changed_at": None, "org": None, "asn": None, "city": None, "ip_type": None,
                 "reg_loc": None, "reg_loc_name": None, "meta_source": None, "lookup_mode": None, "failed_at": None, "fail_count": 0,
-                "plain_http": None, "wifi": None, "cc_settings": None, "domains": []}
+                "plain_http": None, "wifi": None, "cc_settings": None, "domains": [], "env_at": None}
     status = region_status(c.get("loc"))
     return {"loc": c.get("loc"), "loc_name": region_name(c.get("loc")), "ip": c.get("ip"), "status": status, "checked_at": c["checked_at"],
             "message": region_message(c.get("loc"), status), "advice": REGION_ADVICE[status],
@@ -13309,6 +13309,8 @@ def region_view(data):
             "reg_loc": c.get("reg_loc"), "reg_loc_name": region_name(c.get("reg_loc")),
             "meta_source": c.get("meta_source"), "lookup_mode": c.get("lookup_mode"),
             "failed_at": c.get("failed_at"), "fail_count": int(c.get("fail_count") or 0),
+            # 本机设置（时区、代理、hosts、安全项这些）上一次是什么时候读的；出口没查到的那几次它也会更新，所以和 checked_at 可能不一样
+            "env_at": c.get("env_at") if isinstance(c.get("env_at"), str) else None,
             # 明文网页有没有被中途改动：True 没被改，False 被改了，None 没测（关掉了外部查询、或者没连上）
             "plain_http": (c.get("plain_http") or {}).get("ok") if isinstance(c.get("plain_http"), dict) else None,
             # 连着的 Wi-Fi：{"ssid", "security": open / wep / wpa}；有线、没查到是 None
@@ -13880,10 +13882,88 @@ RISK_NOTICES = (
 )
 
 
+# 每种检查怎么测的（评分卡每一行展开看）：(管哪几种提醒, 名字, 判断的依据, 什么时候测, 怎么测)。
+# 依据：official 对着 Anthropic 自己公布的东西（支持名单、状态页）；measured 本机实测到的事实；
+#       judgement 经验判断（Anthropic 没有公开说过这一条算不算，是 cam 觉得值得留意）。
+# 什么时候：exit 跟着出口检测（region.checked_at）；env 环境检测时读本机（region.env_at）；live 每次现算；service 点“重新检测”时才测。
+# 写的是代码里真实的测法，改了测法这里一起改；没写到的检查界面上就没有“怎么测的”。
+# 和 Rust 版 RISK_METHODS 一致（tests/shared/risk_rules.json 的 methods）
+RISK_METHODS = (
+    (("region", "region_unknown"), "出口地区", "official", "exit",
+     "请求 claude.ai/cdn-cgi/trace，读回答里的 loc（Cloudflare 看到的出口国家）；2 秒没回应再问 www.cloudflare.com 的同一个地址。拿这个国家代码对 Anthropic 公布的支持国家 / 地区名单（anthropic.com/supported-countries；cam 里带的名单是 2026-10 对着官方页面核对的）。"),
+    (("domain_region",), "各域名看到的出口", "judgement", "exit",
+     "用同样的办法分别问 api.anthropic.com 和 platform.claude.com（Claude Code 调接口、续登录用的域名），看它们看到的出口国家和上面是不是同一个。不一样就提醒；其中有落在支持名单之外的，扣得和“不支持的地区”一样多。"),
+    (("region_mismatch",), "两个来源的国家对不上", "judgement", "exit",
+     "出口国家（Cloudflare 的 loc）和 IP 资料库给这个 IP 标的国家不一样时提醒。IP 资料库本身会有出入。"),
+    (("ipv6_mismatch",), "IPv4 / IPv6 出口", "judgement", "exit",
+     "分别请求 1.1.1.1 和 Cloudflare 的 IPv6 地址（2606:4700:4700::1111）的 /cdn-cgi/trace，两边都问到、国家不一样时提醒。关掉外部 IP 查询时不测。"),
+    (("warp",), "WARP", "measured", "exit",
+     "同一份 trace 回答里 warp 或 gateway 字段是开着的。只说明，不扣分。"),
+    (("isp", "proxy_ip", "tor_exit"), "IP 类型", "judgement", "exit",
+     "向第三方 IP 资料库问“我现在的出口是什么”：依次问 ipapi.is、ipinfo.io、Cloudflare，第一个答上来的算数；关掉外部 IP 查询时不问。机房、代理 / VPN、Tor 的标记是 ipapi.is 给的，而且要配了它的 key 才带（设置里选 ip-api 时由 ip-api.com 给机房、代理标记），cam 自己没有名单。没有标记时，运营商名字里有 Amazon、Alibaba、VPS 这类词按机房算。出口 IP 没变时一天内不重复问。这类标记会有错。"),
+    (("ip_origin", "ip_origin_unknown"), "IP 注册地", "judgement", "exit",
+     "这个 IP 登记在哪个国家：用 ipapi.is 给的 ASN 国家，它没给时查 rdap.org 的登记记录。和出口国家不一样时提醒；查不到只说明，不扣分。"),
+    (("proxy", "proxy_down"), "代理设置", "measured", "env",
+     "读 cam 自己进程里的 HTTPS_PROXY / ALL_PROXY / HTTP_PROXY 环境变量，加系统的代理设置（macOS scutil --proxy，Windows 注册表里的 Internet Settings，Linux gsettings）。设了只说明，不扣分。“代理连不上”是点“重新检测”时对设的代理端口试连一次。"),
+    (("vpn",), "默认路由", "judgement", "env",
+     "看系统默认路由走哪块网卡（Linux ip route，macOS route -n get default，Windows Get-NetRoute）：网卡名是 utun、tun、wg、tailscale 这类隧道名时提醒。只看默认路由，按规则分流的代理这里看不出来。"),
+    (("timezone",), "系统时区", "judgement", "env",
+     "读系统时区（TZ 环境变量、/etc/localtime 指向哪个，Windows 用 tzutil），按系统自带的时区表查它属于哪些国家，出口国家不在里面就提醒。时区所属的国家在支持名单之外时扣得更多。"),
+    (("locale",), "系统语言 / 地区", "judgement", "env",
+     "读系统的地区设置（macOS AppleLocale，Windows Get-Culture，Linux 的 LC_ALL / LANG），取里面的国家代码（zh_CN 取 CN），和出口国家不一样时提醒。"),
+    (("clock",), "系统时钟", "judgement", "exit",
+     "trace 回答里带着 Cloudflare 的时间，和本机时间差 2 分钟以上提醒。差值里含这次请求路上花的时间。"),
+    (("dns",), "域名解析", "measured", "service",
+     "用系统的解析器解析 api.anthropic.com 和 claude.ai（最多等 5 秒）：解析不出来、网页也连不上算问题；解析到内网 / 保留地址只说明，不扣分。"),
+    (("dns_servers", "dns_resolver"), "DNS 服务器", "judgement", "env",
+     "读系统配置的 DNS 服务器（Linux /etc/resolv.conf 和 resolvectl，macOS scutil --dns，Windows Get-DnsClientServerAddress），只读配置，不发探测。服务器在 cam 自带的常见公共 DNS 表里、那一家所在的国家和出口不一样时提醒，不扣分。"),
+    (("hosts",), "hosts 文件", "measured", "env",
+     "读 /etc/hosts（Windows 是 System32\\drivers\\etc\\hosts），里面有 anthropic.com、claude.ai、claude.com、claudeusercontent.com 或它们的子域名就提醒，不管指到哪个地址。"),
+    (("wifi",), "Wi-Fi 加密", "measured", "env",
+     "问系统现在连着的 Wi-Fi 是什么加密（Linux nmcli，macOS system_profiler，Windows netsh wlan）：不要密码的开放网络和 WEP 提醒。有线、读不出来时不显示。"),
+    (("http_tamper",), "没加密的网页有没有被改", "measured", "env",
+     "不走代理，直接请求一个没加密的测试地址 http://cp.cloudflare.com/generate_204，正常回的是空白的 204；回了别的就算中途被改动。关掉外部 IP 查询时不测。"),
+    (("region_change",), "出口变化", "judgement", "exit",
+     "每次查到出口国家都和上一次记下的比，变了就记下时间，之后 24 小时内提醒。现在的出口在支持名单内只提醒不扣分，不在名单内才扣分。"),
+    (("creds_perm", "config_perm"), "凭据 / 配置文件的权限", "measured", "env",
+     "看 Claude Code 的凭据文件（.credentials.json）和 ~/.claude.json 的文件权限：这台电脑上别的用户也读得到时提醒。只看不改；Windows 不看，macOS 上登录存在钥匙串里时没有凭据文件。"),
+    (("history_key",), "命令历史里的密钥", "measured", "env",
+     "读 bash、zsh、fish、PowerShell 的命令历史文件（每个只看最后 4 MB），数有几行长得像 Anthropic 的密钥（sk-ant- 开头）。只记文件名和行数，不保存密钥。"),
+    (("perm_bypass",), "不问就执行", "measured", "env",
+     "看 Claude Code 的用户设置（settings.json、settings.local.json）和系统统一设置里 permissions.defaultMode 是不是 bypassPermissions。项目里的设置和启动参数不看。"),
+    (("panel_lan", "proxy_lan"), "对局域网开着的端口", "measured", "env",
+     "先找候选：桌面版设置里开了局域网访问的面板端口、带 --lan 的 cam serve、设在本机（127.0.0.1）的代理端口；再从本机的局域网地址去连，连得上就算对局域网开着。防火墙拦不拦这里看不出来。"),
+    (("auto_run",), "钩子和 MCP", "measured", "env",
+     "数 Claude Code 设置里 command 类型的钩子（cam 自己装的不算）和 ~/.claude.json 里的 MCP 服务器。只列出来让你知道哪些会自动运行，不扣分。"),
+    (("remote_app",), "远程控制软件", "measured", "env",
+     "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
+    (("cc_settings",), "Claude Code 的登录相关设置", "measured", "env",
+     "和 cam env fix 用的是同一套检查：Claude Code 设置、shell 配置、系统环境变量里指向第三方中转或带 API Key 的设置，claude-code-router，PATH 里多装的 claude。只有脚本版的后台查，不扣分。"),
+    (("account_regions",), "当前账号用过的地区", "judgement", "live",
+     "每次查到出口国家，就记在当时登录着的那个 Claude Code 账号名下；当前账号最近 7 天记到过不止一个国家时提醒。只看 cam 自己记的，不问 Anthropic。"),
+    (("accounts",), "账号数量", "measured", "live",
+     "数这里保存了几个 Claude Code 账号，2 个以上时说明一句，不扣分。"),
+    (("api",), "API", "measured", "service",
+     "请求 api.anthropic.com：有当前登录就用它查一次账号资料，没有就不带登录请求用量接口，看回的状态码。连不上、403 或回答里提到地区限制算问题；429、5xx 是 Anthropic 那边的状况，只提醒不扣分。"),
+    (("web",), "claude.ai 网页", "measured", "service",
+     "不带登录请求 claude.ai/api/organizations，看能不能连上、是不是被 Cloudflare 的人机验证挡住、回答里有没有提到地区限制。"),
+    (("auth",), "登录 / 续期地址", "measured", "service",
+     "不带任何凭据请求两个续登录的地址（platform.claude.com 和 console.anthropic.com 的 /v1/oauth/token），只看连不连得上、有没有被拦，不会真的去续登录。"),
+    (("tls", "tls_intercept"), "HTTPS 证书", "measured", "service",
+     "看连 Claude 服务时拿到的 HTTPS 证书是谁签发的：不是公共证书机构签的，说明网络里有设备在解密 HTTPS（公司安全网关、杀毒软件、抓包工具）。证书校验失败也在这里报。"),
+    (("status",), "官方状态页", "official", "env",
+     "读 Anthropic 的状态页（status.claude.com），只看 Claude Code、API、claude.ai、Console 这几个组件和还没解决的事件。这是 Anthropic 那边的状况，只提醒不扣分。"),
+    (("env_stale", "env_failed"), "检测时间", "measured", "live",
+     "上面这些结果超过一小时没更新、或者最近一次检测没连上时在这里说明，不扣分。"),
+)
+
+
 def risk_rules():
-    """给人看的扣分规则：{"rules": [{"points", "text"}]（扣得多的在前，同分按表里的顺序）, "notices": [只提醒不扣分的]}。"""
+    """给人看的扣分规则：{"rules": [{"points", "text"}]（扣得多的在前，同分按表里的顺序）, "notices": [只提醒不扣分的],
+    "methods": [{"kinds", "name", "basis", "when", "how"}]（每种检查怎么测的，RISK_METHODS）}。"""
     rules = [{"points": RISK_WEIGHTS[(k, level)], "text": text} for k, level, text in RISK_RULES if RISK_WEIGHTS[(k, level)] > 0]
-    return {"rules": sorted(rules, key=lambda r: -r["points"]), "notices": list(RISK_NOTICES)}
+    return {"rules": sorted(rules, key=lambda r: -r["points"]), "notices": list(RISK_NOTICES),
+            "methods": [{"kinds": list(k), "name": n, "basis": b, "when": w, "how": h} for k, n, b, w, h in RISK_METHODS]}
 
 
 # 服务检测发现的这些问题记进 data["service_status"]，界面顶部的环境卡也列出来（一小时内，或者后台检测证明已经好了为止）

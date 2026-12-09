@@ -8962,6 +8962,23 @@ class SharedFixtureTest(unittest.TestCase):
             self.assertEqual(self.cam.risk_points(r), 0, r)
         # 每个会扣分的 (kind, level) 都有一句给人看的说法，没有多出来的
         self.assertEqual({k for k, v in self.cam.RISK_WEIGHTS.items() if v > 0}, {(r["kind"], r["level"]) for r in fx["rules"]})
+        # 每种检查怎么测的：两个版本同一份；一种提醒只归一条，名字不重复，依据和时间只有这几种写法
+        self.assertEqual(got["methods"], fx["methods"])
+        kinds = [k for m in got["methods"] for k in m["kinds"]]
+        self.assertEqual(len(kinds), len(set(kinds)))
+        self.assertEqual(len({m["name"] for m in got["methods"]}), len(got["methods"]))
+        self.assertTrue(all(m["basis"] in ("official", "measured", "judgement") and m["when"] in ("exit", "env", "live", "service")
+                            and m["kinds"] and m["how"] for m in got["methods"]))
+        # 说明里写死的几个数和代码里实际用的对得上，改了门槛不会忘了改说明
+        how = {k: m["how"] for m in got["methods"] for k in m["kinds"]}
+        cam = self.cam
+        self.assertIn(f"{cam.REGION_CHANGE_HOURS} 小时", how["region_change"])
+        self.assertIn(f"{cam.ACCOUNT_REGION_DAYS} 天", how["account_regions"])
+        self.assertIn(f"{cam.CLOCK_SKEW_WARN // 60} 分钟", how["clock"])
+        self.assertIn(f"{cam.HISTORY_SCAN_BYTES >> 20} MB", how["history_key"])
+        self.assertIn(f"{cam.TRACE_HEDGE_SECS} 秒", how["region"])
+        self.assertIn(f"{cam.SERVICE_DNS_SECS} 秒", how["dns"])
+        self.assertIn(cam.REGIONS_CHECKED, how["region"])
 
     def test_risk_log(self):
         """环境评分：每条扣几分、分数变了记一笔、界面上的“分数变化”。"""

@@ -246,13 +246,14 @@ export interface RiskChange {
   exit_note: string; // 这两次之间出口换了的那一句，没换是空的
 }
 
-/** 一种检查怎么测的：管哪几种提醒、怎么测、判断的依据（官方写明的 / 本机实测的 / 经验判断）、什么时候测（环境检测时 / 每次现看） */
+/** 一种检查怎么测的：管哪几种提醒、怎么测、判断的依据（对着 Anthropic 公布的东西 / 本机实测 / 经验判断）、
+ *  什么时候测（exit 跟着出口检测 / env 环境检测时读本机 / live 每次现算 / service 点“重新检测”时才测） */
 export interface RiskMethod {
   kinds: string[];
   name: string;
   how: string;
   basis: "official" | "measured" | "judgement";
-  when: "env" | "live";
+  when: "exit" | "env" | "live" | "service";
 }
 
 export interface RiskRules {
@@ -308,6 +309,7 @@ export interface RegionInfo {
   reg_loc_name?: string | null;
   status: "supported" | "unsupported" | "unknown" | null; // null = 还没检测过
   checked_at: string | null;
+  env_at?: string | null; // 本机设置上一次是什么时候读的（出口没查到的那几次也会读）
   message: string;
   advice: string;
   warp?: boolean; // 请求经过了 Cloudflare WARP / Zero Trust

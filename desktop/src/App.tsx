@@ -67,12 +67,26 @@ function RiskLines({ it }: { it: ServiceCheckItem }) {
 }
 
 /** 评分卡每一行的“怎么测的”（state.risk_rules.methods，后台给的同一张表）：这一行管的几种检查各一条 */
-const BASIS: Record<string, [string, string]> = { official: ["官方依据", "c-ok"], measured: ["本机实测", ""], judgement: ["经验判断", "st-warn"] };
+const BASIS: Record<string, [string, string, string]> = {
+  official: ["官方依据", "c-ok", "对着 Anthropic 自己公布的东西判断"],
+  measured: ["本机实测", "", "本机实测到的事实"],
+  judgement: ["经验判断", "b-judge", "Anthropic 没有公开说过这一条算不算，是 cam 觉得值得留意"],
+};
 function How({ kinds, state }: { kinds: string[]; state: State }) {
   const ms = (state.risk_rules?.methods ?? []).filter((m) => m.kinds.some((k) => kinds.includes(k)));
   if (!ms.length) return null;
-  const at = state.region?.checked_at;
-  const when: Record<string, string> = { env: at ? `上次环境检测时测的（${ago(at)}）` : "环境检测时测", live: "每次刷新面板时现看" };
+  // 什么时候测的：出口那几项跟着出口检测（checked_at），本机设置是环境检测时读的（env_at：出口没查到的那几次也会读），
+  // 账号这类每次现算，Claude 服务那几项点“重新检测”才测
+  const reg = state.region;
+  const last = (at?: string | null) => (at ? `，上次是 ${ago(at)}` : "");
+  const when: Record<string, string> = {
+    exit: `后台每隔几分钟查一次出口时一起测${last(reg?.checked_at)}`,
+    env: `后台每隔几分钟做环境检测时读一遍本机${last(reg?.env_at || reg?.checked_at)}`,
+    live: "每次打开、刷新面板时现算",
+    service: "点“重新检测”时才测，查出的问题在这里留一小时",
+  };
+  // 这一行的几条都是同一个时候测的：时间只在最下面写一次；不一样才每条各写各的
+  const same = ms.every((m) => m.when === ms[0].when);
   return (
     <details className="how">
       <summary>怎么测的</summary>
@@ -81,12 +95,22 @@ function How({ kinds, state }: { kinds: string[]; state: State }) {
           <li key={m.name}>
             <span className="hd">
               <b>{m.name}</b>
-              {BASIS[m.basis] && <span className={`chip ${BASIS[m.basis][1]}`}>{BASIS[m.basis][0]}</span>}
+              {BASIS[m.basis] && (
+                <span className={`chip ${BASIS[m.basis][1]}`} title={BASIS[m.basis][2]}>
+                  {BASIS[m.basis][0]}
+                </span>
+              )}
             </span>
             {m.how}
-            <span className="w">{when[m.when] ?? ""}</span>
+            {!same && <span className="w">{when[m.when] ?? ""}</span>}
           </li>
         ))}
+        {same && (
+          <li className="w">
+            {ms.length > 1 ? "这几项都是" : ""}
+            {when[ms[0].when] ?? ""}
+          </li>
+        )}
       </ul>
     </details>
   );

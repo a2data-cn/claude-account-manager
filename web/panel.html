@@ -515,7 +515,9 @@ details.src[open] summary::before { content: "▾"; }
 .how ul { list-style: none; margin: 6px 0 4px; padding: 8px 10px; display: grid; gap: 8px; background: var(--paper); border: 1px solid var(--track); border-radius: 8px; line-height: 1.55; overflow-wrap: anywhere; }
 .how .hd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 1px; }
 .how .hd b { color: var(--ink); font-weight: 600; }
-.how .w { display: block; opacity: .85; }
+.how .w { display: block; opacity: .8; }
+.how li.w { border-top: 1px solid var(--track); padding-top: 6px; }
+.chip.b-judge { background: var(--violet-soft); color: var(--violet); border-color: transparent; }
 .kv .bad { color: var(--hot); font-weight: 600; }
 .kv .chip { vertical-align: 1px; margin-left: 4px; }
 .flag { font-size: 15px; margin-right: 5px; }
@@ -2363,8 +2365,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <div class="score-log">${list}${fold}<p class="hint">${note}</p></div></div>`;
   }
   // 每一行“怎么测的”（state.risk_rules.methods，后台给的同一张表）：这一行管的几种检查各一条，写怎么测、
-  // 判断的依据是官方写明的 / 本机实测的 / 经验判断，什么时候测的。折叠着，展开状态在页面定时重画时保持
-  const BASIS = { official: ["官方依据", "c-ok"], measured: ["本机实测", ""], judgement: ["经验判断", "st-warn"] };
+  // 判断的依据（对着 Anthropic 公布的东西 / 本机实测到的事实 / 经验判断），什么时候测的。折叠着，展开状态在页面定时重画时保持
+  const BASIS = { official: ["官方依据", "c-ok", "对着 Anthropic 自己公布的东西判断"], measured: ["本机实测", "", "本机实测到的事实"], judgement: ["经验判断", "b-judge", "Anthropic 没有公开说过这一条算不算，是 cam 觉得值得留意"] };
   const howOpen = new Set();
   document.addEventListener("toggle", (e) => {
     const t = e.target;
@@ -2373,11 +2375,20 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   function howHtml(key, kinds, st) {
     const ms = ((st.risk_rules || {}).methods || []).filter((m) => m.kinds.some((k) => kinds.includes(k)));
     if (!ms.length) return "";
-    const at = (st.region || {}).checked_at;
-    const when = { env: at ? `上次环境检测时测的（${ago(at)}）` : "环境检测时测", live: "每次刷新面板时现看" };
+    // 什么时候测的：出口那几项跟着出口检测（checked_at：上次查到出口的时间），本机设置是环境检测时读的（env_at：出口没查到的那几次也会读），
+    // 账号这类每次现算，Claude 服务那几项点“重新检测”才测
+    const reg = st.region || {}, last = (at) => at ? `，上次是 ${ago(at)}` : "";
+    const when = {
+      exit: `后台每隔几分钟查一次出口时一起测${last(reg.checked_at)}`,
+      env: `后台每隔几分钟做环境检测时读一遍本机${last(reg.env_at || reg.checked_at)}`,
+      live: "每次打开、刷新面板时现算",
+      service: "点“重新检测”时才测，查出的问题在这里留一小时",
+    };
+    // 这一行的几条都是同一个时候测的：时间只在最下面写一次；不一样才每条各写各的
+    const same = ms.every((m) => m.when === ms[0].when);
     return `<details class="how" data-row="${esc(key)}"${howOpen.has(key) ? " open" : ""}><summary>怎么测的</summary><ul>`
-      + ms.map((m) => { const b = BASIS[m.basis] || ["", ""]; return `<li><span class="hd"><b>${esc(m.name)}</b>${b[0] ? `<span class="chip ${b[1]}">${b[0]}</span>` : ""}</span>${esc(m.how)}<span class="w">${when[m.when] || ""}</span></li>`; }).join("")
-      + `</ul></details>`;
+      + ms.map((m) => { const b = BASIS[m.basis] || ["", "", ""]; return `<li><span class="hd"><b>${esc(m.name)}</b>${b[0] ? `<span class="chip ${b[1]}" title="${b[2]}">${b[0]}</span>` : ""}</span>${esc(m.how)}${same ? "" : `<span class="w">${when[m.when] || ""}</span>`}</li>`; }).join("")
+      + (same ? `<li class="w">${ms.length > 1 ? "这几项都是" : ""}${when[ms[0].when] || ""}</li>` : "") + `</ul></details>`;
   }
   function envRows(st) {
     const reg = st.region || {}, risks = st.risks || [];

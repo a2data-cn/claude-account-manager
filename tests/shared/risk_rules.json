@@ -448,5 +448,315 @@
       "kind": "cc_settings",
       "level": "info"
     }
+  ],
+  "methods_说明": "methods：每种检查怎么测的（评分卡每一行展开看），两个版本同一份。basis：official 对着 Anthropic 公布的东西 / measured 本机实测 / judgement 经验判断；when：exit 跟着出口检测 / env 环境检测时读本机 / live 每次现算 / service 点“重新检测”时才测。一种提醒只归一条。",
+  "methods": [
+    {
+      "kinds": [
+        "region",
+        "region_unknown"
+      ],
+      "name": "出口地区",
+      "how": "请求 claude.ai/cdn-cgi/trace，读回答里的 loc（Cloudflare 看到的出口国家）；2 秒没回应再问 www.cloudflare.com 的同一个地址。拿这个国家代码对 Anthropic 公布的支持国家 / 地区名单（anthropic.com/supported-countries；cam 里带的名单是 2026-10 对着官方页面核对的）。",
+      "basis": "official",
+      "when": "exit"
+    },
+    {
+      "kinds": [
+        "domain_region"
+      ],
+      "name": "各域名看到的出口",
+      "how": "用同样的办法分别问 api.anthropic.com 和 platform.claude.com（Claude Code 调接口、续登录用的域名），看它们看到的出口国家和上面是不是同一个。不一样就提醒；其中有落在支持名单之外的，扣得和“不支持的地区”一样多。",
+      "basis": "judgement",
+      "when": "exit"
+    },
+    {
+      "kinds": [
+        "region_mismatch"
+      ],
+      "name": "两个来源的国家对不上",
+      "how": "出口国家（Cloudflare 的 loc）和 IP 资料库给这个 IP 标的国家不一样时提醒。IP 资料库本身会有出入。",
+      "basis": "judgement",
+      "when": "exit"
+    },
+    {
+      "kinds": [
+        "ipv6_mismatch"
+      ],
+      "name": "IPv4 / IPv6 出口",
+      "how": "分别请求 1.1.1.1 和 Cloudflare 的 IPv6 地址（2606:4700:4700::1111）的 /cdn-cgi/trace，两边都问到、国家不一样时提醒。关掉外部 IP 查询时不测。",
+      "basis": "judgement",
+      "when": "exit"
+    },
+    {
+      "kinds": [
+        "warp"
+      ],
+      "name": "WARP",
+      "how": "同一份 trace 回答里 warp 或 gateway 字段是开着的。只说明，不扣分。",
+      "basis": "measured",
+      "when": "exit"
+    },
+    {
+      "kinds": [
+        "isp",
+        "proxy_ip",
+        "tor_exit"
+      ],
+      "name": "IP 类型",
+      "how": "向第三方 IP 资料库问“我现在的出口是什么”：依次问 ipapi.is、ipinfo.io、Cloudflare，第一个答上来的算数；关掉外部 IP 查询时不问。机房、代理 / VPN、Tor 的标记是 ipapi.is 给的，而且要配了它的 key 才带（设置里选 ip-api 时由 ip-api.com 给机房、代理标记），cam 自己没有名单。没有标记时，运营商名字里有 Amazon、Alibaba、VPS 这类词按机房算。出口 IP 没变时一天内不重复问。这类标记会有错。",
+      "basis": "judgement",
+      "when": "exit"
+    },
+    {
+      "kinds": [
+        "ip_origin",
+        "ip_origin_unknown"
+      ],
+      "name": "IP 注册地",
+      "how": "这个 IP 登记在哪个国家：用 ipapi.is 给的 ASN 国家，它没给时查 rdap.org 的登记记录。和出口国家不一样时提醒；查不到只说明，不扣分。",
+      "basis": "judgement",
+      "when": "exit"
+    },
+    {
+      "kinds": [
+        "proxy",
+        "proxy_down"
+      ],
+      "name": "代理设置",
+      "how": "读 cam 自己进程里的 HTTPS_PROXY / ALL_PROXY / HTTP_PROXY 环境变量，加系统的代理设置（macOS scutil --proxy，Windows 注册表里的 Internet Settings，Linux gsettings）。设了只说明，不扣分。“代理连不上”是点“重新检测”时对设的代理端口试连一次。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "vpn"
+      ],
+      "name": "默认路由",
+      "how": "看系统默认路由走哪块网卡（Linux ip route，macOS route -n get default，Windows Get-NetRoute）：网卡名是 utun、tun、wg、tailscale 这类隧道名时提醒。只看默认路由，按规则分流的代理这里看不出来。",
+      "basis": "judgement",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "timezone"
+      ],
+      "name": "系统时区",
+      "how": "读系统时区（TZ 环境变量、/etc/localtime 指向哪个，Windows 用 tzutil），按系统自带的时区表查它属于哪些国家，出口国家不在里面就提醒。时区所属的国家在支持名单之外时扣得更多。",
+      "basis": "judgement",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "locale"
+      ],
+      "name": "系统语言 / 地区",
+      "how": "读系统的地区设置（macOS AppleLocale，Windows Get-Culture，Linux 的 LC_ALL / LANG），取里面的国家代码（zh_CN 取 CN），和出口国家不一样时提醒。",
+      "basis": "judgement",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "clock"
+      ],
+      "name": "系统时钟",
+      "how": "trace 回答里带着 Cloudflare 的时间，和本机时间差 2 分钟以上提醒。差值里含这次请求路上花的时间。",
+      "basis": "judgement",
+      "when": "exit"
+    },
+    {
+      "kinds": [
+        "dns"
+      ],
+      "name": "域名解析",
+      "how": "用系统的解析器解析 api.anthropic.com 和 claude.ai（最多等 5 秒）：解析不出来、网页也连不上算问题；解析到内网 / 保留地址只说明，不扣分。",
+      "basis": "measured",
+      "when": "service"
+    },
+    {
+      "kinds": [
+        "dns_servers",
+        "dns_resolver"
+      ],
+      "name": "DNS 服务器",
+      "how": "读系统配置的 DNS 服务器（Linux /etc/resolv.conf 和 resolvectl，macOS scutil --dns，Windows Get-DnsClientServerAddress），只读配置，不发探测。服务器在 cam 自带的常见公共 DNS 表里、那一家所在的国家和出口不一样时提醒，不扣分。",
+      "basis": "judgement",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "hosts"
+      ],
+      "name": "hosts 文件",
+      "how": "读 /etc/hosts（Windows 是 System32\\drivers\\etc\\hosts），里面有 anthropic.com、claude.ai、claude.com、claudeusercontent.com 或它们的子域名就提醒，不管指到哪个地址。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "wifi"
+      ],
+      "name": "Wi-Fi 加密",
+      "how": "问系统现在连着的 Wi-Fi 是什么加密（Linux nmcli，macOS system_profiler，Windows netsh wlan）：不要密码的开放网络和 WEP 提醒。有线、读不出来时不显示。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "http_tamper"
+      ],
+      "name": "没加密的网页有没有被改",
+      "how": "不走代理，直接请求一个没加密的测试地址 http://cp.cloudflare.com/generate_204，正常回的是空白的 204；回了别的就算中途被改动。关掉外部 IP 查询时不测。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "region_change"
+      ],
+      "name": "出口变化",
+      "how": "每次查到出口国家都和上一次记下的比，变了就记下时间，之后 24 小时内提醒。现在的出口在支持名单内只提醒不扣分，不在名单内才扣分。",
+      "basis": "judgement",
+      "when": "exit"
+    },
+    {
+      "kinds": [
+        "creds_perm",
+        "config_perm"
+      ],
+      "name": "凭据 / 配置文件的权限",
+      "how": "看 Claude Code 的凭据文件（.credentials.json）和 ~/.claude.json 的文件权限：这台电脑上别的用户也读得到时提醒。只看不改；Windows 不看，macOS 上登录存在钥匙串里时没有凭据文件。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "history_key"
+      ],
+      "name": "命令历史里的密钥",
+      "how": "读 bash、zsh、fish、PowerShell 的命令历史文件（每个只看最后 4 MB），数有几行长得像 Anthropic 的密钥（sk-ant- 开头）。只记文件名和行数，不保存密钥。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "perm_bypass"
+      ],
+      "name": "不问就执行",
+      "how": "看 Claude Code 的用户设置（settings.json、settings.local.json）和系统统一设置里 permissions.defaultMode 是不是 bypassPermissions。项目里的设置和启动参数不看。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "panel_lan",
+        "proxy_lan"
+      ],
+      "name": "对局域网开着的端口",
+      "how": "先找候选：桌面版设置里开了局域网访问的面板端口、带 --lan 的 cam serve、设在本机（127.0.0.1）的代理端口；再从本机的局域网地址去连，连得上就算对局域网开着。防火墙拦不拦这里看不出来。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "auto_run"
+      ],
+      "name": "钩子和 MCP",
+      "how": "数 Claude Code 设置里 command 类型的钩子（cam 自己装的不算）和 ~/.claude.json 里的 MCP 服务器。只列出来让你知道哪些会自动运行，不扣分。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "remote_app"
+      ],
+      "name": "远程控制软件",
+      "how": "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "cc_settings"
+      ],
+      "name": "Claude Code 的登录相关设置",
+      "how": "和 cam env fix 用的是同一套检查：Claude Code 设置、shell 配置、系统环境变量里指向第三方中转或带 API Key 的设置，claude-code-router，PATH 里多装的 claude。只有脚本版的后台查，不扣分。",
+      "basis": "measured",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "account_regions"
+      ],
+      "name": "当前账号用过的地区",
+      "how": "每次查到出口国家，就记在当时登录着的那个 Claude Code 账号名下；当前账号最近 7 天记到过不止一个国家时提醒。只看 cam 自己记的，不问 Anthropic。",
+      "basis": "judgement",
+      "when": "live"
+    },
+    {
+      "kinds": [
+        "accounts"
+      ],
+      "name": "账号数量",
+      "how": "数这里保存了几个 Claude Code 账号，2 个以上时说明一句，不扣分。",
+      "basis": "measured",
+      "when": "live"
+    },
+    {
+      "kinds": [
+        "api"
+      ],
+      "name": "API",
+      "how": "请求 api.anthropic.com：有当前登录就用它查一次账号资料，没有就不带登录请求用量接口，看回的状态码。连不上、403 或回答里提到地区限制算问题；429、5xx 是 Anthropic 那边的状况，只提醒不扣分。",
+      "basis": "measured",
+      "when": "service"
+    },
+    {
+      "kinds": [
+        "web"
+      ],
+      "name": "claude.ai 网页",
+      "how": "不带登录请求 claude.ai/api/organizations，看能不能连上、是不是被 Cloudflare 的人机验证挡住、回答里有没有提到地区限制。",
+      "basis": "measured",
+      "when": "service"
+    },
+    {
+      "kinds": [
+        "auth"
+      ],
+      "name": "登录 / 续期地址",
+      "how": "不带任何凭据请求两个续登录的地址（platform.claude.com 和 console.anthropic.com 的 /v1/oauth/token），只看连不连得上、有没有被拦，不会真的去续登录。",
+      "basis": "measured",
+      "when": "service"
+    },
+    {
+      "kinds": [
+        "tls",
+        "tls_intercept"
+      ],
+      "name": "HTTPS 证书",
+      "how": "看连 Claude 服务时拿到的 HTTPS 证书是谁签发的：不是公共证书机构签的，说明网络里有设备在解密 HTTPS（公司安全网关、杀毒软件、抓包工具）。证书校验失败也在这里报。",
+      "basis": "measured",
+      "when": "service"
+    },
+    {
+      "kinds": [
+        "status"
+      ],
+      "name": "官方状态页",
+      "how": "读 Anthropic 的状态页（status.claude.com），只看 Claude Code、API、claude.ai、Console 这几个组件和还没解决的事件。这是 Anthropic 那边的状况，只提醒不扣分。",
+      "basis": "official",
+      "when": "env"
+    },
+    {
+      "kinds": [
+        "env_stale",
+        "env_failed"
+      ],
+      "name": "检测时间",
+      "how": "上面这些结果超过一小时没更新、或者最近一次检测没连上时在这里说明，不扣分。",
+      "basis": "measured",
+      "when": "live"
+    }
   ]
 }
