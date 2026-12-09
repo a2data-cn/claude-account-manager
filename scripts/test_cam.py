@@ -6343,11 +6343,13 @@ foreach ($dark in @($false, $true)) {{
                         r = cam.claude_bin_check()
                         self.assertEqual((r["path_writable"], r["path_relative"]), ([cam.short_path(loose)], False))
                         os.chmod(loose, 0o755)
-                with mock.patch.dict(os.environ, {"CAM_HOME": os.path.join(tmp, "home2")}), \
+                # 后面两段也用自己拼的 PATH：这台电脑真实的 PATH 里可能就有谁都能写的目录（GitHub 的 Linux 机器上有好几个）
+                safe_path = os.pathsep.join([bindir, "/usr/bin"])
+                with mock.patch.dict(os.environ, {"CAM_HOME": os.path.join(tmp, "home2"), "PATH": safe_path}), \
                         mock.patch.object(cam, "claude_installs", return_value=[(link, exe, "npm")]):
                     self.assertIsNone(cam.claude_bin_check())  # npm 装的不查校验和
                 MockAnthropic.release_manifests = {}
-                with mock.patch.dict(os.environ, {"CAM_HOME": os.path.join(tmp, "home3")}), \
+                with mock.patch.dict(os.environ, {"CAM_HOME": os.path.join(tmp, "home3"), "PATH": safe_path}), \
                         mock.patch.object(cam, "claude_installs", return_value=[(link, exe, "原生")]):
                     self.assertIsNone(cam.claude_bin_check())  # 清单取不到：不乱报
             finally:
