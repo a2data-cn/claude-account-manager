@@ -408,7 +408,7 @@ button { font: inherit; color: inherit; }
       <div class="hint">切流式 / 经典会重写插件的启动脚本并重新打开 SwiftBar（几秒）。<a href="#" data-act="set-close">收起</a></div></div>`;
   }
   async function loadSettings() {
-    try { settings = await api("GET", "/api/menubar"); } catch (e) { settings = { installed: false, error: e.message }; }
+    try { settings = await api("GET", "/api/menubar", undefined, 15000); } catch (e) { settings = { installed: false, error: e.message }; }
     render();
   }
   let state = null, busy = false, msg = null, ask = null;  // ask：点了别的号、有会话在跑，等用户选怎么切
@@ -424,17 +424,21 @@ button { font: inherit; color: inherit; }
       <div class="chips">${sug.map((n) => `<button type="button" data-nick="${esc(n)}">${esc(n)}</button>`).join("")}</div>`;
   }
 
-  // ms：这么久没回应就放弃。只给定时读取的接口用：后端卡住、电脑睡醒后连接半断时，那一次请求不结束，后面的定时刷新就全被它挡住了
+  // ms：这么久没回应就放弃。定时读取的接口给得短：后端卡住、电脑睡醒后连接半断时，那一次请求不结束，后面的定时刷新就全被它挡住了。
+  // 点按钮做的事（切换、刷新、改设置）没给 ms，按 ACT_MS：以前不设上限，连接半断时按钮一直灰着，点什么都没反应
+  const ACT_MS = 120000;
   async function api(method, path, body, ms) {
-    const ctl = ms ? new AbortController() : null;
-    const timer = ctl && setTimeout(() => ctl.abort(), ms);
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), ms || ACT_MS);
     let res, data = null;
     try {
       res = await fetch(path, { method, headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body), signal: ctl ? ctl.signal : undefined });
+        body: body === undefined ? undefined : JSON.stringify(body), signal: ctl.signal });
       try { data = await res.json(); } catch (_) {}
     } catch (e) {
-      if (e && e.name === "AbortError") { const err = new Error("后端没有响应"); err.api = true; throw err; }
+      if (e && e.name === "AbortError") {  // 点按钮做的事等到上限：后端多半还在做，说清楚，稍后卡片照后端的实际情况更新
+        const err = new Error(ms ? "后端没有响应" : `等了 ${ACT_MS / 60000} 分钟后端还没回应，可能还在做，稍后卡片会自己更新`); err.api = true; err.slow = true; throw err;
+      }
       const err = new Error("连不上后端"); err.net = true; throw err;  // 没连上（没在跑，或者正在用新代码重启）：不显示浏览器的英文报错
     } finally { clearTimeout(timer); }
     if (!res.ok) { const err = new Error((data && data.error) || ("HTTP " + res.status)); err.api = true; throw err; }
@@ -882,7 +886,12 @@ button { font: inherit; color: inherit; }
     const tip = `本机 Claude Code 今天的记录：${r.messages} 条消息 · ${r.sessions} 个会话 · 输出 ${wan(r.output)} · 缓存读取 ${wan(r.cache_read)} tokens\n金额按 API 价折算，订阅不按这个收费`;
     return `<span class="td" title="${esc(tip)}"><span>今天本机 <b>${wan(tok)}</b> tokens</span><span>缓存命中 <b>${hit === null ? "–" : hit + "%"}</b></span><span>折算 <b>${usd(r.cost_usd || 0)}</b></span></span>`;
   }
+  // 画不出来不往外抛：调用的地方有三十多处，好些在定时器里、请求回来之后，抛出去没人接——卡片停在半截，
+  // 按钮还可能一直灰着（run 里先 busy = true 再画）。出错交给 showFail：先退回最基本的样子，还不行才整块换成一句话
   function render() {
+    try { draw(); } catch (e) { showFail(e); }
+  }
+  function draw() {
     if (!state) return;
     if (renaming && $(".rn")) { syncMsg(); applyBusy(); return; }  // 改名表单开着时不重画（会丢输入），只更新按钮状态和提示
     const accs = state.accounts || [];
@@ -971,12 +980,14 @@ button { font: inherit; color: inherit; }
     return loading;
   }
   // 读不出来、画不出来时整块换成一句话。分清是谁的问题：连不上（cam serve 没在跑、正在重启）、后端答了个错、
-  // 还是这个页面自己的脚本出错。最后一种和 cam serve 无关：先把设置页收起来再画一次（出过“设置”一打开就报错、
-  // 卡片常驻所以一直卡在那一页的事），还不行就给“重新加载”
+  // 还是这个页面自己的脚本出错。最后一种和 cam serve 无关：先退回最基本的样子再画一次——收起设置页、回到“额度”页签
+  // （出过“设置”一打开就报错、卡片常驻所以一直卡在那一页的事），账号卡和切换照常用；还不行就给“重新加载”
   function showFail(e) {
-    if (!e.net && !e.api && showSettings) {
-      showSettings = false;
-      try { say("设置页打不开：" + e.message, "bad"); return; } catch (_) {}  // say 里会重画
+    if (!e.net && !e.api && (showSettings || mtab !== "quota" || renaming)) {
+      const what = showSettings ? "设置页" : renaming ? "改名" : `“${(MTABS.find(([v]) => v === mtab) || [])[1] || mtab}”页`;
+      showSettings = false; renaming = null;
+      if (mtab !== "quota") { mtab = "quota"; lsPut("cam-mini-tab", mtab); }
+      return say(`${what}打不开：${e.message}`, "bad");  // say 里会重画；这次再画不出来就走下面
     }
     $("#main").innerHTML = e.net ? `<div class="tile glass empty">连不上后端<br>确认 cam serve 还在运行</div>`
       : e.api ? `<div class="tile glass empty">后端报错：${esc(e.message)}<br><a href="#" data-act="reload">重新加载</a></div>`
@@ -990,7 +1001,7 @@ button { font: inherit; color: inherit; }
   async function run(fn) {
     if (busy) return;
     busy = true; render();
-    try { await fn(); } catch (e) { say(e.message, "bad"); }
+    try { await fn(); } catch (e) { say(e.message, "bad"); if (e.slow) { loadedAt = 0; setTimeout(load, 3000); } }
     finally { busy = false; render(); }
   }
   async function switchTo(id, mode) {
@@ -1069,11 +1080,7 @@ button { font: inherit; color: inherit; }
     if (act === "pend-now" && state.pending_switch) run(() => switchTo(state.pending_switch.account, "now"));
     if (act === "pend-cancel") run(async () => { state = await api("DELETE", "/api/pending-switch"); say("已取消", "wait"); });
     if (act === "reload") { ev.preventDefault(); location.reload(); return; }
-    if (act === "settings") {
-      showSettings = !showSettings;
-      try { render(); } catch (e) { showFail(e); return; }  // 设置页画不出来：收起来、说一声，不让卡片卡死
-      if (showSettings) loadSettings();
-    }
+    if (act === "settings") { showSettings = !showSettings; render(); if (showSettings) loadSettings(); }  // 设置页画不出来：render 里会收起来、说一声
     if (act === "set-close") { ev.preventDefault(); showSettings = false; render(); }
     if (act === "rename") { renaming = btn.dataset.id; render(); const i = $(".rn input"); if (i) { i.focus(); i.select(); } }
     if (act === "rn-cancel") { renaming = null; render(); }
@@ -1116,6 +1123,10 @@ button { font: inherit; color: inherit; }
       say("已修改");
     });
   });
+  // 没人接住的错（点按钮的处理里、定时器里）：以前只是“点了没反应”，现在卡片底下写出来，截图就能看到是哪句
+  const oops = (err) => { try { say("卡片出错了：" + ((err && err.message) || err || "原因不明"), "bad"); } catch (_) {} };
+  window.addEventListener("error", (ev) => oops(ev.error || ev.message));
+  window.addEventListener("unhandledrejection", (ev) => oops(ev.reason));
   load().then(() => { loadPace(); loadUsage(); loadToday(); });  // 先把账号和额度画出来，再要节奏线的点和本机记录（用量、额度页签开着时）
   loadSettings();  // “切换前确认”开关点卡片时就要用，一开始就读（设置页没打开时 render 不画它）
   setInterval(() => { if (!document.hidden) load(); }, 30000);  // 弹窗可能一直留着（SwiftBar 默认复用 webview），定时刷新
