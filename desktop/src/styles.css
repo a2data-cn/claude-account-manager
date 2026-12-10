@@ -829,7 +829,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 12px; }
 .dlg-acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
 .dlg-acts .danger { margin-right: auto; color: var(--hot); }
-.dlg-acts.wrap { flex-wrap: wrap; }
+.dlg-acts.wrap { flex-wrap: wrap; max-width: none; margin: 6px 0 0; padding: 0; }  /* 别沾上整页的 .wrap（它带 40px 的下边距，按钮下面会空一大块） */
 .dlg-text { margin: 0 0 14px; font-size: 13.5px; line-height: 1.6; }
 .btn.danger-fill { background: var(--hot); border-color: var(--hot); color: var(--on-hot); }
 .btn.danger-fill:hover { opacity: .9; }
@@ -841,6 +841,29 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 .rm-note { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--warn-soft); font-size: 13px; line-height: 1.6; }  /* 移除当前登录的号：先退出登录，说明会发生什么 */
 .rm-diag { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 8px; }  /* 出过事的号：移除前先导一份诊断 */
 .rm-diag span { color: var(--muted); overflow-wrap: anywhere; }
+/* 写申诉：勾用途和实际情况，下面两格英文当场写好，每段带中文意思 */
+#dlg-appeal { width: min(660px, calc(100vw - 24px)); }
+#dlg-appeal .dlg-text { max-height: min(66vh, 620px); overflow-y: auto; padding-right: 4px; }
+.ap-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 10px 0; }
+.ap-group b { flex-basis: 100%; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.ap-opt { display: inline-flex; align-items: center; gap: 6px; }
+.ap-group input.ctl { flex: 1 1 100%; }
+.ap-field { margin-top: 14px; }
+.ap-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 6px; }
+.ap-head span { color: var(--muted); flex: 1 1 9em; }
+.ap-field textarea { display: block; width: 100%; box-sizing: border-box; border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius-sm);
+  padding: 8px 10px; font: inherit; line-height: 1.55; resize: vertical; }
+.ap-zh { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
+#dlg-appeal .dlg-acts { flex-wrap: wrap; }
+/* 卸载桌面版：先列出要动什么，确认了才动 */
+#dlg-desk { width: min(580px, calc(100vw - 24px)); }
+#dlg-desk .dlg-text { max-height: min(64vh, 600px); overflow-y: auto; padding-right: 4px; }
+#dlg-desk .rm-list { margin-bottom: 12px; }
+#dlg-desk .rm-list li { overflow-wrap: anywhere; }
+#dlg-desk .check { align-items: flex-start; margin: 8px 0 0; }
+#dlg-desk .check input { margin-top: 3px; }
+#dlg-desk a { color: var(--accent); text-underline-offset: 2px; }
+#dlg-appeal .steps { margin: 14px 0 0; padding-left: 1.5em; display: grid; gap: 4px; line-height: 1.55; }
 
 .toast {
   position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);

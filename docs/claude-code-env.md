@@ -2,7 +2,7 @@
 
 [← 回到 README](../README.md) · [全部命令](commands.md)
 
-这一页讲：用 cam 安装、卸载、重装这台电脑上的 Claude Code，清理缓存，以及一键清理第三方中转、API Key 这类设置。升级 Claude Code 见 [更新](install.md#更新) 里的“Claude Code 本身”。
+这一页讲：用 cam 安装、卸载、重装这台电脑上的 Claude Code，清理缓存，一键清理第三方中转、API Key 这类设置，以及卸载、清理之后查还剩什么（残留检查）。升级 Claude Code 见 [更新](install.md#更新) 里的“Claude Code 本身”。
 
 所有会改东西的命令默认只列出来，确认了才做。下面每组命令放在一个代码块里方便对照；要单独复制其中一条，看 [命令速查 · Claude Code 本身](commands.md#claude-code-本身)。
 
@@ -13,9 +13,51 @@ cam env uninstall          # 卸载本机的 Claude Code：先列出每一份（
 cam env uninstall --reinstall   # 卸完再用官方安装器装一份（不依赖 Node.js；npm、Node 出问题时用这个）
 ```
 
-- 官方安装器装的：删掉 `~/.local/bin/claude` 和 `~/.local/share/claude`（Windows 上是 `%USERPROFILE%\.local\bin\claude.exe` 和 `%USERPROFILE%\.local\share\claude`）；npm 装的：用 `npm uninstall -g --prefix <那一份的目录>` 指明是哪一份；Homebrew 装的：`brew uninstall --cask claude-code`；第三方包装和看不出怎么装的不替你卸，说在哪
+- 官方安装器装的：删掉 `~/.local/bin/claude` 和 `~/.local/share/claude`（Windows 上是 `%USERPROFILE%\.local\bin\claude.exe` 和 `%USERPROFILE%\.local\share\claude`），连安装器另外留下的两个小文件夹 `~/.local/state/claude`（版本锁）、`~/.cache/claude`（下载新版本用的）一起删（官方的卸载说明没提这两个；里面有别的东西时不动）；程序已经不在了（手动删过、卸到一半）、这几个文件夹还留着的，也列出来、能卸；npm 装的：用 `npm uninstall -g --prefix <那一份的目录>` 指明是哪一份；Homebrew 装的：`brew uninstall --cask claude-code`；第三方包装和看不出怎么装的不替你卸，说在哪
 - 有 `claude` 在运行时不卸（`--force` 照做）。管理面板环境页的“Claude Code 版本”卡片上也有“卸载…”“重新安装（官方）”（没装时是“安装”），点了先列出来再确认
 - 环境页最下面有“常用命令”折叠栏：cam 和 Claude Code 的安装、升级、卸载、清理命令，还有一组 Anthropic 官方的写法（不经过 cam：`curl -fsSL https://claude.ai/install.sh | bash` / Windows 的 `irm https://claude.ai/install.ps1 | iex`、npm、Homebrew、`claude update`、`claude doctor`），按这台电脑的系统给，点一下就复制
+
+## 残留检查
+
+```bash
+cam env leftovers          # 卸载、彻底清理之后，这台电脑上还剩什么和 Claude 有关的；只看，不改任何东西
+cam env leftovers --json   # 给脚本用（只有路径和名字）
+```
+
+- 分三块列出来：
+  - cam 能清的，每条写着用哪条命令：还在的 Claude Code 程序（`cam env uninstall`）、配置 `~/.claude` 和 `~/.claude.json`（`cam env clean --purge --apply`）、macOS 钥匙串里的登录、还没清的中转 / API Key 设置（`cam env fix --all`）、彻底清理留下的备份（`cam env clean --drop-backups --apply`）；macOS 和 Windows 上还有 Claude 桌面版的程序和数据（`cam desktop uninstall`，见下面“卸载 Claude 桌面版”）、卸载桌面版时搬走的数据备份
+  - 要你自己删的，cam 只列出来、不动：编辑器里的 Claude Code 插件（VS Code、Cursor、Windsurf 这一类和 JetBrains 的；插件还装着的话 `~/.claude` 会被它重新建出来）、cam 卸不了的那部分 Claude 桌面版（Linux 上的、看不出怎么装的，和它别处的数据）、macOS 钥匙串里的 `Claude Safe Storage`、Windows 注册表里的 `claude://` 链接关联、Windows 服务 `CoworkVMService`（桌面版的 Cowork 功能装的，cam 不动系统服务）、一键清理不管的那些名字带 ANTHROPIC / CLAUDE 的环境变量（Windows 用户和系统的）、shell / PowerShell 配置文件里还提到 claude / anthropic 的行（别名这类）、Windows 凭据管理器里名字带 claude / anthropic 的条目、不是官方装的 claude
+  - 没查的：浏览器里 claude.ai、claude.com、anthropic.com 的网站数据（Chrome 打开 `chrome://settings/content/all`、Edge 打开 `edge://settings/content/all` 搜 claude 和 anthropic 删掉；Safari 在 设置 → 隐私 → 管理网站数据），各个项目文件夹里的 `.claude/`、`CLAUDE.md`、`.mcp.json`（写在项目里的设置，跟着项目走）
+- 只给路径和名字：配置文件里那一行写的什么、环境变量的值都不显示（里面可能有密钥）
+- cam 自己保存的账号登录（`~/.claude-accounts`）是 cam 的数据，不算残留，最后提一句有几个号；不想留某个号用 `cam rm 名字 --logout`
+- 卸载、清理只动这台电脑：账号和聊天记录在 Anthropic 的服务器上，不受影响
+- 管理面板环境页：“Claude Code 版本”卡片上（“卸载…”旁边）、一键清理卡片上（“彻底清理…”旁边）、彻底清理刚做完的那张卡上都有“残留检查”按钮，结果列在下面一张卡里；查到桌面版还装着（或者它的数据还在）时，卡片下面多一个“卸载桌面版…”
+
+## 卸载 Claude 桌面版
+
+```bash
+cam desktop uninstall                  # 先列出要动什么，确认了才卸；Claude Code 命令行不动
+cam desktop uninstall --keep-data      # 只卸程序，数据和缓存都不动
+cam desktop uninstall --undo           # 把最近一次搬走的数据搬回原处（程序要自己重装）
+cam desktop uninstall --drop-backups   # 把搬走的数据备份删掉，删了搬不回来
+```
+
+- 只在 macOS 和 Windows 上做（Linux 上没有官方的桌面版，只列出来）。面板上是残留检查卡片下面的“卸载桌面版…”，点开先看清单，再点“卸载桌面版”
+- 步骤：
+  1. 退出桌面版（退不掉就停，什么都不动）
+  2. 数据整个搬到 cam 的 `env-backups/<时间>-desktop/`：登录、MCP 配置 `claude_desktop_config.json`、对话缓存。macOS 是 `~/Library/Application Support/Claude`；Windows 是 `%APPDATA%\Claude`，商店版的在 `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude`
+  3. 卸程序：macOS 删 `Claude.app`；Windows 上老的安装器装的（`%LOCALAPPDATA%\AnthropicClaude`）跑它自己的 `Update.exe --uninstall -s`，商店包用 `Remove-AppxPackage`（只卸当前用户的这一份）；看不出怎么装的不替你卸，告诉你到“设置 → 应用”里卸
+  4. 程序没卸成：把第 2 步搬走的数据放回原处，桌面版还能照常用，并写明没成的原因
+  5. 卸成了：macOS 上再删缓存、日志、偏好设置（`~/Library/Caches`、`Logs`、`Preferences` 里它的那几样，能再生）
+- 不动的：
+  - cam 给各账号单独开的桌面版配置（`~/.claude-accounts/desktop-profiles`），是 cam 的数据，重装桌面版后还能接着用
+  - macOS 钥匙串里的 `Claude Safe Storage`（桌面版给登录加密用的钥匙，cam 里各账号的桌面版登录可能靠它解密）。要连它一起删加 `--keychain`（面板的确认框里有一个勾），删了那些号可能要重新登录
+  - Windows 的系统服务和注册表：还在的话残留检查会列出来
+  - Claude Code 命令行和 `~/.claude`；账号和聊天记录（在 Anthropic 的服务器上）
+- cam 里用默认数据目录的桌面版账号：数据搬走后这个号还在 cam 里，但要重新登录（清单里会写是哪个号）
+- 卸完 cam 里不再有“桌面版正在用的号”，所以原来那个号也能移除了
+- `--undo` 只在原处没有东西时搬回去：重装后桌面版又建了一份的，不覆盖，备份留着
+- Windows 这部分是按别人整理的资料写的（商店包的名字、数据放哪），还没在真机上验过；每一步做完 cam 都回头看一眼还在不在，没卸掉的照实报
 
 ## 安装
 

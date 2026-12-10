@@ -270,6 +270,14 @@ cam doctor --offline
 cam diag 工作号 --out 诊断.md
 ```
 
+号被停用、想申诉时，把申诉表（claude.ai/restricted）两格的英文写好，带中文意思；只打印，不替你提交：
+
+```bash
+cam appeal 工作号 --purpose work --task code
+```
+
+`--purpose` 是用途（work 工作、study 学习、personal 个人项目、research 研究），`--task` 是主要做什么（code 写代码、docs 写文档、lookup 查资料、translate 翻译、data 分析数据，可以给几次），`--fact` 是符合实际才加的几句（only_me 只有我一个人用、travel 那段时间在外地、vpn 有时走公司网络或 VPN、policy 看过使用政策），`--note` 自己补一句。都不给时用途留空，自己填。
+
 给脚本用的两条（都不含密钥）：
 
 ```bash
@@ -370,6 +378,30 @@ cam env uninstall
 
 ```bash
 cam env uninstall --reinstall
+```
+
+卸载 Claude 桌面版（macOS、Windows；先列出要动什么，确认了才卸，Claude Code 命令行不动）。登录和 MCP 配置整个搬到 cam 的备份，程序没卸成会放回去：
+
+```bash
+cam desktop uninstall
+```
+
+只卸程序、数据不动加 `--keep-data`；macOS 上连钥匙串里的 `Claude Safe Storage` 一起删加 `--keychain`。把搬走的数据搬回原处：
+
+```bash
+cam desktop uninstall --undo
+```
+
+确定不要了，把搬走的数据备份删掉（删了搬不回来）：
+
+```bash
+cam desktop uninstall --drop-backups
+```
+
+残留检查：卸载、彻底清理之后，这台电脑上还剩什么和 Claude 有关的（只看，不改任何东西）：
+
+```bash
+cam env leftovers
 ```
 
 清理缓存，预演（列出将删除的缓存和大小，不改任何东西）：

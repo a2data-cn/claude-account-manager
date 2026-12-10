@@ -842,7 +842,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 12px; }
 .dlg-acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
 .dlg-acts .danger { margin-right: auto; color: var(--hot); }
-.dlg-acts.wrap { flex-wrap: wrap; }
+.dlg-acts.wrap { flex-wrap: wrap; max-width: none; margin: 6px 0 0; padding: 0; }  /* 别沾上整页的 .wrap（它带 40px 的下边距，按钮下面会空一大块） */
 .dlg-text { margin: 0 0 14px; font-size: 13.5px; line-height: 1.6; }
 .btn.danger-fill { background: var(--hot); border-color: var(--hot); color: var(--on-hot); }
 .btn.danger-fill:hover { opacity: .9; }
@@ -854,6 +854,29 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 .rm-note { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--warn-soft); font-size: 13px; line-height: 1.6; }  /* 移除当前登录的号：先退出登录，说明会发生什么 */
 .rm-diag { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 8px; }  /* 出过事的号：移除前先导一份诊断 */
 .rm-diag span { color: var(--muted); overflow-wrap: anywhere; }
+/* 写申诉：勾用途和实际情况，下面两格英文当场写好，每段带中文意思 */
+#dlg-appeal { width: min(660px, calc(100vw - 24px)); }
+#dlg-appeal .dlg-text { max-height: min(66vh, 620px); overflow-y: auto; padding-right: 4px; }
+.ap-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 10px 0; }
+.ap-group b { flex-basis: 100%; font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.ap-opt { display: inline-flex; align-items: center; gap: 6px; }
+.ap-group input.ctl { flex: 1 1 100%; }
+.ap-field { margin-top: 14px; }
+.ap-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 6px; }
+.ap-head span { color: var(--muted); flex: 1 1 9em; }
+.ap-field textarea { display: block; width: 100%; box-sizing: border-box; border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius-sm);
+  padding: 8px 10px; font: inherit; line-height: 1.55; resize: vertical; }
+.ap-zh { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
+#dlg-appeal .dlg-acts { flex-wrap: wrap; }
+/* 卸载桌面版：先列出要动什么，确认了才动 */
+#dlg-desk { width: min(580px, calc(100vw - 24px)); }
+#dlg-desk .dlg-text { max-height: min(64vh, 600px); overflow-y: auto; padding-right: 4px; }
+#dlg-desk .rm-list { margin-bottom: 12px; }
+#dlg-desk .rm-list li { overflow-wrap: anywhere; }
+#dlg-desk .check { align-items: flex-start; margin: 8px 0 0; }
+#dlg-desk .check input { margin-top: 3px; }
+#dlg-desk a { color: var(--accent); text-underline-offset: 2px; }
+#dlg-appeal .steps { margin: 14px 0 0; padding-left: 1.5em; display: grid; gap: 4px; line-height: 1.55; }
 
 .toast {
   position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
@@ -1250,6 +1273,28 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     <div class="dlg-acts">
       <button class="btn" value="cancel">取消</button>
       <button class="btn danger-fill" value="ok" id="rm-ok">移除</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-appeal">
+  <form method="dialog">
+    <h3 id="ap-title">写申诉</h3>
+    <div class="dlg-text" id="ap-body"></div>
+    <div class="dlg-acts">
+      <button class="btn" value="cancel">关闭</button>
+      <a class="btn primary" id="ap-open" href="https://claude.ai/restricted" target="_blank" rel="noopener noreferrer">打开申诉表 claude.ai/restricted</a>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-desk">
+  <form method="dialog">
+    <h3>卸载 Claude 桌面版</h3>
+    <div class="dlg-text" id="dk-body"></div>
+    <div class="dlg-acts">
+      <button class="btn" value="cancel" id="dk-cancel">取消</button>
+      <button class="btn danger-fill" type="button" id="dk-ok">卸载桌面版</button>
     </div>
   </form>
 </dialog>
@@ -1813,7 +1858,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     // 步骤里的“cam login 名字”换成这个号的真命令
     const issueTodo = (i) => !(i.steps || []).length ? `<span class="advice">${esc(i.advice)}</span>`
       : `<ol class="steps">${i.steps.map((t) => `<li>${esc(t.split("cam login 名字").join(mail(reloginCmd(a))))}</li>`).join("")}</ol>`
-        + `<span class="issue-links"><a href="${APPEAL_URL}" target="_blank" rel="noopener noreferrer">打开申诉页 claude.ai/restricted</a><a href="${APPEAL_DOC_URL}" target="_blank" rel="noopener noreferrer">Anthropic 的说明（英文）</a></span>`;
+        + `<span class="issue-links"><a href="${APPEAL_URL}" target="_blank" rel="noopener noreferrer">打开申诉页 claude.ai/restricted</a><a href="${APPEAL_DOC_URL}" target="_blank" rel="noopener noreferrer">Anthropic 的说明（英文）</a></span>`
+        + (state.backend === "python" ? `<span class="issue-links"><button class="btn" type="button" data-act="appeal" data-id="${esc(a.id)}" title="把申诉表里两格的英文写好（带中文意思），你看过再贴进去；cam 不替你提交">写申诉…</button></span>` : "");
     const issues = (h.issues || []).map((i) => `<li class="issue ${esc(i.level)}"><b>${esc(i.text)}</b>${issueTodo(i)}${i.detail ? `<span class="raw">${esc(i.detail)}</span>` : ""}</li>`).join("");
     const acts = [];
     if (a.kind === "claude_code" && !a.is_active) acts.push(`<button class="btn primary" data-act="switch" data-id="${esc(a.id)}">切换到这个账号</button>`);
@@ -1982,6 +2028,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   let purgeDrop = false, purgeNoBackup = false;
   // 有 claude 还开着（或者没查出来）时“确认彻底清理”点不了：写清楚是哪几个，隔几秒自己重新查；purgeForce：没查出来、人说已经都退了
   let purgeForce = false, purgeChecking = false, purgeQuitLeft = false, purgeRunTimer = null, purgeRunPoll = 0;
+  // 残留检查（GET /api/env-leftovers，只有脚本版有）：卸载、彻底清理之后这台电脑上还剩什么和 Claude 有关的，只看不改
+  let leftovers = null, leftBusy = false;
+  const LEFT_TIP = "卸载、彻底清理之后用：看看这台电脑上还剩什么和 Claude 有关的（程序、配置、登录、中转设置、编辑器插件、桌面版…）。只看，不改任何东西。";
+  const leftBtn = (label) => `<button class="btn quiet" data-act="env-fix-left" title="${LEFT_TIP}"${leftBusy ? " disabled" : ""}>${leftBusy ? "正在查…" : label}</button>`;
   let purgeDoing = "";  // purgeBusy 时正在做的是哪一件："purge" 搬配置 / "restore" 放回去 / "quit" 结束 claude / "drop" 删备份：哪个按钮上写“正在…”
   // Claude Code 版本（GET /api/claude-version，只有脚本版有）：环境页一张卡片，有新版本时账号页顶上也提示一句
   let ccVer = null, ccVerBusy = false, cmdsOpen = false, ccBlocked = null, ccPoll = 0;  // ccBlocked：Windows 上点“升级”时有别的 Claude Code 在跑（列出来，给“关掉后自动升级”）  // cmdsOpen：“常用命令”展开着没有（页面定时重画时保持）
@@ -1989,7 +2039,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   const ENV_FIX_TIP = "查本机 Claude Code 里第三方中转、API Key 这类设置（settings.json、托管设置、环境变量（Windows 的用户和系统的）、shell / PowerShell 配置文件）、多装的几份、旧版本和缓存，先列出来给你看，确认了才改。改之前都备份，能撤销。";
   const CHECKUP_TIP = "逐项检查每个账号的登录还能不能续（不在用的号快过期了会替它续一次，当前登录不碰）、到期日和用量，Claude 服务和官方状态页，本机 Claude Code 的版本和正在运行的会话，cam 的后台任务、更新和文件校验，装了的话还有聊天机器人。要等十几秒。";
   function envButton(label) {
-    const fold = (envChecks || checkup || envFix || envFixRes) && !envChecking && !checkupBusy ? `<button class="btn quiet" data-act="env-fold">收起</button>` : "";
+    const fold = (envChecks || checkup || envFix || envFixRes || leftovers) && !envChecking && !checkupBusy ? `<button class="btn quiet" data-act="env-fold">收起</button>` : "";
     const full = checkupAvail ? `<button class="btn" data-act="checkup" title="${CHECKUP_TIP}"${checkupBusy ? " disabled" : ""}>${checkupBusy ? "体检中，要等十几秒…" : "全面体检"}</button>` : "";
     const fix = envFixAvail ? `<button class="btn" data-act="env-fix" title="${ENV_FIX_TIP}"${envFixBusy ? " disabled" : ""}>${envFixBusy && !envFix ? "正在查…" : "一键清理"}</button>` : "";
     // 两个官方链接：claude.ai 和官方状态页（服务出问题时先看这里），在当前浏览器新开一页
@@ -2024,12 +2074,12 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // 清理做完后的“每一步用了多久”一行放在清理那张卡上面；“确认清理”“彻底清理”正在做时的进度卡也放这
   // （点的时候人就在这张卡上，放页面顶上看不到）。查清单的进度卡在页面顶上：按钮在那
   const fixKept = () => envProg && envProgAt === "result" ? progHtml() : !envProg && envProgKept && envProgKept.kind === "fix" ? progKeptHtml() : "";
-  const envChecksHtml = () => fixKept() + envFixHtml() + ((checkup || envChecks) && !(envProgKept && envProgKept.kind === "fix") ? progKeptHtml() : "") + (checkup ? `<div class="cards check-groups">${renderCheckup(checkup)}</div>`
+  const envChecksHtml = () => fixKept() + envFixHtml() + leftoversHtml() + ((checkup || envChecks) && !(envProgKept && envProgKept.kind === "fix") ? progKeptHtml() : "") + (checkup ? `<div class="cards check-groups">${renderCheckup(checkup)}</div>`
     : envChecks ? `<div class="cards check-groups">${renderChecks(envChecks)}</div>` : "");
   // 一键清理的卡：能一键改的、官方支持的用法（勾上才改）、要自己处理的；改完换成结果
   function envFixHtml() {
     if (!envFix && !envFixRes) return purgeRes ? `<div class="cards check-groups"><div class="panel ecard wide"><h3>彻底清理</h3>${purgeHtml()}
-      <div class="sec-acts">${purgeRes.backup && !purgeRes.restored ? `<button class="btn quiet" data-act="purge-restore"${purgeBusy ? " disabled" : ""} title="把刚才移走的配置放回去；清理后新生成的那份改名留着">${purgeDoing === "restore" ? "正在恢复…" : "恢复彻底清理前的样子"}</button>` : ""}<button class="btn quiet" data-act="purge-done"${purgeBusy ? " disabled" : ""}>收起</button></div></div></div>` : "";
+      <div class="sec-acts">${purgeRes.backup && !purgeRes.restored ? `<button class="btn quiet" data-act="purge-restore"${purgeBusy ? " disabled" : ""} title="把刚才移走的配置放回去；清理后新生成的那份改名留着">${purgeDoing === "restore" ? "正在恢复…" : "恢复彻底清理前的样子"}</button>` : ""}${leftBtn("残留检查")}<button class="btn quiet" data-act="purge-done"${purgeBusy ? " disabled" : ""}>收起</button></div></div></div>` : "";
     const rows = (xs) => `<ul class="checks">${xs.map((f) => `<li class="${esc(f.level)}"><span class="mark">${CHECK_MARK[f.level] || "说明"}</span><span class="v">${esc(mail(f.text))}${f.admin ? ` <span class="chip" title="Windows 会弹窗要管理员确认，点“是”">要管理员确认</span>` : ""}${f.advice ? `<span class="advice">→ ${esc(f.advice)}</span>` : ""}</span></li>`).join("")}</ul>`;
     const dis = envFixBusy ? " disabled" : "", pdis = envFixBusy || purgeBusy ? " disabled" : "";
     const undo = envFix && envFix.undo_at ? `<button class="btn quiet" data-act="env-fix-undo"${dis} title="把上一次一键清理改过的文件、环境变量原样放回去">撤销上次清理（${esc(ago(envFix.undo_at))}）</button>` : "";
@@ -2068,7 +2118,27 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       ${f.fix.length ? `<h4>可以一键清理的（${f.fix.length} 项）</h4>${rows(f.fix)}` : `<p>✓ 没有第三方中转这类要清理的。</p>`}
       ${optHtml}
       ${f.manual.length ? `<h4>要你自己处理的（${f.manual.length} 项）</h4>${rows(f.manual)}` : ""}${slow}${uac}
-      <div class="sec-acts"><span class="purge-acts">${purge ? `<button class="btn quiet danger" data-act="purge-ask"${pdis} title="把整个 Claude Code 配置移到备份目录，相当于重装，别处的中转设置也一起清掉；会先列出来再确认">彻底清理…</button>` : ""}${purge && purge.restore_at ? `<button class="btn quiet" data-act="purge-restore"${pdis} title="把上一次彻底清理移走的配置放回去">${purgeDoing === "restore" ? "正在恢复…" : `恢复彻底清理前的样子（${esc(ago(purge.restore_at))}）`}</button>` : ""}${purge && purge.backups && purge.backups.count ? `<button class="btn quiet danger" data-act="purge-drop-only"${pdis} title="把以前彻底清理留下的备份删掉，腾出空间；删了恢复不了">${purgeDoing === "drop" ? "正在删除…" : `删除备份（${esc(purge.backups.count)} 份，${esc(sizeText(purge.backups.size))}）…`}</button>` : ""}</span>${close}${undo}${go}</div>${purgeHtml()}</div>${defCard}</div>`;
+      <div class="sec-acts"><span class="purge-acts">${purge ? `<button class="btn quiet danger" data-act="purge-ask"${pdis} title="把整个 Claude Code 配置移到备份目录，相当于重装，别处的中转设置也一起清掉；会先列出来再确认">彻底清理…</button>` : ""}${purge && purge.restore_at ? `<button class="btn quiet" data-act="purge-restore"${pdis} title="把上一次彻底清理移走的配置放回去">${purgeDoing === "restore" ? "正在恢复…" : `恢复彻底清理前的样子（${esc(ago(purge.restore_at))}）`}</button>` : ""}${purge && purge.backups && purge.backups.count ? `<button class="btn quiet danger" data-act="purge-drop-only"${pdis} title="把以前彻底清理留下的备份删掉，腾出空间；删了恢复不了">${purgeDoing === "drop" ? "正在删除…" : `删除备份（${esc(purge.backups.count)} 份，${esc(sizeText(purge.backups.size))}）…`}</button>` : ""}${leftBtn("残留检查")}</span>${close}${undo}${go}</div>${purgeHtml()}</div>${defCard}</div>`;
+  }
+  // 残留检查的卡：cam 能清的（写用哪条命令）、要人自己删的（桌面版、编辑器插件这些，cam 不动）、没查的。只有路径和名字
+  function leftoversHtml() {
+    if (!leftovers) return "";
+    const r = leftovers;
+    const rows = (xs, level, mark) => `<ul class="checks">${xs.map((x) => `<li class="${level}"><span class="mark">${mark}</span><span class="v">${esc(mail(x.text || x))}${x.advice ? `<span class="advice">→ ${esc(x.advice)}</span>` : ""}</span></li>`).join("")}</ul>`;
+    return `<div class="cards check-groups"><div class="panel ecard wide" id="leftovers"><h3>残留检查 · 这台电脑上还剩什么 <span class="chip">只看不改</span></h3>
+      <p class="hint">卸载、彻底清理之后用。cam 能清的写了用哪条命令；别的程序的东西（编辑器插件、浏览器里的网站数据）只列出来，不替你删。只显示路径和名字，不显示任何内容。</p>
+      ${r.clean ? `<p>✓ 没发现残留：Claude Code 的程序、配置、登录、中转设置，编辑器插件、桌面版都不在了。</p>` : ""}
+      ${(r.cam || []).length ? `<h4>cam 能清的（${r.cam.length} 项）</h4>${rows(r.cam, "warn", "还在")}` : ""}
+      ${(r.manual || []).length ? `<h4>要你自己删的（${r.manual.length} 项，cam 不动）</h4>${rows(r.manual, "info", "还在")}` : ""}
+      ${(r.notes || []).length ? `<h4>没查的</h4>${rows(r.notes, "info", "说明")}` : ""}
+      <div class="sec-acts">${leftBtn("重新查")}${r.desktop_uninstall ? `<button class="btn" data-act="desk-un" title="先列出要动什么，确认了才卸；数据搬到 cam 的备份，能搬回来">卸载桌面版…</button>` : ""}<button class="btn quiet" data-act="env-fix-left-close">收起</button></div></div></div>`;
+  }
+  async function loadLeftovers() {
+    if (leftBusy) return;
+    leftBusy = true; render();
+    try { leftovers = await api("GET", "/api/env-leftovers"); } catch (err) { toast(err.message, true); }
+    finally { leftBusy = false; render(); }
+    requestAnimationFrame(() => { const el = $("#leftovers"); if (el && tab === "env") el.scrollIntoView({ block: "start", behavior: "smooth" }); });
   }
   // 面板自己的确认框（和“移除账号”“切换账号”一个样子），不用浏览器自带的 confirm。点“确定”得 true，取消 / Esc 得 false
   function askConfirm({ title, body, ok = "确定", danger = false, html = false }) {
@@ -2115,7 +2185,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
         + `<button class="btn quiet" data-act="cc-reinstall"${dis} title="卸掉现在的，再用官方安装器装一份（不依赖 Node.js），配置不动">重新安装（官方）</button>`;
     return `<div class="cards"><div class="panel ecard wide" id="cc-ver"><h3><span class="eico"><svg><use href="#i-terminal"/></svg></span>Claude Code 版本 ${chip}</h3>
       <ul class="checks">${rows}${auto}${blocked}</ul><p class="hint">看的是实际运行的那份（PATH 里第一个）。最新版本几个小时查一次，按这份是怎么装的去查（npm 装的和 npm 上的比，官方安装器装的和官方的比）；升级就是运行 claude update，正在跑的 claude 重开后用新版本${state && state.platform === "Windows" ? "（Windows 上要先把它们都关掉才换得了文件，cam 可以等你关掉后自动升级）" : ""}。</p>
-      <div class="sec-acts"><button class="btn quiet" data-act="cc-recheck"${dis}>重新检查</button>${more}${up}</div></div></div>${cmdsHtml()}`;
+      <div class="sec-acts"><button class="btn quiet" data-act="cc-recheck"${dis}>重新检查</button>${envFixAvail ? leftBtn("残留检查") : ""}${more}${up}</div></div></div>${cmdsHtml()}`;
   }
   // 常用命令（折叠起来）：cam 和 Claude Code 的安装、升级、卸载、清理，按这台电脑的系统给；点一下命令就复制
   function cmdsHtml() {
@@ -2134,6 +2204,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
         ["升级", "claude update", mac ? "Homebrew 装的：brew upgrade claude-code" : ""],
         ["卸载（每一份按各自的装法卸，配置不动）", "cam env uninstall"],
         ["卸掉再用官方安装器装一份", "cam env uninstall --reinstall", "npm、Node 出问题时用这个"],
+        ["残留检查（卸载、彻底清理之后还剩什么，只看不改）", "cam env leftovers"],
+        ["卸载 Claude 桌面版（先列出要动什么再确认；数据搬到备份）", "cam desktop uninstall", "把搬走的数据搬回去：加 --undo；删掉数据备份：加 --drop-backups"],
         ["手动卸载：官方安装器装的", nativeRm], ["手动卸载：npm 装的", "npm uninstall -g @anthropic-ai/claude-code"]].concat(mac ? [["手动卸载：Homebrew 装的", "brew uninstall --cask claude-code"]] : [])],
       ["Claude Code 官方命令（不经过 cam，Anthropic 文档里的写法）", [
         ["官方安装器安装", win ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash", win ? "在 PowerShell 里运行；不依赖 Node.js" : "不依赖 Node.js"],
@@ -2164,6 +2236,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     try {
       const r = await api("POST", path, body);
       if (r.version) ccVer = r.version;
+      leftovers = null;  // 卸了、装了：上一次残留检查的结果过时了
       const bad = (r.failed || []).map((x) => `${x.path}：${x.error}`), man = r.manual || [];
       if (bad.length) toast("有没卸掉的：" + bad.join("；"), true);
       else if (r.installed_ok === false) toast(`卸掉了，但重新安装没成功：${r.install_message || ""}；稍后在终端运行 cam env install`, true);
@@ -2343,7 +2416,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       ok = true;
       purgeAsk = false;
       toast((body.restore ? "已恢复彻底清理前的样子" : "已彻底清理") + ((purgeRes.failed || []).length ? `，有 ${purgeRes.failed.length} 项没做成（见下面）` : ""), !!(purgeRes.failed || []).length);
-      envFix = null; checkup = null;
+      envFix = null; checkup = null; leftovers = null;
       load();
     } catch (err) { toast(err.message, true); }
     finally { if (run) await progStop(run, true); purgeBusy = false; purgeDoing = ""; render(); }
@@ -2368,7 +2441,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     try {
       envFixRes = await api("POST", withRun("/api/env-fix", run), body, 0);
       if (body.only) envFixRes.only = body.only;
-      envFix = null;
+      envFix = null; leftovers = null;
       toast(body.undo ? "已撤销上次清理" : (envFixRes.failed || []).length ? (body.only ? "有几项没关成，看下面的说明" : "有几项没清理成功，看下面的说明") : body.only ? "已关掉" : "清理完成");
       if (checkup) checkup = null;  // 体检结果过时了，收起来，要看再点一次
     } catch (err) { toast(err.message, true); reload = !body.undo; }
@@ -4028,6 +4101,131 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
         ${logout ? `<li class="drop">退出：它在 Claude Code 里的登录（退出前的登录也放进备份目录）</li>` : ""}
       </ul>${blocked ? `<div class="rm-block">这是工具上次打开的桌面版配置，请先用工具打开其它桌面版账号再移除。</div>` : ""}${logout ? `<div class="rm-note">这是 Claude Code 正在用的账号，不用先切走：移除时先退出它的登录。移除后 Claude Code 是没登录的状态，切换到别的账号就能接着用。${n ? `<br>现在有 ${esc(n)} 个 Claude Code 会话开着，用的是这个登录：移除后把它们关掉重开；不关的话它们可能把这个登录写回来，又被当成新账号导入。` : ""}${bad ? "" : "<br>这个号现在是正常的：只是想换个号用，点取消，直接切换到别的账号就行。"}</div>` : ""}${diag}`;
   }
+  // 卸载桌面版（GET / POST /api/desktop-uninstall，只有脚本版有）：打开先查要动什么，列给人看；点“卸载桌面版”才动。
+  // 做完把结果写在同一个框里（对话框盖着页面底下的提示条），关掉后重查残留
+  let deskPlan = null, deskRes = null, deskBusy = false, deskErr = "", deskOpt = { keep: false, kc: false };
+  function deskHtml() {
+    const li = (cls, t) => `<li class="${cls}">${esc(t)}</li>`;
+    if (deskRes) {
+      const r = deskRes, ok = !r.failed.length;
+      return `<ul class="rm-list">${r.done.map((t) => li("keep", t)).join("")}${r.failed.map((x) => li("drop", `没成：${x.path}：${x.error}`)).join("")}${r.manual.map((t) => li("drop", `要你自己来：${t}`)).join("")}</ul>
+        ${r.put_back ? `<p class="rm-note">程序没卸成，搬走的数据已经放回原处，桌面版还能照常用。</p>` : ""}
+        ${r.backup ? `<p class="rm-note">数据在 ${esc(r.backup_short || r.backup)}（${esc(r.backup_size || "")}），里面有桌面版的登录和 MCP 配置。要用回去，在终端运行 <code>cam desktop uninstall --undo</code>；确定不要了运行 <code>cam desktop uninstall --drop-backups</code>。</p>` : ""}
+        ${ok && !r.left.length ? `<p>桌面版卸掉了。要重装：<a href="https://claude.ai/download" target="_blank" rel="noopener noreferrer">claude.ai/download</a>。关掉这个框会重新查一遍残留。</p>` : ""}
+        ${r.left.length ? `<p class="rm-block">还在：${esc(r.left.join("、"))}</p>` : ""}`;
+    }
+    if (deskErr) return `<p class="rm-block">${esc(deskErr)}</p>`;
+    if (!deskPlan) return `<p>正在查这台电脑上的桌面版…</p>`;
+    const p = deskPlan;
+    if (p.nothing) return `<p>没找到 Claude 桌面版，也没有它的数据，不用卸载。</p>`;
+    if (!p.supported) return `<p>Linux 上没有官方的 Claude 桌面版，cam 不自动卸、也不动它的数据。</p><ul class="rm-list">${p.program.map((t) => li("keep", `${t.path}（${t.kind}）：${t.how}`)).join("")}</ul>`;
+    const auto = p.program.filter((t) => t.auto), manual = p.program.filter((t) => !t.auto);
+    return `<p>只卸桌面版，Claude Code 命令行不动。点“卸载桌面版”之前什么都不会改。</p>
+      <ul class="rm-list">
+        ${auto.map((t) => li("drop", `卸掉程序 ${t.path}（${t.kind}）：${t.how}`)).join("")}
+        ${!p.program.length ? li("keep", "程序已经不在了，只清下面这些") : ""}
+        ${deskOpt.keep ? (p.data.length || p.junk.length ? li("keep", `不动：桌面版的数据和缓存（${p.data.concat(p.junk).join("、")}）`) : "") : `
+        ${p.data.length ? li("drop", `数据搬到 cam 的备份，能搬回来：${p.data.join("、")}（${p.data_what}）`) : ""}
+        ${p.data.length && p.default_accounts.length ? li("drop", `cam 里的桌面版账号“${p.default_accounts.join("、")}”用的就是这份数据：搬走后这个号还在 cam 里，但要重新登录`) : ""}
+        ${p.junk.length ? li("drop", `缓存、日志、偏好设置直接删（能再生）：${p.junk.join("、")}`) : ""}`}
+        ${p.keychain ? li(deskOpt.kc ? "drop" : "keep", deskOpt.kc ? "删掉钥匙串里的“Claude Safe Storage”：cam 里各账号的桌面版登录可能要重新登录" : "不动：钥匙串里的“Claude Safe Storage”（桌面版给登录加密用的钥匙），cam 里各账号的桌面版登录可能靠它解密") : ""}
+        ${manual.map((t) => li("keep", `cam 不替你卸：${t.path}（${t.kind}）。${t.how}`)).join("")}
+        ${p.keeps.map((t) => li("keep", `不动：${t}`)).join("")}
+      </ul>
+      ${p.notes.map((t) => `<p class="rm-note">${esc(t)}</p>`).join("")}
+      ${p.running ? `<p class="rm-note">桌面版正开着（${p.running} 个）：会先退出它，里面在跑的先处理好。</p>` : ""}
+      ${p.data.length || p.junk.length ? `<label class="check"><input type="checkbox" id="dk-keep"${deskOpt.keep ? " checked" : ""}> 只卸程序，数据和缓存都不动</label>` : ""}
+      ${p.keychain ? `<label class="check"><input type="checkbox" id="dk-kc"${deskOpt.kc ? " checked" : ""}> 连钥匙串里的“Claude Safe Storage”一起删</label>` : ""}`;
+  }
+  function renderDesk() {
+    const body = $("#dk-body"), top = body.scrollTop;
+    body.innerHTML = deskHtml();
+    body.scrollTop = top;
+    const can = deskPlan && deskPlan.supported && !deskPlan.nothing && !deskRes && !deskErr;
+    $("#dk-ok").hidden = !can;
+    $("#dk-ok").disabled = deskBusy;
+    $("#dk-ok").textContent = deskBusy ? "正在卸载…" : "卸载桌面版";
+    $("#dk-cancel").textContent = can ? "取消" : "关闭";
+    $("#dk-cancel").disabled = deskBusy;
+  }
+  async function openDesk() {
+    deskPlan = null; deskRes = null; deskErr = ""; deskBusy = false; deskOpt = { keep: false, kc: false };
+    renderDesk();
+    $("#dlg-desk").showModal();
+    try { deskPlan = await api("GET", "/api/desktop-uninstall"); } catch (e) { deskErr = e.message; }
+    renderDesk();
+  }
+  $("#dk-ok").addEventListener("click", async () => {
+    if (deskBusy || !deskPlan) return;
+    const body = { keep_data: deskOpt.keep, keychain: deskOpt.kc };
+    deskBusy = true; renderDesk();
+    try { deskRes = await api("POST", "/api/desktop-uninstall", body); } catch (e) { deskErr = e.message; }
+    deskBusy = false; renderDesk();
+  });
+  $("#dk-body").addEventListener("change", (e) => {  // 勾了哪样，上面的清单跟着变
+    if (e.target.id === "dk-keep") deskOpt.keep = e.target.checked;
+    else if (e.target.id === "dk-kc") deskOpt.kc = e.target.checked;
+    else return;
+    renderDesk();
+  });
+  $("#dlg-desk").addEventListener("cancel", (e) => { if (deskBusy) e.preventDefault(); });  // 正在卸的时候 Esc 不关
+  $("#dlg-desk").addEventListener("close", () => {
+    const did = deskRes || deskErr;
+    deskPlan = null; deskRes = null; deskErr = "";
+    if (did) { leftovers = null; loadLeftovers(); load(); }
+  });
+  // 写申诉：claude.ai/restricted 申诉表两格的英文草稿（POST /api/accounts/<id>/appeal，只有脚本版有）。
+  // 勾用途和实际情况，后端当场写好，每段带中文意思；cam 只写它记着的事实和人勾的内容，不替人提交
+  let appeal = null, appealFor = null, appealPick = { purpose: null, tasks: [], facts: [], note: "" }, appealErr = "";
+  function appealHtml() {
+    if (!appeal) return appealErr ? `<p class="rm-block">${esc(appealErr)}</p>` : `<p>正在写…</p>`;
+    const d = appeal, p = d.picked;
+    const opt = (group, type, o, on) => `<label class="ap-opt"><input type="${type}" name="ap-${group}" data-ap="${group}" value="${esc(o.key)}"${on ? " checked" : ""}> ${esc(o.zh.replace(/。$/, ""))}</label>`;
+    return `<p>官方的申诉不是发邮件：用这个号登录 claude.ai，再填一张表。下面按表里常见的两格把英文写好了，每段下面是中文意思。<b>只勾符合你实际情况的</b>，写了不实的话对申诉没有好处。</p>
+      <div class="ap-group"><b>用途</b>${d.options.purposes.map((o) => opt("purpose", "radio", o, p.purpose === o.key)).join("")}</div>
+      <div class="ap-group"><b>主要做什么（可以多选）</b>${d.options.tasks.map((o) => opt("tasks", "checkbox", o, p.tasks.includes(o.key))).join("")}</div>
+      <div class="ap-group"><b>实际情况（符合才勾）</b>${d.options.facts.map((o) => opt("facts", "checkbox", o, p.facts.includes(o.key))).join("")}</div>
+      <div class="ap-group"><b>自己补一句（可以不填，最好写英文；原样放进第 2 格）</b><input class="ctl" type="text" id="ap-note" maxlength="600" value="${esc(p.note)}"></div>
+      ${d.fields.map((f, i) => `<div class="ap-field"><div class="ap-head"><b>第 ${i + 1} 格 · ${esc(f.label)}</b><span>${esc(f.label_zh)}</span><button class="btn quiet" type="button" data-ap-copy="${i}">复制</button></div>
+        <textarea readonly rows="${i ? 6 : 3}">${esc(f.en)}</textarea><p class="ap-zh">中文意思：${esc(f.zh)}</p></div>`).join("")}
+      ${d.needs_input ? `<p class="rm-note">第 1 格还空着：勾上“用途”或“主要做什么”，cam 才写得出来。</p>` : ""}
+      <ol class="steps">${d.steps.map((t) => `<li>${esc(t)}</li>`).join("")}</ol>`;
+  }
+  async function loadAppeal() {
+    const a = appealFor;
+    if (!a) return;
+    try { const d = await api("POST", `/api/accounts/${a.id}/appeal`, appealPick); if (appealFor === a) { appeal = d; appealErr = ""; } }
+    catch (e) { if (appealFor === a) { appeal = null; appealErr = e.message; } }
+    if (appealFor !== a) return;
+    const body = $("#ap-body"), top = body.scrollTop;
+    body.innerHTML = appealHtml();
+    body.querySelectorAll("textarea").forEach((t) => { t.style.height = `${t.scrollHeight + 2}px`; });
+    body.scrollTop = top;
+  }
+  function openAppeal(a) {
+    appealFor = a; appeal = null; appealErr = ""; appealPick = { purpose: null, tasks: [], facts: [], note: "" };
+    $("#ap-title").textContent = `写申诉 · ${nameOf(a)}`;
+    $("#ap-body").innerHTML = appealHtml();
+    $("#dlg-appeal").showModal();
+    loadAppeal();
+  }
+  $("#dlg-appeal").addEventListener("close", () => { appealFor = null; appeal = null; });
+  $("#ap-body").addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.id === "ap-note") appealPick.note = t.value;
+    else if (t.dataset.ap === "purpose") appealPick.purpose = t.value;
+    else if (t.dataset.ap) appealPick[t.dataset.ap] = [...$("#ap-body").querySelectorAll(`input[data-ap="${t.dataset.ap}"]:checked`)].map((x) => x.value);
+    else return;
+    loadAppeal();
+  });
+  $("#ap-body").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "ap-note") { e.preventDefault(); e.target.blur(); } });  // 回车不要把对话框关掉
+  $("#ap-body").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-ap-copy]");
+    if (!b || !appeal) return;
+    const ok = await copyText(appeal.fields[Number(b.dataset.apCopy)].en);  // 对话框盖着页面底下的提示条：结果直接写在按钮上
+    b.textContent = ok ? "已复制" : "复制不了，手动选中复制";
+    setTimeout(() => { if (b.isConnected) b.textContent = "复制"; }, 1600);
+  });
   function openRemove(a) {
     removing = a;
     $("#rm-title").textContent = `移除“${nameOf(a)}”？`;
@@ -4242,9 +4440,12 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const re = e.target.closest("[data-act=recheck]");
     if (re) { runEnvCheck(); return; }
     if (e.target.closest("[data-act=checkup]")) { runCheckup(); return; }
-    if (e.target.closest("[data-act=env-fold]")) { envChecks = null; checkup = null; envProgKept = null; envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; render(); return; }
+    if (e.target.closest("[data-act=env-fold]")) { envChecks = null; checkup = null; envProgKept = null; envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; leftovers = null; render(); return; }
     if (e.target.closest("[data-act=env-fix]")) { loadEnvFix(); return; }
     if (e.target.closest("[data-act=env-fix-close]")) { envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; render(); return; }
+    if (e.target.closest("[data-act=env-fix-left-close]")) { leftovers = null; render(); return; }
+    if (e.target.closest("[data-act=desk-un]")) { openDesk(); return; }
+    if (e.target.closest("[data-act=env-fix-left]")) { loadLeftovers(); return; }
     if (e.target.closest("[data-act=env-fix-go]")) { runEnvFix({ apply: true, optional: envFixAll, digest: envFix && envFix.digest, digest_optional: envFix && envFix.digest_optional }); return; }
     if (e.target.closest("[data-act=env-fix-all]")) { envFixAll = e.target.closest("[data-act=env-fix-all]").checked; render(); return; }
     if (e.target.closest("[data-act=env-fix-undo]")) { runEnvFix({ undo: true }); return; }
@@ -4261,6 +4462,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (e.target.closest("[data-act=purge-restore]")) { runPurge({ restore: true }); return; }
     if (e.target.closest("[data-act=purge-done]")) { purgeRes = null; render(); return; }
     if (e.target.closest("[data-act=cc-recheck]")) { loadCcVer(true); return; }
+    const ap = e.target.closest("[data-act=appeal]");
+    if (ap) { const a = state.accounts.find((x) => x.id === ap.dataset.id); if (a) openAppeal(a); return; }
     if (e.target.closest("[data-act=cc-update]")) { runCcUpdate(); return; }
     if (e.target.closest("[data-act=cc-update-wait]")) { setCcAutoUpdate(true); return; }
     if (e.target.closest("[data-act=cc-update-cancel]")) { setCcAutoUpdate(false); return; }

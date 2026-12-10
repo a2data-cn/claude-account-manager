@@ -160,7 +160,7 @@ cam diag 工作号 --out 诊断.md
 | 面板、菜单栏、托盘上每一块是什么意思 | [界面](docs/panel.md) |
 | 登录、切换、切号规则、桌面版 / 网页号 / API Key、账号库与邮箱 | [账号](docs/accounts.md) |
 | `cam doctor` 查什么、环境评分每一项怎么测 | [体检和环境检测](docs/environment.md) |
-| 安装、卸载、清理 Claude Code，清掉第三方中转这类设置 | [Claude Code 本身](docs/claude-code-env.md) |
+| 安装、卸载、清理 Claude Code，清掉第三方中转这类设置，卸完查还剩什么，卸载 Claude 桌面版 | [Claude Code 本身](docs/claude-code-env.md) |
 | 数据存在哪、请求发到哪、哪些功能故意没做 | [数据、隐私和安全](docs/privacy.md) |
 | 改代码：目录结构、测试、数据格式 | [开发](docs/development.md) · [设计](docs/DESIGN.md) · [账号库接口](docs/VAULT_API.md) |
 
