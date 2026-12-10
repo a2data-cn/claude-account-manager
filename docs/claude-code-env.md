@@ -42,11 +42,11 @@ cam desktop uninstall --undo           # 把最近一次搬走的数据搬回原
 cam desktop uninstall --drop-backups   # 把搬走的数据备份删掉，删了搬不回来
 ```
 
-- 只在 macOS 和 Windows 上做（Linux 上没有官方的桌面版，只列出来）。面板上是残留检查卡片下面的“卸载桌面版…”，点开先看清单，再点“卸载桌面版”
+- 只在 macOS 和 Windows 上做（Linux 上没有官方的桌面版，只列出来）。面板上是残留检查卡片下面的“卸载桌面版…”，点开先看清单，再点“卸载桌面版”。命令行输入 y、面板点确认，做的是同一套；搬回数据、删掉备份在面板上也有（卸载后卡片下面的“搬回桌面版数据…”“删掉桌面版数据备份…”，点了都会再问一次）
 - 步骤：
   1. 退出桌面版（退不掉就停，什么都不动）
   2. 数据整个搬到 cam 的 `env-backups/<时间>-desktop/`：登录、MCP 配置 `claude_desktop_config.json`、对话缓存。macOS 是 `~/Library/Application Support/Claude`；Windows 是 `%APPDATA%\Claude`，商店版的在 `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude`
-  3. 卸程序：macOS 删 `Claude.app`；Windows 上老的安装器装的（`%LOCALAPPDATA%\AnthropicClaude`）跑它自己的 `Update.exe --uninstall -s`，商店包用 `Remove-AppxPackage`（只卸当前用户的这一份）；看不出怎么装的不替你卸，告诉你到“设置 → 应用”里卸
+  3. 卸程序：macOS 删 `Claude.app`（先把它整个改个名字再删：改不动就原样不动，不会删到一半留下半个打不开的程序；改成了但有文件删不掉，会写出剩在哪）；Windows 上老的安装器装的（`%LOCALAPPDATA%\AnthropicClaude`）跑它自己的 `Update.exe --uninstall -s`，商店包用 `Remove-AppxPackage`（只卸当前用户的这一份）；看不出怎么装的不替你卸，告诉你到“设置 → 应用”里卸
   4. 程序没卸成：把第 2 步搬走的数据放回原处，桌面版还能照常用，并写明没成的原因
   5. 卸成了：macOS 上再删缓存、日志、偏好设置（`~/Library/Caches`、`Logs`、`Preferences` 里它的那几样，能再生）
 - 不动的：

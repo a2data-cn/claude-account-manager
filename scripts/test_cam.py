@@ -7392,7 +7392,7 @@ foreach ($dark in @($false, $true)) {{
             finally:
                 srv.shutdown()
                 srv.server_close()
-            self.assertEqual(sorted(v), ["cam", "clean", "desktop_uninstall", "manual", "notes"])
+            self.assertEqual(sorted(v), ["cam", "clean", "desktop_backups", "desktop_uninstall", "manual", "notes"])
             self.assertEqual([x["text"] for x in v["manual"]], [x["text"] for x in cam.env_leftovers(store)["manual"]])
 
             # 都清掉以后：什么都不剩
@@ -7470,17 +7470,19 @@ foreach ($dark in @($false, $true)) {{
             self.assertNotIn("COOKIE-SECRET", out + json.dumps(v, ensure_ascii=False))
             self.assertTrue(os.path.isdir(app) and os.path.isdir(data_dir) and not quits)
 
-            # 2. 程序没卸成（没权限删）：数据放回原处，缓存不删，备份不留，照实报
-            real_rm = cam.remove_path
+            # 2. 程序没卸成（没权限动它）：程序原样没动（先整个改名再删，改不动就不删），数据放回原处，缓存不删，备份不留，照实报
+            real_rename = os.rename
 
-            def no_rm(path):
-                if path == app:
-                    raise PermissionError(13, "Operation not permitted")
-                real_rm(path)
-            with mock.patch.object(cam, "remove_path", no_rm), mock.patch.object(cam.time, "sleep", lambda s: None):
+            def no_rename(src, dst, *a, **kw):
+                if src == app:
+                    raise PermissionError(1, "Operation not permitted")
+                return real_rename(src, dst, *a, **kw)
+            with mock.patch.object(cam.os, "rename", no_rename):
                 r = cam.desktop_uninstall(store)
             self.assertEqual(len(r["failed"]), 1)
             self.assertIn("没有权限删", r["failed"][0]["error"])
+            self.assertIn("程序没有动", r["failed"][0]["error"])
+            self.assertEqual(read(os.path.join(app, "Contents", "Info.plist")), "plist")
             self.assertTrue(r["put_back"] and r["backup"] is None and r["left"] == [sp(app)])
             self.assertEqual(read(os.path.join(data_dir, "Cookies")), "COOKIE-SECRET")
             self.assertTrue(all(os.path.lexists(x) for x in junk))
@@ -7488,10 +7490,28 @@ foreach ($dark in @($false, $true)) {{
             self.assertEqual(self.data()["active"]["claude_desktop"], "d1")
             self.assertEqual(len(quits), 1)
 
+            # 2b. 程序挪走了、但里面有文件删不掉：算卸掉了（“应用程序”里已经没有它），数据留在备份里，剩下的那个路径写出来让人收尾
+            stage = os.path.join(os.path.dirname(app), ".Claude.app.cam-removing")
+            real_quiet = cam._rmtree_quiet
+            with mock.patch.object(cam, "_rmtree_quiet", lambda path: None if path == stage else real_quiet(path)):
+                r = cam.desktop_uninstall(store)
+            self.assertEqual((r["failed"], r["left"], r["put_back"]), ([], [], False))
+            self.assertTrue(any(stage in m and "没删干净" in m for m in r["manual"]), r["manual"])
+            self.assertTrue(os.path.isdir(stage) and not os.path.lexists(app) and r["backup"])
+            cam.desktop_uninstall_undo(store)
+            self.assertEqual(self.data()["active"]["claude_desktop"], None)
+            with store.lock():
+                d = store.load()
+                d["active"]["claude_desktop"] = "d1"
+                store.save(d)
+            lay()  # 重新摆一份；上次剩下的那个改了名的文件夹，下一次卸载时顺手删掉
+
             # 3. 卸成：程序和缓存没了，数据在备份里，钥匙串、cam 自己的配置没动，cam 里不再有“桌面版正在用的号”
             r = cam.desktop_uninstall(store)
             self.assertEqual((r["failed"], r["left"], r["put_back"]), ([], [], False))
             self.assertFalse(os.path.lexists(app) or os.path.lexists(data_dir) or any(os.path.lexists(x) for x in junk))
+            self.assertFalse(os.path.lexists(stage))
+            self.assertEqual(r["manual"], [])
             self.assertEqual(os.path.dirname(r["backup"]), backups)
             self.assertTrue(r["backup"].endswith("-desktop") and r["backup_size"])
             self.assertEqual(read(os.path.join(r["backup"], "0-Claude", "Cookies")), "COOKIE-SECRET")
@@ -7563,6 +7583,17 @@ foreach ($dark in @($false, $true)) {{
                 self.assertEqual((r["failed"], r["left"]), ([], []))
                 self.assertFalse(os.path.lexists(app) or os.path.lexists(data_dir))
                 self.assertEqual(len(cam.desktop_uninstall_backups(store)), 1)
+                # 面板上的“删掉桌面版数据备份…”“搬回桌面版数据…”：和命令行的 --drop-backups、--undo 是同一套
+                self.assertEqual(call("POST", {"drop_backups": True})["removed"], 1)
+                self.assertEqual(cam.desktop_uninstall_backups(store), [])
+                lay()
+                call("POST", {})
+                u = call("POST", {"undo": True})
+                self.assertEqual((u["restored"], u["skipped"], u["backup"]), ([sp(data_dir)], [], None))
+                self.assertEqual(read(os.path.join(data_dir, "Cookies")), "COOKIE-SECRET")
+                self.assertTrue(os.path.isdir(data_dir) and not os.path.lexists(app))  # 只搬回数据，程序要自己重装
+                call("POST", {})  # 程序不在了、只剩数据：再清一次，留一份备份给下面的残留检查看
+                self.assertEqual(len(cam.desktop_uninstall_backups(store)), 1)
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -7571,6 +7602,7 @@ foreach ($dark in @($false, $true)) {{
         left = cam.env_leftovers(store) if not (cam.IS_MAC or cam.IS_WIN) else None
         if left:
             self.assertTrue(any("卸载桌面版时搬走的数据备份还有 1 份" in x["text"] and "--drop-backups" in x["advice"] for x in left["cam"]), left["cam"])
+            self.assertEqual((left["desktop_backups"], left["desktop_uninstall"]), (1, False))
         with mock.patch.object(cam, "IS_MAC", False), mock.patch.object(cam, "IS_WIN", False), self.assertRaises(cam.CamError) as cm:
             cam.desktop_uninstall(store)
         self.assertIn("Linux", str(cm.exception))
@@ -7613,7 +7645,7 @@ foreach ($dark in @($false, $true)) {{
             self.assertEqual(cam.desktop_data_dirs(), [os.path.join(roaming, "Claude"),
                                                        os.path.join(local, "Packages", "Claude_pzs8sxrjxfjjc", "LocalCache", "Roaming", "Claude")])
             # 老安装器：跑它自己的卸载程序，剩下的文件夹删掉
-            cam._desktop_remove_target(targets[0])
+            self.assertEqual(cam._desktop_remove_target(targets[0]), [])
             self.assertEqual(calls[-1], [os.path.join(sq, "Update.exe"), "--uninstall", "-s"])
             self.assertFalse(os.path.lexists(sq))
             # 商店包：命令跑完了、包还登记着，算没卸成；真没了才算

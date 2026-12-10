@@ -2131,7 +2131,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       ${(r.cam || []).length ? `<h4>cam 能清的（${r.cam.length} 项）</h4>${rows(r.cam, "warn", "还在")}` : ""}
       ${(r.manual || []).length ? `<h4>要你自己删的（${r.manual.length} 项，cam 不动）</h4>${rows(r.manual, "info", "还在")}` : ""}
       ${(r.notes || []).length ? `<h4>没查的</h4>${rows(r.notes, "info", "说明")}` : ""}
-      <div class="sec-acts">${leftBtn("重新查")}${r.desktop_uninstall ? `<button class="btn" data-act="desk-un" title="先列出要动什么，确认了才卸；数据搬到 cam 的备份，能搬回来">卸载桌面版…</button>` : ""}<button class="btn quiet" data-act="env-fix-left-close">收起</button></div></div></div>`;
+      <div class="sec-acts">${leftBtn("重新查")}${r.desktop_uninstall ? `<button class="btn" data-act="desk-un" title="先列出要动什么，确认了才卸；数据搬到 cam 的备份，能搬回来">卸载桌面版…</button>` : ""}${r.desktop_backups ? `<button class="btn" data-act="desk-undo"${deskBusy ? " disabled" : ""} title="把卸载桌面版时搬走的数据搬回原处；原处已经有新数据的不覆盖">搬回桌面版数据…</button><button class="btn quiet danger" data-act="desk-drop"${deskBusy ? " disabled" : ""} title="删了搬不回来">删掉桌面版数据备份…</button>` : ""}<button class="btn quiet" data-act="env-fix-left-close">收起</button></div></div></div>`;
   }
   async function loadLeftovers() {
     if (leftBusy) return;
@@ -4110,7 +4110,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       const r = deskRes, ok = !r.failed.length;
       return `<ul class="rm-list">${r.done.map((t) => li("keep", t)).join("")}${r.failed.map((x) => li("drop", `没成：${x.path}：${x.error}`)).join("")}${r.manual.map((t) => li("drop", `要你自己来：${t}`)).join("")}</ul>
         ${r.put_back ? `<p class="rm-note">程序没卸成，搬走的数据已经放回原处，桌面版还能照常用。</p>` : ""}
-        ${r.backup ? `<p class="rm-note">数据在 ${esc(r.backup_short || r.backup)}（${esc(r.backup_size || "")}），里面有桌面版的登录和 MCP 配置。要用回去，在终端运行 <code>cam desktop uninstall --undo</code>；确定不要了运行 <code>cam desktop uninstall --drop-backups</code>。</p>` : ""}
+        ${r.backup ? `<p class="rm-note">数据在 ${esc(r.backup_short || r.backup)}（${esc(r.backup_size || "")}），里面有桌面版的登录和 MCP 配置。要用回去，点残留检查卡片下面的“搬回桌面版数据…”；确定不要了点“删掉桌面版数据备份…”（命令行：<code>cam desktop uninstall --undo</code>、<code>--drop-backups</code>）。</p>` : ""}
         ${ok && !r.left.length ? `<p>桌面版卸掉了。要重装：<a href="https://claude.ai/download" target="_blank" rel="noopener noreferrer">claude.ai/download</a>。关掉这个框会重新查一遍残留。</p>` : ""}
         ${r.left.length ? `<p class="rm-block">还在：${esc(r.left.join("、"))}</p>` : ""}`;
     }
@@ -4174,6 +4174,21 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     deskPlan = null; deskRes = null; deskErr = "";
     if (did) { leftovers = null; loadLeftovers(); load(); }
   });
+  // 卸载桌面版时搬走的数据：搬回原处 / 删掉备份。和命令行的 --undo、--drop-backups 是同一套，这里点确认，那边输入 y
+  async function deskBackup(what) {
+    if (deskBusy) return;
+    const undo = what === "undo";
+    if (!(await askConfirm(undo
+      ? { title: "搬回桌面版数据", ok: "搬回去", body: "把最近一次卸载桌面版时搬走的数据（登录、MCP 配置）搬回原处。\n原处已经有新数据的（重装后桌面版又建了一份）不覆盖，那一份留在备份里。\n桌面版开着的话先退出它。程序本身要自己重装。" }
+      : { title: "删掉桌面版数据备份", ok: "删掉", danger: true, body: "把卸载桌面版时搬走的数据备份全部删掉：里面有桌面版的登录和 MCP 配置。\n删了搬不回来。" }))) return;
+    deskBusy = true; render();
+    try {
+      const r = await api("POST", "/api/desktop-uninstall", undo ? { undo: true } : { drop_backups: true });
+      if (undo) toast(r.restored.length ? `搬回去了：${r.restored.join("、")}${r.skipped.length ? `；${r.skipped.join("、")} 那里已经有东西，没有覆盖` : ""}` : r.skipped.length ? `${r.skipped.join("、")} 那里已经有东西了，没有覆盖，备份还留着` : "备份里没有要搬回去的东西", !r.restored.length);
+      else toast(r.left.length ? `删掉了 ${r.removed} 份，还有没删掉的：${r.left.join("、")}` : `删掉了 ${r.removed} 份备份，腾出 ${r.freed}`, !!r.left.length);
+    } catch (e) { toast(e.message, true); }
+    deskBusy = false; leftovers = null; loadLeftovers();
+  }
   // 写申诉：claude.ai/restricted 申诉表两格的英文草稿（POST /api/accounts/<id>/appeal，只有脚本版有）。
   // 勾用途和实际情况，后端当场写好，每段带中文意思；cam 只写它记着的事实和人勾的内容，不替人提交
   let appeal = null, appealFor = null, appealPick = { purpose: null, tasks: [], facts: [], note: "" }, appealErr = "";
@@ -4445,6 +4460,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (e.target.closest("[data-act=env-fix-close]")) { envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; render(); return; }
     if (e.target.closest("[data-act=env-fix-left-close]")) { leftovers = null; render(); return; }
     if (e.target.closest("[data-act=desk-un]")) { openDesk(); return; }
+    if (e.target.closest("[data-act=desk-undo]")) { deskBackup("undo"); return; }
+    if (e.target.closest("[data-act=desk-drop]")) { deskBackup("drop"); return; }
     if (e.target.closest("[data-act=env-fix-left]")) { loadLeftovers(); return; }
     if (e.target.closest("[data-act=env-fix-go]")) { runEnvFix({ apply: true, optional: envFixAll, digest: envFix && envFix.digest, digest_optional: envFix && envFix.digest_optional }); return; }
     if (e.target.closest("[data-act=env-fix-all]")) { envFixAll = e.target.closest("[data-act=env-fix-all]").checked; render(); return; }

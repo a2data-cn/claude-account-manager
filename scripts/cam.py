@@ -7097,7 +7097,11 @@ def make_handler(store, token):
                 if method == "GET" and parts == ["desktop-uninstall"]:  # 卸载桌面版要动什么，只看不改。只有脚本版有
                     return self._send(200, desktop_uninstall_view(store))
                 if method == "POST" and parts == ["desktop-uninstall"]:  # {"keep_data"?, "keychain"?}：卸载桌面版，数据搬到备份
-                    b = self._body()
+                    b = self._body()                                      # {"undo": true}：把搬走的数据搬回去；{"drop_backups": true}：删掉数据备份
+                    if b.get("undo") is True:
+                        return self._send(200, desktop_uninstall_undo(store))
+                    if b.get("drop_backups") is True:
+                        return self._send(200, desktop_uninstall_drop_backups(store))
                     return self._send(200, desktop_uninstall(store, keep_data=b.get("keep_data") is True, keychain=b.get("keychain") is True))
                 if method == "GET" and parts == ["env-leftovers"]:  # 残留检查：还剩什么和 Claude 有关的，只看不改。只有脚本版有
                     return self._send(200, env_leftovers(store))
@@ -10961,7 +10965,8 @@ def env_leftovers(store):
     kept_desk = len(desktop_uninstall_backups(store))
     if kept_desk:
         add(cam, f"卸载桌面版时搬走的数据备份还有 {kept_desk} 份（里面有桌面版的登录和 MCP 配置）",
-            "要用回去：cam desktop uninstall --undo；确定不要了：cam desktop uninstall --drop-backups，删了搬不回来")
+            "要用回去：cam desktop uninstall --undo；确定不要了：cam desktop uninstall --drop-backups，删了搬不回来"
+            "（面板：这张卡片上的“搬回桌面版数据…”“删掉桌面版数据备份…”）")
     if win_service_exists(DESKTOP_SERVICE):
         add(manual, f"Windows 服务 {DESKTOP_SERVICE} 还在（桌面版的 Cowork 功能装的）",
             "cam 不动系统服务。桌面版还装着的话它是正常的；卸载以后还在，有人反馈会让桌面版重装失败，"
@@ -10996,7 +11001,8 @@ def env_leftovers(store):
                  "这是 cam 的东西，不算残留；不想留某个号：cam rm 名字 --logout")
     notes.append("卸载、清理只动这台电脑：账号和聊天记录在 Anthropic 的服务器上，不受影响")
     return {"cam": cam, "manual": manual, "notes": notes, "clean": not cam and not manual,
-            "desktop_uninstall": bool(can_desk and (auto or data))}  # 面板上要不要给“卸载桌面版…”
+            "desktop_uninstall": bool(can_desk and (auto or data)),  # 面板上要不要给“卸载桌面版…”
+            "desktop_backups": kept_desk}                            # 要不要给“搬回桌面版数据…”“删掉桌面版数据备份…”
 
 
 def cmd_env_leftovers(store, args):
@@ -11026,7 +11032,7 @@ def cmd_env_leftovers(store, args):
 # cam desktop uninstall、面板残留检查卡片上的“卸载桌面版…”。只管桌面版，Claude Code 命令行不动。先列出要动什么，确认了才动：
 #   1. 退出桌面版；
 #   2. 数据（登录、MCP 配置、对话缓存）整个搬到 cam 的 env-backups/<时间>-desktop/，能搬回来（--undo）；keep_data 时不动；
-#   3. 卸程序：macOS 删 Claude.app；Windows 老的安装器装的（%LOCALAPPDATA%\AnthropicClaude）跑它自己的 Update.exe --uninstall，
+#   3. 卸程序：macOS 删 Claude.app（先整个改名再删，改不动就原样不动）；Windows 老的安装器装的（%LOCALAPPDATA%\AnthropicClaude）跑它自己的 Update.exe --uninstall，
 #      商店包（MSIX，包名 Claude）用 Remove-AppxPackage；看不出怎么装的不替人卸；
 #   4. 程序没卸成：把第 2 步搬走的放回去，报原因；卸成了再删缓存、日志、偏好设置这类能再生的。
 # 不动的：cam 给各账号单独开的桌面版配置（desktop-profiles/，是 cam 的数据）；macOS 钥匙串里的“Claude Safe Storage”
@@ -11192,8 +11198,22 @@ def _remove_retry(path, tries=5):
     raise last
 
 
+def _remove_app_bundle(app):
+    """删 macOS 的 Claude.app：先在原地整个改个名字（一步：要么改成、要么原样不动），再删改了名的那份。
+    直接逐个文件删的话，删到一半没权限会留下半个打不开的程序，还没法说“没卸成、照常能用”。
+    改名失败抛 OSError（程序原样没动）；改成了但没删干净，返回还剩的那个路径，删干净了返回 None。"""
+    stage = os.path.join(os.path.dirname(app), f".{os.path.basename(app)}.cam-removing")
+    if os.path.lexists(stage):
+        _rmtree_quiet(stage)  # 上次没删干净的
+    os.rename(app, stage)
+    _rmtree_quiet(stage)
+    return stage if os.path.lexists(stage) else None
+
+
 def _desktop_remove_target(t):
-    """按 desktop_program_targets 给的办法卸一份。没卸成抛 CamError / OSError / subprocess.TimeoutExpired。"""
+    """按 desktop_program_targets 给的办法卸一份，返回 [卸掉了、但还要人收尾的说明]。
+    没卸成抛 CamError / OSError / subprocess.TimeoutExpired（这时程序还在、还能用）。"""
+    notes = []
     if t.get("cmd"):
         r = subprocess.run(t["cmd"], capture_output=True, timeout=300, stdin=subprocess.DEVNULL, **NO_WINDOW)
         if r.returncode != 0:
@@ -11210,10 +11230,17 @@ def _desktop_remove_target(t):
             raise CamError("Remove-AppxPackage 跑完了，但这个包还登记着：到 设置 → 应用 → 已安装的应用 里卸载 Claude")
     for x in t.get("remove") or []:
         try:
-            _remove_retry(x)
+            if IS_MAC and x.endswith(".app") and os.path.isdir(x) and not os.path.islink(x):
+                rest = _remove_app_bundle(x)
+                if rest:
+                    notes.append(f"{short_path(x)} 已经卸掉了，但有些文件没删干净，剩在 {rest}："
+                                 "在访达里按 Shift+Command+G 粘贴这个路径，把它拖进废纸篓")
+            else:
+                _remove_retry(x)
         except PermissionError as e:
-            raise CamError(f"没有权限删 {short_path(x)}（{e.strerror or e}）："
+            raise CamError(f"没有权限删 {short_path(x)}（{e.strerror or e}），程序没有动："
                            + ("在访达的“应用程序”里把 Claude 拖进废纸篓（会问密码）" if IS_MAC else "先确认桌面版退干净了，再手动删掉这个文件夹")) from e
+    return notes
 
 
 def desktop_uninstall(store, keep_data=False, keychain=False):
@@ -11257,7 +11284,7 @@ def desktop_uninstall(store, keep_data=False, keychain=False):
                 manual.append(f"{short_path(t['path'])}（{t['kind']}）：{t['how']}")
                 continue
             try:
-                _desktop_remove_target(t)
+                manual += _desktop_remove_target(t)
                 done.append(f"卸掉了 {short_path(t['path'])}（{t['kind']}）")
             except subprocess.TimeoutExpired:
                 failed.append({"path": short_path(t["path"]), "error": "等了 5 分钟还没卸完"})
