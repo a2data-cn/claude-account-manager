@@ -10612,6 +10612,22 @@ class SumsTest(unittest.TestCase):
         cls.cam = cam
 
     @unittest.skipUnless(shutil.which("git") and os.path.exists(os.path.join(ROOT, ".git")), "不是 git 仓库")
+    def test_page_scripts_only_use_constants_they_define(self):
+        """面板和菜单栏小卡片的脚本里，全大写的常量（NUM_ICONS.includes(…) 这种）用到的都得定义过。
+        小卡片“设置”里有一行把 NUM_ICONS 写成了 NUM_s.iconS：语法没错，node --check 查不出来，Mac 上一点“设置”才报
+        “Can't find variable: NUM_s”，卡片整块变成“连不上后端”。"""
+        def undefined(html):
+            js = "\n".join(re.findall(r"<script>(.*?)</script>", html, re.S))
+            declared = set(re.findall(r"\b(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)", js))
+            declared |= {n for group in re.findall(r"\b(?:const|let|var)\s+([^=;]+?)=", js) for n in re.split(r"[,\s{}\[\]]+", group) if n}
+            used = set(re.findall(r"(?<![\w$.\"'`/-])([A-Z][A-Z0-9]*(?:_[A-Za-z0-9]+)+)(?=\s*(?:\.[A-Za-z_]|\[|\())", js))
+            return sorted(u for u in used if u not in declared), len(used)
+        for name in ("panel.html", "mini.html"):
+            missing, used = undefined(self.cam.panel_html(name))
+            self.assertGreater(used, 3, name)  # 真的查到了东西
+            self.assertEqual(missing, [], f"{name} 里用了没定义的常量")
+        self.assertEqual(undefined("<script>const NUM_ICONS = [1]; f(!NUM_s.iconS.includes(x)); g(NUM_ICONS.includes(x));</script>")[0], ["NUM_s"])
+
     def test_sums_file_is_current(self):
         r = subprocess.run([sys.executable, os.path.join(HERE, "gen-sums.py"), "--check"], capture_output=True,
                            text=True, encoding="utf-8")

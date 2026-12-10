@@ -403,7 +403,7 @@ button { font: inherit; color: inherit; }
       <div class="row mbrow"><div class="lab"><b>菜单栏</b><span>图标和旁边写什么，选了菜单栏马上换。图标的颜色和闪法表示状态</span></div></div>
       ${mbPreview(s, menubarInfo())}
       <div class="mbopt"><span class="k">图标</span><span class="seg-mini tight" role="group" aria-label="菜单栏图标">${MB_ICONS.map(([v, t]) => `<button type="button" data-icon="${v}" aria-pressed="${s.icon === v}">${t}</button>`).join("")}</span></div>
-      <div class="mbopt"><span class="k">旁边写什么（可以多选，都不选就只有图标）</span><span class="mbchips" role="group" aria-label="图标旁边写什么">${MB_TEXT.filter(([v]) => !NUM_s.iconS.includes(s.icon) || (v !== "five" && v !== "seven")).map(([v, t]) => `<button type="button" data-mbtext="${v}" aria-pressed="${(s.text || []).includes(v)}">${t}</button>`).join("")}</span></div>
+      <div class="mbopt"><span class="k">旁边写什么（可以多选，都不选就只有图标）</span><span class="mbchips" role="group" aria-label="图标旁边写什么">${MB_TEXT.filter(([v]) => !NUM_ICONS.includes(s.icon) || (v !== "five" && v !== "seven")).map(([v, t]) => `<button type="button" data-mbtext="${v}" aria-pressed="${(s.text || []).includes(v)}">${t}</button>`).join("")}</span></div>
       <div class="row"><div class="lab"><b>全局快捷键</b><span>⌃⌥⌘C 打开菜单，⌃⌥⌘1…9 切到第几个号</span></div></div>
       <div class="hint">切流式 / 经典会重写插件的启动脚本并重新打开 SwiftBar（几秒）。<a href="#" data-act="set-close">收起</a></div></div>`;
   }
@@ -434,10 +434,10 @@ button { font: inherit; color: inherit; }
         body: body === undefined ? undefined : JSON.stringify(body), signal: ctl ? ctl.signal : undefined });
       try { data = await res.json(); } catch (_) {}
     } catch (e) {
-      if (e && e.name === "AbortError") throw new Error("后端没有响应");
+      if (e && e.name === "AbortError") { const err = new Error("后端没有响应"); err.api = true; throw err; }
       const err = new Error("连不上后端"); err.net = true; throw err;  // 没连上（没在跑，或者正在用新代码重启）：不显示浏览器的英文报错
     } finally { clearTimeout(timer); }
-    if (!res.ok) throw new Error((data && data.error) || ("HTTP " + res.status));
+    if (!res.ok) { const err = new Error((data && data.error) || ("HTTP " + res.status)); err.api = true; throw err; }
     return data;
   }
   function dur(ms) {
@@ -965,10 +965,22 @@ button { font: inherit; color: inherit; }
         stamp = state.code_stamp || stamp;
         render();
       }
-      catch (e) { $("#main").innerHTML = `<div class="tile glass empty">连不上后端${e.net ? "" : "：" + esc(e.message)}<br>确认 cam serve 还在运行</div>`; }
+      catch (e) { showFail(e); }
       finally { loading = null; }
     })();
     return loading;
+  }
+  // 读不出来、画不出来时整块换成一句话。分清是谁的问题：连不上（cam serve 没在跑、正在重启）、后端答了个错、
+  // 还是这个页面自己的脚本出错。最后一种和 cam serve 无关：先把设置页收起来再画一次（出过“设置”一打开就报错、
+  // 卡片常驻所以一直卡在那一页的事），还不行就给“重新加载”
+  function showFail(e) {
+    if (!e.net && !e.api && showSettings) {
+      showSettings = false;
+      try { say("设置页打不开：" + e.message, "bad"); return; } catch (_) {}  // say 里会重画
+    }
+    $("#main").innerHTML = e.net ? `<div class="tile glass empty">连不上后端<br>确认 cam serve 还在运行</div>`
+      : e.api ? `<div class="tile glass empty">后端报错：${esc(e.message)}<br><a href="#" data-act="reload">重新加载</a></div>`
+        : `<div class="tile glass empty">卡片显示出错了：${esc(e.message)}<br>不是 cam serve 的问题。<a href="#" data-act="reload">重新加载</a></div>`;
   }
   function say(text, cls) {  // 成功的提示 2.5 秒，出错的 6 秒
     msg = text ? { text, cls: cls || "" } : null;
@@ -1056,7 +1068,12 @@ button { font: inherit; color: inherit; }
     if (act === "open-now" && ask && ask.open) openAcc(ask.open, "claude_desktop", ask.label, true);
     if (act === "pend-now" && state.pending_switch) run(() => switchTo(state.pending_switch.account, "now"));
     if (act === "pend-cancel") run(async () => { state = await api("DELETE", "/api/pending-switch"); say("已取消", "wait"); });
-    if (act === "settings") { showSettings = !showSettings; render(); if (showSettings) loadSettings(); }
+    if (act === "reload") { ev.preventDefault(); location.reload(); return; }
+    if (act === "settings") {
+      showSettings = !showSettings;
+      try { render(); } catch (e) { showFail(e); return; }  // 设置页画不出来：收起来、说一声，不让卡片卡死
+      if (showSettings) loadSettings();
+    }
     if (act === "set-close") { ev.preventDefault(); showSettings = false; render(); }
     if (act === "rename") { renaming = btn.dataset.id; render(); const i = $(".rn input"); if (i) { i.focus(); i.select(); } }
     if (act === "rn-cancel") { renaming = null; render(); }

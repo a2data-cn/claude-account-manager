@@ -3831,7 +3831,14 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       loadFailed = e.status === 401 ? "auth" : "net";
       $("#light").hidden = true;  // 灯是旧数据画的，后端都连不上了不能还亮着绿灯
       if (e.status === 401) renderLogin(token ? "令牌不对，请重新输入。" : null);
-      else { showTab("accounts", { save: false }); $("#list").innerHTML = `<div class="panel empty"><h2>连不上后端</h2><p class="hint">${e.net ? "" : esc(e.message) + "。"}确认电脑上的 cam serve 或桌面版还在运行，它起来后这个页面会自己恢复。</p></div>`; }
+      else {
+        // 不是没连上、也不是后端答的错：是这个页面自己的脚本出错了，和 cam serve 无关，别让人去查它（小卡片出过这样的事）
+        const own = !e.net && !e.status && e.message !== "后端没有响应";
+        showTab("accounts", { save: false });
+        $("#list").innerHTML = own
+          ? `<div class="panel empty"><h2>页面显示出错了</h2><p class="hint">${esc(e.message)}。不是 cam serve 的问题：刷新一下页面试试；还是这样，把这句话发给维护的人。</p></div>`
+          : `<div class="panel empty"><h2>连不上后端</h2><p class="hint">${e.net ? "" : esc(e.message) + "。"}确认电脑上的 cam serve 或桌面版还在运行，它起来后这个页面会自己恢复。</p></div>`;
+      }
     }
   }
   // 红绿灯跟着 Claude Code 的状态走（在不在执行、是不是弹着确认等你）：页面开着时每 15 秒只取这几项，变了才重画灯；
