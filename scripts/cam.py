@@ -1427,6 +1427,257 @@ def running_warning(procs):
             "并可能在刷新 token 后把旧账号写回。请退出这些会话后重开（可用 claude --continue 接着聊）。")
 
 
+# ---- 彻底清理、卸载、恢复都要先退掉 claude：说清楚还开着的是哪几个、从哪个程序里开的；面板上点过确认以后替人把它们结束掉
+
+# 从 claude 进程往上一层层找父进程，碰到这些程序就知道它是从哪开的。每项：（说法，进程名的正则或 None，程序路径的正则或 None），
+# 进程名去掉目录、开头的 -（登录 shell）和 .exe，都按小写、正斜杠比
+LAUNCHER_APPS = (
+    ("Claude 桌面版里开的", None, r"anthropicclaude/|/claude\.app/|/windowsapps/[^/]*claude"),
+    ("Cursor 里开的", r"cursor( helper.*)?", r"/cursor\.app/|/\.cursor-server/"),
+    ("Windsurf 里开的", r"windsurf( helper.*)?", r"/windsurf\.app/|/\.windsurf-server/"),
+    ("VS Code 里开的", r"code( - insiders)?|code helper.*|codium|vscodium", r"/visual studio code[^/]*\.app/|/microsoft vs code[^/]*/|/\.vscode-server/"),
+    ("JetBrains 的编辑器里开的", r"(idea|pycharm|webstorm|goland|clion|rider|phpstorm|rubymine|datagrip|studio)(64)?", None),
+    ("Windows 终端里开的", r"windowsterminal|openconsole", None),
+    ("iTerm 里开的", r"iterm2?", None),
+    ("“终端”App 里开的", r"terminal", r"/terminal\.app/"),
+    ("终端窗口里开的", r"gnome-terminal.*|konsole|xterm|xfce4-terminal|kitty|alacritty|wezterm.*|ghostty|foot|tilix|terminator|warp|tabby|hyper", None),
+    ("tmux 里开的", r"tmux.*", None),
+    ("screen 里开的", r"screen", None),
+    ("SSH 远程登录后开的", r"sshd.*", None),
+)
+LAUNCHER_SHELLS = (
+    ("PowerShell 窗口里开的", r"powershell|pwsh"),
+    ("命令提示符（cmd）窗口里开的", r"cmd"),
+    ("终端里开的", r"(ba|z|fi|da|k|tc|c)?sh|nu|login"),
+)
+LAUNCHED_BY_CAM = "cam 自己开的（查版本、升级用，一会儿就退）"
+NO_PROJECT = "看不出是哪个项目"
+# 每行：pid、父进程 pid、启动时间（Unix 秒，拿不到是空的）、程序路径（拿不到就是名字）；路径放最后
+WIN_PARENTS_PS = ("$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | ForEach-Object { $t = ''; "
+                  "try { if ($_.CreationDate) { $t = ([DateTimeOffset]$_.CreationDate).ToUnixTimeSeconds() } } catch {}; "
+                  "$n = $_.ExecutablePath; if (-not $n) { $n = $_.Name }; "
+                  "\"$($_.ProcessId)`t$($_.ParentProcessId)`t$t`t$n\" }")
+
+
+def parse_process_parents(text):
+    """WIN_PARENTS_PS 的输出 → {pid: (父进程 pid, 程序路径或名字, 启动时间（Unix 秒）或 None)}，不成样子的行跳过。"""
+    out = {}
+    for line in str(text or "").splitlines():
+        parts = line.rstrip("\r").split("\t", 3)
+        if len(parts) == 4 and parts[0].strip().isdigit() and parts[1].strip().isdigit():
+            st = parts[2].strip()
+            out[int(parts[0].strip())] = (int(parts[1].strip()), parts[3].strip(), int(st) if st.isdigit() and int(st) > 0 else None)
+    return out
+
+
+def process_parents():
+    """本机每个进程的 {pid: (父进程 pid, 程序路径或名字, 启动时间或 None)}，查不出来是空的。
+    只用来说“这个 claude 是从哪个程序里开的”、认出面板服务自己的上级；结束谁不看它，看 running_claude_processes。"""
+    root = proc_root()
+    out = {}
+    if root:
+        try:
+            pids = [p for p in os.listdir(root) if p.isdigit()]
+        except OSError:
+            return out
+        for pid in pids:
+            stat = _proc_file(root, pid, "stat")
+            if not stat:
+                continue
+            try:  # 进程名里可能有空格和括号：从最后一个 ) 后面数，第 2 项是父进程，第 20 项是启动时间（时钟周期）
+                head, tail = stat.rsplit(b")", 1)
+                f = tail.split()
+                ppid, start = int(f[1]), int(f[19])
+                comm = head.split(b"(", 1)[1].decode("utf-8", "replace")
+            except (IndexError, ValueError):
+                continue
+            argv = [a for a in (_proc_file(root, pid, "cmdline") or b"").split(b"\0") if a]
+            out[int(pid)] = (ppid, argv[0].decode("utf-8", "replace") if argv else comm, start)
+        return out
+    try:
+        if IS_WIN:
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", WIN_PARENTS_PS], capture_output=True, timeout=20, **NO_WINDOW)
+            return parse_process_parents(decode_output(r.stdout)) if r.returncode == 0 else out
+        txt = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return out
+    for line in txt.splitlines():
+        p = line.strip().split(None, 2)  # comm 是程序的完整路径，里面可能有空格
+        if len(p) == 3 and p[0].isdigit() and p[1].isdigit():
+            out[int(p[0])] = (int(p[1]), p[2].strip(), None)
+    return out
+
+
+def _launcher_phrase(path):
+    """一个父进程的程序路径（或名字）→ (说法, 是不是认识的程序)；shell 只算“哪种窗口”，不认识的是 ("", False)。"""
+    low = str(path or "").replace("\\", "/").lower()
+    name = low.split(": ", 1)[0].rsplit("/", 1)[-1].lstrip("-")  # “sshd: me@pts/0”这类自己改过标题的：冒号前面才是名字
+    name = name[:-4] if name.endswith(".exe") else name
+    for phrase, names, paths in LAUNCHER_APPS:
+        if (names and re.fullmatch(names, name)) or (paths and re.search(paths, low)):
+            return phrase, True
+    for phrase, names in LAUNCHER_SHELLS:
+        if re.fullmatch(names, name):
+            return phrase, False
+    return "", False
+
+
+def process_ancestors(pid, table):
+    """pid 的上级进程（父、祖父…）的 pid，按 process_parents() 的表往上数；不含它自己。
+    Windows 上父进程退了以后 pid 会被别的程序拿去用：“父进程”比它还晚启动的不算，到此为止。"""
+    out, cur = [], pid
+    for _ in range(16):
+        row = table.get(cur)
+        if not row:
+            break
+        ppid = row[0]
+        parent = table.get(ppid)
+        if not parent or ppid <= 0 or ppid == pid or ppid in out:
+            break
+        if IS_WIN and row[2] and parent[2] and parent[2] > row[2] + 2:
+            break
+        out.append(ppid)
+        cur = ppid
+    return out
+
+
+def launched_from(pid, table, me=None):
+    """pid 这个进程是从哪个程序里开的（“VS Code 里开的”“Windows 终端里开的”…），看不出来是空串。
+    往上先碰到认识的程序（LAUNCHER_APPS）算数；一路只有 shell 就说是哪种窗口——几层 shell 套着的算最外面那层
+    （PowerShell 窗口里经 cmd 的包装脚本开的，人看到的是 PowerShell 窗口）；上级是 cam 自己（me）就说是 cam 开的。"""
+    me = os.getpid() if me is None else me
+    shell = ""
+    for ppid in process_ancestors(pid, table):
+        if ppid == me:
+            return LAUNCHED_BY_CAM
+        phrase, app = _launcher_phrase(table[ppid][1])
+        if app:
+            return phrase
+        shell = phrase or shell
+    return shell
+
+
+_FROM_SEEN = {}  # (pid, 命令行) → (从哪开的, 是不是面板服务自己的上级, 程序路径)：同一个进程只往上找一次（Windows 上要起一次 PowerShell）
+_FROM_LOCK = threading.Lock()
+
+
+def running_claude_view(procs=None):
+    """还开着的 Claude Code 一行一个，给人看清楚是哪几个：[{"pid", "project", "cwd", "started_at", "from", "exe", "host"}]。
+    project（文件夹名，聊天机器人的写是哪个机器人）/ cwd / started_at 和会话页的说法一样（看不出来是 None）；from 是从哪个程序里开的（launched_from）；exe 是它的程序路径
+    （只有路径，不带参数：命令行里可能有提示词）；host 为真是这个 cam 进程自己就在它里面跑（结束它 cam 也跟着退，不替人结束）。
+    进程没查出来（ProcsUnknown）返回 None。"""
+    procs = running_claude_processes() if procs is None else procs
+    if isinstance(procs, ProcsUnknown):
+        return None
+    keys = [(pid, cmd) for pid, cmd in procs]
+    with _FROM_LOCK:
+        for k in [k for k in _FROM_SEEN if k not in keys]:
+            del _FROM_SEEN[k]
+        if any(k not in _FROM_SEEN for k in keys):
+            table = _quiet(process_parents)[0] or {}
+            mine = set(process_ancestors(os.getpid(), table))
+            for pid, cmd in (keys if table else ()):  # 这次没查出来就不记，下次再查
+                path = (table.get(pid) or (0, ""))[1]
+                _FROM_SEEN[(pid, cmd)] = (launched_from(pid, table), pid in mine,
+                                          short_path(path) if re.search(r"[\\/]", path) else "")
+        seen = dict(_FROM_SEEN)
+    # 工作目录、启动时间：系统看得出的 + Claude Code 自己记的 + 钩子记的（和会话页同一套，但不去读会话记录的内容：那个慢）
+    info = _quiet(claude_proc_info, procs)[0] or {}
+    recs = {pid: rec for pid, _, rec, _, _ in (_quiet(lambda: match_sessions(procs, info, _load_session_state()["sessions"]))[0] or [])}
+    h = home().replace("\\", "/").rstrip("/")
+    out = []
+    for pid, cmd in keys:
+        inf, rec = info.get(pid) or {}, recs.get(pid) or {}
+        cwd = str(inf.get("cwd") or rec.get("cwd") or "").replace("\\", "/").rstrip("/")
+        shown = "~" + cwd[len(h):] if h and (cwd == h or cwd.startswith(h + "/")) else cwd
+        started = None
+        if inf.get("secs") is not None:
+            started = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=inf["secs"])
+        elif isinstance(rec.get("first_ts"), (int, float)) and rec["first_ts"] > 0:
+            started = dt.datetime.fromtimestamp(float(rec["first_ts"]), dt.timezone.utc)
+        frm, host, exe = seen.get((pid, cmd), ("", False, ""))
+        bot = inf.get("bot")
+        out.append({"pid": pid, "project": bot_label(*bot) if bot else (os.path.basename(cwd) or None), "cwd": shown or None,
+                    "started_at": started.replace(microsecond=0).isoformat() if started else None,
+                    "from": frm, "exe": exe, "host": host})
+    return out
+
+
+def running_row_text(r):
+    """running_claude_view 的一行写成一句：“alpha（~/work/alpha）· VS Code 里开的 · pid 1234”。项目看不出来时写程序路径。"""
+    what = r.get("project") or ""
+    if r.get("cwd") and r["cwd"] != what:
+        what += f"（{r['cwd']}）" if what else r["cwd"]
+    return " · ".join(x for x in (what or r.get("exe") or "", r.get("from") or "", f"pid {r['pid']}") if x)
+
+
+def running_block(procs=None):
+    """“有 claude 在运行，所以这件事先不做”那句话的前半句：有几个、是哪几个；查不出来就说看不出来。"""
+    procs = running_claude_processes() if procs is None else procs
+    if isinstance(procs, ProcsUnknown):
+        return "看不出有没有 claude 在运行（这次没查出进程）"
+    rows = _quiet(running_claude_view, procs)[0] or [{"pid": pid} for pid, _ in procs]
+    return (f"有 {len(procs)} 个 claude 在运行（" + "；".join(running_row_text(r) for r in rows[:3])
+            + ("…" if len(rows) > 3 else "") + "）")
+
+
+def env_purge_running(procs=None):
+    """{"running": 几个 claude 开着（查不出来是 None）, "procs": 是哪几个（running_claude_view）}：
+    “彻底清理”确认框里那一段；面板在等人退掉 claude 时隔几秒单独问一次（GET /api/env-purge?running=1）。"""
+    procs = running_claude_processes() if procs is None else procs
+    if isinstance(procs, ProcsUnknown):
+        return {"running": None, "procs": None}
+    return {"running": len(procs), "procs": running_claude_view(procs)}
+
+
+QUIT_WAIT = 8  # 结束 claude 以后最多等几秒看它们退干净没有
+
+
+def _kill_pid(pid, hard=False):
+    """结束一个进程。Windows 上连它开的子进程一起强制结束（控制台程序收不到“请退出”）；别的系统先 SIGTERM，hard 时 SIGKILL。
+    测试里整个换掉，不会真的去结束谁。"""
+    if IS_WIN:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15, **NO_WINDOW)
+    else:
+        os.kill(pid, signal.SIGKILL if hard else signal.SIGTERM)
+
+
+def quit_claude_processes(wait=QUIT_WAIT):
+    """结束还开着的 Claude Code（面板上“结束它们”，人点过确认）。现查一遍进程再动手，不用页面上那份可能过时的 pid；
+    结束后等它们退干净（别的系统上等到一半还没退的改用 SIGKILL）。cam 自己所在的那个 claude 不动（它退了 cam 也跟着退）；
+    cam 在某个 claude 里面跑（环境变量 CLAUDECODE）、进程的上下级又没查出来时认不出是哪个，抛 CamError，什么都不结束。
+    返回 {"ended": 退掉了几个, "running", "procs"}，后两样是现在还开着的（同 env_purge_running：没退掉的、又被开起来的、没动的）。
+    进程查不出来时抛 CamError，什么都不结束。"""
+    procs = running_claude_processes()
+    if isinstance(procs, ProcsUnknown):
+        raise CamError("这次没查出有哪些进程在运行，什么都没结束。过几秒再试，或者自己把 claude 退掉")
+    table = _quiet(process_parents)[0] or {}
+    if not table and os.environ.get("CLAUDECODE"):  # cam 是从一个 claude 里面启动的，又认不出是哪个：一结束就可能把自己也带走
+        raise CamError("这个面板是从一个 claude 里面启动的，这次又没查出是哪一个，所以什么都没结束。过几秒再试，或者自己把 claude 退掉")
+    mine = set(process_ancestors(os.getpid(), table)) | {os.getpid()}
+    targets = [pid for pid, _ in procs if pid not in mine]
+    for pid in targets:
+        _quiet(_kill_pid, pid)
+    end = time.monotonic() + wait
+    hard_at = None if IS_WIN else time.monotonic() + wait / 2
+    left, alive = procs, set(targets)
+    while targets:
+        time.sleep(0.3)
+        left = running_claude_processes()
+        if not isinstance(left, ProcsUnknown):
+            alive = {p for p, _ in left} & set(targets)
+            if not alive:
+                break
+        now = time.monotonic()
+        if now >= end:
+            break
+        if hard_at is not None and now >= hard_at:
+            hard_at = None
+            for pid in alive:
+                _quiet(_kill_pid, pid, True)
+    return {"ended": len(targets) - len(alive), **env_purge_running(left)}
+
+
 def repair_oauth_account(store, data, acc):
     """当前登录已经是 acc，但 ~/.claude.json 里的 oauthAccount 不是它的（上次切换只完成了一半，
     或旧会话把凭据写回了）：用 acc 保存的 oauthAccount 改回来。返回是否改了。"""
@@ -5588,7 +5839,7 @@ def _session_rows(procs, data=None, detail=False):
             if h and (shown == h or shown.startswith(h + "/")):
                 shown = "~" + shown[len(h):]
             row.update({
-                "project": bot_label(*bot) if bot else (os.path.basename(cwd.replace("\\", "/").rstrip("/")) or shown or "看不出是哪个项目"),
+                "project": bot_label(*bot) if bot else (os.path.basename(cwd.replace("\\", "/").rstrip("/")) or shown or NO_PROJECT),
                 "cwd": shown or None, "login": login, "login_text": LOGIN_TEXT.get(login) if login and login != "machine" else None,
                 "account_id": acc_id, "account": names.get(acc_id) if acc_id else None,
                 "model": model, "started_at": started.replace(microsecond=0).isoformat() if started else None,
@@ -6741,15 +6992,24 @@ def make_handler(store, token):
                     return self._send(200, {"message": msg or "安装完成", "version": cc_version_view(store, refresh=True)})
                 if method == "GET" and parts == ["env-purge"]:  # 彻底清理要先给人看的：移走哪些、能不能恢复
                     # 大小限时量，没量完的是空的、"sizing" 为真：面板隔两秒带 ?sizes=1 再问（只回大小那几样）
+                    # 有 claude 开着时确认按钮点不了：面板隔几秒带 ?running=1 再问（只回还有几个开着、是哪几个），退干净了按钮自己亮
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    if (q.get("running") or [""])[0]:
+                        return self._send(200, env_purge_running())
                     return self._send(200, env_purge_view(store, sizes_only=bool((q.get("sizes") or [""])[0])))
                 if method == "POST" and parts == ["env-purge"]:
                     # {"purge": true, "confirm": "彻底清理"}：移走整个 Claude Code 配置（要带上这四个字，免得误点），
                     # 再带 drop_backups: true 把以前留下的备份删掉、no_backup: true 这次的也不留（都恢复不了）；
-                    # {"restore": true}：放回去；{"drop_backups": true, "confirm": "删除备份"}：只删以前留下的备份，不清理
+                    # {"restore": true}：放回去；{"drop_backups": true, "confirm": "删除备份"}：只删以前留下的备份，不清理；
+                    # {"quit_running": true, "confirm": "结束 claude"}：把还开着的 claude 结束掉（不清理），回还剩哪几个；
+                    # 清理时再带 force: true：进程查不出来、人说已经都退了，照样清理（查得出有 claude 开着时不认）
                     b = self._body()
                     if b.get("restore") is True:
                         return self._send(200, env_purge_restore(store))
+                    if b.get("purge") is not True and b.get("quit_running") is True:
+                        if b.get("confirm") != "结束 claude":
+                            raise CamError("要结束还开着的 claude 请带 quit_running: true 和 confirm: “结束 claude”")
+                        return self._send(200, quit_claude_processes())
                     if b.get("purge") is not True and b.get("drop_backups") is True:
                         if b.get("confirm") != "删除备份":
                             raise CamError("要删除备份请带 drop_backups: true 和 confirm: “删除备份”")
@@ -6761,7 +7021,8 @@ def make_handler(store, token):
                     for k, label in ENV_PURGE_STEPS:
                         prog.add(k, label)
                     try:
-                        return self._send(200, env_purge_run(store, drop_backups=b.get("drop_backups") is True,
+                        force = b.get("force") is True and isinstance(running_claude_processes(), ProcsUnknown)
+                        return self._send(200, env_purge_run(store, force=force, drop_backups=b.get("drop_backups") is True,
                                                              keep_backup=b.get("no_backup") is not True, prog=prog))
                     finally:
                         prog.close()
@@ -10228,8 +10489,9 @@ def uninstall_targets():
 def env_uninstall(force=False):
     """卸载本机能自动卸的每一份 Claude Code（见 uninstall_targets），配置不动。有 claude 在运行（或者看不出来）时拒绝（force 照做）。
     返回 {"done": [说明], "failed": [{"path", "error"}], "manual": [说明], "left": 卸完还剩的 claude 路径}。"""
-    if claude_may_be_running() and not force:
-        raise CamError("有 claude 在运行（或者看不出来）：先退出所有 claude 再卸载，不然文件正被占用、会卸不干净")
+    procs = running_claude_processes()
+    if claude_may_be_running(procs) and not force:
+        raise CamError(running_block(procs) + "：先退出所有 claude 再卸载，不然文件正被占用、会卸不干净")
     versions_forget()
     done, failed, manual = [], [], []
     for t in uninstall_targets():
@@ -10568,7 +10830,7 @@ def _copy_over(src, dst):
 
 def env_purge_view(store, wait=None, sizes_only=False):
     """面板“彻底清理”要先给人看的：会移走哪些（多大），还会清掉别处的哪些中转设置（哪几项要管理员确认），
-    有没有能恢复的上一次，有没有 claude 在跑。wait：量大小最多等几秒（默认 SIZE_WAIT），没量完的大小是 None、"sizing" 为真。
+    有没有能恢复的上一次，有没有 claude 在跑（"running" 几个、"procs" 是哪几个，见 env_purge_running）。wait：量大小最多等几秒（默认 SIZE_WAIT），没量完的大小是 None、"sizing" 为真。
     sizes_only：只回大小那几样（"move"、"backups"、"sizing"），面板等大小量完时隔两秒问一次用，不重查别的。"""
     wait = SIZE_WAIT if wait is None else wait
     end = time.monotonic() + wait
@@ -10584,7 +10846,7 @@ def env_purge_view(store, wait=None, sizes_only=False):
         procs = running_claude_processes()
         rest = {"env": [{"text": f["text"], "admin": needs_admin(f)} for f in purge_env_items()],
                 "keychain": use_keychain() and keychain_exists(), "restore_at": (last[1] or {}).get("at") if last else None,
-                "running": None if isinstance(procs, ProcsUnknown) else len(procs)}
+                **env_purge_running(procs)}
     sizes = sizes_soon(items, max(0, end - time.monotonic()))
     tsz, bsz = sizes[:len(targets)], sizes[len(targets):]
     move = [{"path": short_path(p), "size": None if n is None else human_size(n)} for p, n in zip(targets, tsz)]
@@ -10607,8 +10869,9 @@ def env_purge(store, force=False, prog=None):
     """彻底清理（面板用，同 cam env clean --purge --apply -y）：先把当前登录存进 cam，再把整个 Claude Code 配置移进备份目录。返回备份目录。
     prog 给了就把每一步记进去（ENV_PURGE_STEPS）。"""
     prog = prog or NO_PROGRESS
-    if claude_may_be_running() and not force:
-        raise CamError("有 claude 在运行（或者看不出来）：先退出所有 claude 再彻底清理，不然它们会把配置又写回来")
+    procs = running_claude_processes()
+    if claude_may_be_running(procs) and not force:
+        raise CamError(running_block(procs) + "：先退出所有 claude 再彻底清理，不然它们会把配置又写回来")
     kc = None
     if use_keychain():
         kc = keychain_read()
@@ -10702,8 +10965,9 @@ def env_purge_run(store, force=False, drop_backups=False, keep_backup=True, prog
 def env_purge_restore(store, force=False):
     """把最近一次彻底清理移走的放回去，第二步清掉的中转设置也改回去（env_fix_undo 那一次）。现在那份（清理后新生成的）不删，
     改名留着（加 .before-restore-时间）。返回 {"restored": [...], "kept": [...], "failed": [...], "notes": [...], "backup"}。"""
-    if claude_may_be_running() and not force:
-        raise CamError("有 claude 在运行（或者看不出来）：先退出所有 claude 再恢复")
+    procs = running_claude_processes()
+    if claude_may_be_running(procs) and not force:
+        raise CamError(running_block(procs) + "：先退出所有 claude 再恢复")
     last = next(((d, m) for d, m in env_purge_backups(store) if not (m or {}).get("restored_at")), None)
     if not last:
         raise CamError("没有可以恢复的彻底清理（cam env clean --purge 移走的配置都在 cam 数据目录的 env-backups 里）")

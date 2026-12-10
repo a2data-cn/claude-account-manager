@@ -464,6 +464,11 @@ details.src[open] summary::before { content: "▾"; }
 .ecard .purge-box { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--hot); border-radius: var(--radius); background: color-mix(in srgb, var(--hot) 6%, transparent); }
 .ecard .purge-box h4 { margin: 0 0 6px; color: var(--hot); }
 .ecard .purge-box p, .ecard .purge-box ul { margin: 6px 0; font-size: 13px; }
+/* 还有 claude 开着，按钮点不了：在按钮正上方写明原因、是哪几个、怎么办 */
+.ecard .purge-run { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--warn-soft); }
+.ecard .purge-run li { overflow-wrap: anywhere; }
+.ecard .purge-run .sec-acts { margin: 8px 0 2px; gap: 8px; justify-content: flex-start; }
+.ecard .purge-run + .sec-acts { margin-top: 10px; }
 .cmds summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; cursor: pointer; font-size: 13.5px; font-weight: 650; list-style: none; }
 .cmds summary::-webkit-details-marker { display: none; }
 .cmds summary::after { content: "展开"; margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
@@ -834,6 +839,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 .rm-list .drop::before { content: "– "; color: var(--hot); font-weight: 700; }
 .rm-block { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--hot-soft); color: var(--hot); font-weight: 600; font-size: 13px; }
 .rm-note { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--warn-soft); font-size: 13px; line-height: 1.6; }  /* 移除当前登录的号：先退出登录，说明会发生什么 */
+.rm-diag { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 8px; }  /* 出过事的号：移除前先导一份诊断 */
+.rm-diag span { color: var(--muted); overflow-wrap: anywhere; }
 
 .toast {
   position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);

@@ -385,6 +385,7 @@ class CamTest(unittest.TestCase):
         os.environ["CAM_TEST_NET"] = "net-a"
         self.cam._DESKTOP_STATUS.update(t=0.0, v=None)  # 桌面版状态的缓存不跨用例
         self.cam._DESKTOP_LOGIN.clear()
+        self.cam._FROM_SEEN.clear()  # “这个 claude 是从哪开的”按 pid 记着，不跨用例
         # 跑测试的机器上可能真有 claude 在运行，测试里统一当作没有；cam doctor 读的 /proc 换成一个空的假目录
         self._real_procs = self.cam.running_claude_processes
         self.cam.running_claude_processes = lambda: []
@@ -1420,6 +1421,27 @@ class CamTest(unittest.TestCase):
         env = self.cam.windows_env(0)
         self.assertTrue(env["culture"], env)
         self.assertIsInstance(env["dns"], list)
+
+    def test_process_parents_and_kill_really_work_on_this_machine(self):
+        """真查一次这台机器的父进程表（Linux 读 /proc，macOS 用 ps，Windows 用 PowerShell），再真结束一个进程：
+        只动测试自己刚开的那个子进程。"""
+        cam = self.cam
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        try:
+            with mock.patch.dict(os.environ):
+                os.environ.pop("CAM_TEST_PROC_ROOT", None)  # 这一条看真的进程表，不看 setUp 里那个假的 /proc
+                table = cam.process_parents()
+            self.assertIn(os.getpid(), table)
+            self.assertEqual(table[child.pid][0], os.getpid(), table.get(child.pid))
+            self.assertTrue(table[child.pid][1], table[child.pid])
+            self.assertEqual(cam.process_ancestors(child.pid, table)[0], os.getpid())
+            self.assertEqual(cam.launched_from(child.pid, table), cam.LAUNCHED_BY_CAM)  # 上级就是这个进程自己
+            cam._kill_pid(child.pid)
+            child.wait(timeout=30)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
 
     def test_alerts_in_the_background_round(self):
         """后台一轮里的提醒：7 天额度快满、用满的号过了重置时间说“恢复了”、快到期，都只提醒一次。"""
@@ -7203,6 +7225,229 @@ foreach ($dark in @($false, $true)) {{
             self.assertIn("原生", [k for _, _, k in cam.claude_installs()])  # 第三方那份还在 PATH 最前面（没替人卸），官方的装回来了
             self.assertIn("2.1.9", cam.claude_version(os.path.join(bindir, "claude")))
 
+    def test_purge_says_which_claude_is_running_and_can_end_it(self):
+        """有 claude 开着时“彻底清理”点不了：说清楚是哪几个、从哪个程序里开的，能单独再问一次还有没有；
+        人点了确认才替他结束（现查进程，不动 cam 自己所在的那个）；查不出进程时要人说“已经都退了”才清。"""
+        cam = self.cam
+        # 往上找父进程：先碰到认识的程序算数，一路只有 shell 就说是哪种窗口，上级是 cam 自己就说是 cam 开的
+        table = cam.parse_process_parents(
+            "4\t0\t\tSystem\r\n"
+            "100\t4\t1000\tC:\\Windows\\explorer.exe\r\n"
+            "200\t100\t1100\tC:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe\r\n"
+            "210\t200\t1200\tC:\\Windows\\System32\\cmd.exe\r\n"
+            "211\t210\t1300\tC:\\Users\\me\\.local\\bin\\claude.exe\r\n"
+            "300\t100\t1100\tC:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal_1.2\\WindowsTerminal.exe\r\n"
+            "310\t300\t1200\tC:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\n"
+            "311\t310\t1300\tC:\\Users\\me\\.local\\bin\\claude.exe\r\n"
+            "410\t100\t1200\tC:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\n"
+            "411\t410\t1300\tC:\\Users\\me\\.local\\bin\\claude.exe\r\n"
+            "420\t100\t1200\tC:\\Program Files\\PowerShell\\7\\pwsh.exe\r\n"
+            "421\t420\t1250\tC:\\Windows\\System32\\cmd.exe\r\n"
+            "422\t421\t1300\tC:\\Program Files\\nodejs\\node.exe\r\n"
+            "500\t100\t1100\tC:\\Users\\me\\AppData\\Local\\AnthropicClaude\\app-1.2.3\\claude.exe\r\n"
+            "511\t500\t1300\tC:\\Users\\me\\AppData\\Roaming\\Claude\\claude-code\\2.1.0\\claude.exe\r\n"
+            "611\t9999\t1300\tclaude.exe\r\n"
+            "700\t100\t5000\tC:\\Windows\\System32\\cmd.exe\r\n"
+            "711\t700\t1300\tC:\\Users\\me\\.local\\bin\\claude.exe\r\n"
+            "800\t100\t1000\tC:\\Python312\\python.exe\r\n"
+            "811\t800\t1300\tC:\\Users\\me\\.local\\bin\\claude.exe\r\n"
+            "不是进程表的一行\r\n\r\n")
+        self.assertEqual((len(table), table[4], table[211]), (20, (0, "System", None), (210, "C:\\Users\\me\\.local\\bin\\claude.exe", 1300)))
+        self.assertEqual(cam.process_ancestors(211, table), [210, 200, 100, 4])
+        frm = lambda pid: cam.launched_from(pid, table, me=800)  # noqa: E731
+        self.assertEqual([frm(p) for p in (211, 311, 411, 511, 611, 811)],
+                         ["VS Code 里开的", "Windows 终端里开的", "PowerShell 窗口里开的", "Claude 桌面版里开的", "", cam.LAUNCHED_BY_CAM])
+        self.assertEqual(frm(422), "PowerShell 窗口里开的")  # 几层 shell 套着（PowerShell 窗口里经 cmd 的包装脚本）：算最外面那层，人看到的是那个窗口
+        # Windows 上父进程退了以后 pid 会被别的程序拿去用：“父进程”比它还晚启动的不算
+        with mock.patch.object(cam, "IS_WIN", True):
+            self.assertEqual((frm(711), frm(211)), ("", "VS Code 里开的"))
+        with mock.patch.object(cam, "IS_WIN", False):
+            self.assertEqual(frm(711), "命令提示符（cmd）窗口里开的")
+        for path, want in (("/usr/share/code/code", "VS Code 里开的"), ("C:\\Program Files\\cursor\\Cursor.exe", "Cursor 里开的"),
+                           ("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)", "VS Code 里开的"),
+                           ("/Applications/Claude.app/Contents/MacOS/Claude", "Claude 桌面版里开的"), ("tmux", "tmux 里开的"),
+                           ("-zsh", "终端里开的"), ("sshd: me@pts/0", "SSH 远程登录后开的"),
+                           ("/Applications/iTerm.app/Contents/MacOS/iTerm2", "iTerm 里开的"),
+                           ("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", "“终端”App 里开的"),
+                           ("/usr/bin/python3", ""), ("C:\\Windows\\explorer.exe", ""), ("", "")):
+            self.assertEqual(cam._launcher_phrase(path)[0], want, path)
+        self.assertEqual(cam.running_row_text({"pid": 7, "project": "alpha", "cwd": "~/work/alpha", "from": "VS Code 里开的"}),
+                         "alpha（~/work/alpha） · VS Code 里开的 · pid 7")
+        self.assertEqual(cam.running_row_text({"pid": 7, "project": None, "cwd": None, "from": "", "exe": "~/.local/bin/claude.exe"}),
+                         "~/.local/bin/claude.exe · pid 7")
+        self.assertEqual(cam.running_row_text({"pid": 7}), "pid 7")
+
+        # 结束：现查一遍进程再动手；cam 自己所在的那个 claude（13）不动；先客气地结束，等一半时间还没退的改用强制
+        alive, killed = {11: "claude", 12: "claude --resume", 13: "claude"}, []
+        cam.running_claude_processes = lambda: list(alive.items())
+        parents = {1: (0, "/sbin/init", None), 11: (1, "claude", None), 12: (1, "claude", None), 13: (1, "claude", None),
+                   os.getpid(): (13, "python3", None)}
+
+        def kill(pid, hard=False):
+            killed.append((pid, hard))
+            if pid != 12 or hard:
+                alive.pop(pid, None)
+
+        with mock.patch.object(cam, "_kill_pid", kill), mock.patch.object(cam, "process_parents", lambda: dict(parents)), \
+                mock.patch.object(cam, "IS_WIN", False):
+            rows = {r["pid"]: r for r in cam.running_claude_view()}
+            self.assertEqual([rows[p]["host"] for p in (11, 12, 13)], [False, False, True])
+            r = cam.quit_claude_processes(wait=1.2)
+            self.assertEqual(killed, [(11, False), (12, False), (12, True)])
+            self.assertEqual((r["ended"], r["running"], [(p["pid"], p["host"]) for p in r["procs"]]), (2, 1, [(13, True)]))
+            # 退不掉的（没有权限、又被开起来）：等到时限，照实说还剩哪个
+            alive.update({14: "claude"})
+            parents[14] = (1, "claude", None)
+            killed.clear()
+            with mock.patch.object(cam, "_kill_pid", lambda pid, hard=False: killed.append((pid, hard))):
+                t0 = time.monotonic()
+                r = cam.quit_claude_processes(wait=0.8)
+                self.assertLess(time.monotonic() - t0, 5)
+            self.assertEqual((r["ended"], r["running"], sorted(killed)), (0, 2, [(14, False), (14, True)]))
+            alive.pop(14)
+            # 进程的上下级没查出来，cam 又是从某个 claude 里面启动的（CLAUDECODE）：认不出是哪个，什么都不结束；不在 claude 里面就照常结束
+            alive.update({15: "claude"})
+            killed.clear()
+            with mock.patch.object(cam, "process_parents", lambda: {}):
+                with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+                    with self.assertRaises(cam.CamError) as cm:
+                        cam.quit_claude_processes(wait=0.5)
+                    self.assertIn("什么都没结束", str(cm.exception))
+                    self.assertEqual((killed, sorted(alive)), ([], [13, 15]))
+                env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+                with mock.patch.dict(os.environ, env, clear=True):
+                    r = cam.quit_claude_processes(wait=1.2)
+                self.assertEqual((r["ended"], sorted(killed), sorted(alive)), (2, [(13, False), (15, False)], []))
+            alive.update({13: "claude"})
+            # 进程表查不出来：什么都不结束
+            killed.clear()
+            cam.running_claude_processes = lambda: cam.ProcsUnknown()
+            with self.assertRaises(cam.CamError) as cm:
+                cam.quit_claude_processes(wait=0.5)
+            self.assertIn("什么都没结束", str(cm.exception))
+            self.assertEqual(killed, [])
+            self.assertEqual((cam.env_purge_running(), cam.running_claude_view()), ({"running": None, "procs": None}, None))
+            self.assertIn("看不出有没有 claude 在运行", cam.running_block())
+
+        # 面板走的接口
+        self.login("at-A1", "rt-A1", "uuid-A", "a@x.com")
+        self.assertEqual(self.run_cam("import", "--label", "A"), 0)
+        cfg = os.path.join(self.tmp, ".claude")
+        write(os.path.join(cfg, "settings.json"), "{}")
+        store = cam.Store()
+        token = cam.server_token(store)
+        srv = cam.ThreadingServer(("127.0.0.1", 0), cam.make_handler(store, token))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def call(method, path, body=None):
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}{path}", method=method,
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+            try:
+                with opener.open(req, timeout=60) as r:
+                    return r.status, json.loads(r.read().decode())
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read().decode() or "{}")
+
+        alive.clear()
+        alive[21] = "claude --resume SECRET-PROMPT"
+        cam.running_claude_processes = lambda: list(alive.items())
+        killed.clear()
+        try:
+            with mock.patch.object(cam, "_kill_pid", kill), \
+                    mock.patch.object(cam, "process_parents", lambda: {1: (0, "/sbin/init", None), 20: (1, "/usr/share/code/code", None),
+                                                                      21: (20, "/home/me/.local/bin/claude", None)}):
+                st, v = call("GET", "/api/env-purge")
+                self.assertEqual((st, v["running"]), (200, 1))
+                self.assertEqual(v["procs"], [{"pid": 21, "project": None, "cwd": None, "started_at": None, "from": "VS Code 里开的",
+                                               "exe": "/home/me/.local/bin/claude", "host": False}])
+                self.assertNotIn("SECRET", json.dumps(v, ensure_ascii=False))  # 只给程序路径，不给命令行
+                self.assertEqual(call("GET", "/api/env-purge?running=1"), (200, {"running": 1, "procs": v["procs"]}))
+                # 有 claude 开着：清不了（带 force 也不认），错误里写着是哪个
+                for body in ({"purge": True, "confirm": "彻底清理"}, {"purge": True, "confirm": "彻底清理", "force": True}):
+                    st, res = call("POST", "/api/env-purge", body)
+                    self.assertEqual(st, 400)
+                    self.assertIn("有 1 个 claude 在运行（/home/me/.local/bin/claude · VS Code 里开的 · pid 21）：先退出所有 claude 再彻底清理", res["error"])
+                self.assertTrue(os.path.isdir(cfg))
+                # 结束它：要带确认词；结束完回还剩几个
+                st, res = call("POST", "/api/env-purge", {"quit_running": True})
+                self.assertEqual((st, killed), (400, []))
+                self.assertIn("结束 claude", res["error"])
+                self.assertEqual(call("POST", "/api/env-purge", {"quit_running": True, "confirm": "结束 claude"}),
+                                 (200, {"ended": 1, "running": 0, "procs": []}))
+                self.assertEqual(killed, [(21, False)])
+                self.assertEqual(call("GET", "/api/env-purge?running=1"), (200, {"running": 0, "procs": []}))
+                # 进程查不出来：不带 force 不清；人勾了“已经都退掉了”（force）才清
+                cam.running_claude_processes = lambda: cam.ProcsUnknown()
+                self.assertEqual(call("GET", "/api/env-purge?running=1"), (200, {"running": None, "procs": None}))
+                st, res = call("POST", "/api/env-purge", {"quit_running": True, "confirm": "结束 claude"})
+                self.assertEqual(st, 400)
+                self.assertIn("什么都没结束", res["error"])
+                st, res = call("POST", "/api/env-purge", {"purge": True, "confirm": "彻底清理"})
+                self.assertEqual(st, 400)
+                self.assertIn("看不出有没有 claude 在运行", res["error"])
+                self.assertTrue(os.path.isdir(cfg))
+                st, res = call("POST", "/api/env-purge", {"purge": True, "confirm": "彻底清理", "force": True})
+                self.assertEqual(st, 200, res)
+                self.assertFalse(os.path.exists(cfg))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    @unittest.skipIf(os.name == "nt", "假的 /proc 用符号链接记工作目录（Linux 的做法），Windows 上跳过")
+    def test_running_claude_view_reads_project_and_launcher_from_proc(self):
+        """“还开着的是哪个 claude”：哪个项目（文件夹）、多久前开的、从哪个程序里开的，都从进程表里读；cam 自己所在的那个标出来。"""
+        cam = self.cam
+        proj = os.path.join(self.tmp, "work", "alpha")
+        os.makedirs(proj)
+        self._fake_proc(1, ["/sbin/init"], age=90000)
+        self._fake_proc(40, ["/usr/share/code/code", "--unity-launch"], age=5000, parent=1)
+        self._fake_proc(41, ["/bin/bash"], age=4000, parent=40)
+        self._fake_proc(42, ["claude"], {}, cwd=proj, age=600, parent=41)
+        self._fake_proc(50, ["tmux", "new-session"], age=5000, parent=1)
+        self._fake_proc(51, ["-bash"], age=4000, parent=50)
+        self._fake_proc(52, ["claude", "--resume"], {"DISCORD_STATE_DIR": "/x/discord"}, cwd=self.tmp, age=60, parent=51)
+        self._fake_proc(53, ["/opt/claude/versions/2.1.0", "-p", "SECRET-PROMPT"], age=30, parent=51)  # 读不到工作目录
+        self._fake_proc(os.getpid(), ["python3", "cam.py", "serve"], age=20, parent=52)  # 这个 cam 就在 52 那个 claude 里面跑
+        cam.running_claude_processes = self._real_procs  # 读上面那个假的 /proc（tearDown 换回去）
+        table = cam.process_parents()
+        self.assertEqual((table[42][:2], table[41][:2], table[1][0]), ((41, "claude"), (40, "/bin/bash"), 0))
+        self.assertEqual(cam.process_ancestors(os.getpid(), table), [52, 51, 50, 1])
+        v = cam.env_purge_running()
+        rows = {r["pid"]: r for r in v["procs"]}
+        self.assertEqual((v["running"], sorted(rows)), (3, [42, 52, 53]))
+        a, b, c = rows[42], rows[52], rows[53]
+        self.assertEqual((a["project"], a["from"], a["host"], a["exe"]), ("alpha", "VS Code 里开的", False, ""))
+        self.assertTrue(a["cwd"].startswith("~/") and a["cwd"].endswith("work/alpha"), a["cwd"])
+        age = time.time() - cam.parse_iso(a["started_at"]).timestamp()
+        self.assertTrue(590 <= age <= 620, age)
+        self.assertEqual((b["project"], b["cwd"], b["from"], b["host"]), ("Discord 机器人主会话", "~", "tmux 里开的", True))
+        self.assertEqual((c["project"], c["cwd"], c["from"], c["exe"]), (None, None, "tmux 里开的", "/opt/claude/versions/2.1.0"))
+        self.assertEqual(cam.running_row_text(c), "/opt/claude/versions/2.1.0 · tmux 里开的 · pid 53")
+        msg = cam.running_block()
+        self.assertTrue(msg.startswith("有 3 个 claude 在运行（"), msg)
+        self.assertIn(f"alpha（{a['cwd']}） · VS Code 里开的 · pid 42", msg)
+        self.assertNotIn("SECRET", json.dumps(v, ensure_ascii=False) + msg)
+        with self.assertRaises(cam.CamError) as cm:
+            cam.env_purge(cam.Store())
+        self.assertIn("pid 42", str(cm.exception))
+        self.assertIn("先退出所有 claude 再彻底清理", str(cm.exception))
+        # 同一个进程只往上找一次父进程（Windows 上那是一次 PowerShell）；面板隔几秒问一次，不该每次都查
+        with mock.patch.object(cam, "process_parents", side_effect=AssertionError("不该再查")):
+            self.assertEqual(cam.env_purge_running()["procs"][0]["pid"], v["procs"][0]["pid"])
+        # 结束：52 是 cam 自己所在的，不动
+        killed = []
+
+        def kill(pid, hard=False):
+            killed.append(pid)
+            shutil.rmtree(os.path.join(os.environ["CAM_TEST_PROC_ROOT"], str(pid)))
+
+        with mock.patch.object(cam, "_kill_pid", kill):
+            r = cam.quit_claude_processes(wait=2)
+        self.assertEqual((sorted(killed), r["ended"], r["running"], [p["pid"] for p in r["procs"]]), ([42, 53], 2, 1, [52]))
+
     def test_env_purge_and_restore(self):
         """彻底清理：整个 Claude Code 配置移进备份目录（相当于重装），当前登录先存进 cam；恢复时放回去，清理后新生成的那份改名留着。"""
         cam = self.cam
@@ -7933,8 +8178,8 @@ foreach ($dark in @($false, $true)) {{
     def _group(items, label):
         return [i for i in items if (i.get("group") or "").startswith((label + " ", label + "（"))]
 
-    def _fake_proc(self, pid, argv, env=None, cwd=None, age=None):
-        """在假的 /proc 里放一个进程：命令行、环境变量、工作目录、启动了多久（秒）。"""
+    def _fake_proc(self, pid, argv, env=None, cwd=None, age=None, parent=0):
+        """在假的 /proc 里放一个进程：命令行、环境变量、工作目录、启动了多久（秒）、父进程（和启动时间一起记在 stat 里）。"""
         root = os.environ["CAM_TEST_PROC_ROOT"]
         d = os.path.join(root, str(pid))
         os.makedirs(d)
@@ -7948,7 +8193,7 @@ foreach ($dark in @($false, $true)) {{
         if age is not None:
             ticks = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
             write(os.path.join(root, "uptime"), "100000.00 50.00\n")
-            fields = ["S"] + ["0"] * 18 + [str(int((100000 - age) * ticks)), "0", "0"]
+            fields = ["S", str(parent)] + ["0"] * 17 + [str(int((100000 - age) * ticks)), "0", "0"]
             write(os.path.join(d, "stat"), f"{pid} (claude code) " + " ".join(fields) + "\n")
 
     def test_checkup_reports_progress(self):
