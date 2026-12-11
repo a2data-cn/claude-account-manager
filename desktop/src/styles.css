@@ -549,6 +549,60 @@ details.src[open] summary::before { content: "▾"; }
 .score-none { margin: 0; align-self: center; color: var(--muted); font-size: 13px; line-height: 1.55; }
 /* “已通过”展开时评分卡很高：左边的“分数变化”卡不跟着拉长，留它本来的高度 */
 .cards.env:has(.env-passed[open]) > .c-log { align-self: start; }
+/* 环境页最上面的“总览”卡：一屏看完。上面一行左边是分数和档位条，右边是出口、结果合计、检测时间；
+   中间每一组检查一格（点一格跳到“环境评分”卡里那一行）；最下面列出先处理的几项。只是把下面几张卡的结果汇到一处，不另外测 */
+.c-ov { margin-bottom: 12px; }
+.ov-head { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px 28px; align-items: center; }
+.ov-score { display: grid; gap: 9px; min-width: 0; }
+.ov-num { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.ov-num b { font-size: 34px; font-weight: 650; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.ov-num .unit { color: var(--muted); font-size: 12px; }
+.ov-num .g { font-size: 13px; font-weight: 600; color: var(--live); }
+.ov-score.medium .g { color: var(--warn); } .ov-score.high .g { color: var(--hot); }
+/* 档位条：0–69 高风险、70–89 有风险、90–100 低风险，三段按分数的比例宽；现在落在哪一段，那一段是实色，竖线标着分数的位置 */
+.ov-bar { position: relative; display: grid; grid-template-columns: 70fr 20fr 10fr; gap: 2px; height: 6px; }
+.ov-bar i { border-radius: 3px; background: var(--track); }
+.ov-bar i.on.high { background: var(--hot); } .ov-bar i.on.medium { background: var(--warn); } .ov-bar i.on.low { background: var(--live); }
+.ov-bar .pin { position: absolute; top: -4px; width: 3px; height: 14px; border-radius: 2px; background: var(--ink); box-shadow: 0 0 0 2px var(--surface); transform: translateX(-50%); }
+.ov-ticks { position: relative; height: 14px; font-size: 11px; line-height: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ov-ticks span { position: absolute; top: 0; transform: translateX(-50%); }
+.ov-ticks span:first-child { transform: none; } .ov-ticks span:last-child { transform: translateX(-100%); }
+.ov-sum b { font-weight: 650; }
+.ov-sum .warn { color: var(--warn); font-weight: 600; } .ov-sum .bad { color: var(--hot); font-weight: 600; }
+.ov-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--track); }
+.ov-tile { display: grid; gap: 2px; min-width: 0; padding: 8px 10px; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  background: var(--paper); border: 1px solid transparent; border-radius: var(--radius-sm); }
+.ov-tile:hover { border-color: var(--muted); }
+.ov-tile:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ov-tile .t { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--muted); }
+.ov-tile .t .dot { margin-top: 0; }
+.ov-tile .s { padding-left: 14px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-tile .s small { font-size: 11.5px; font-weight: 400; color: var(--muted); }
+.ov-tile.ok .s { font-weight: 500; }
+.ov-tile.warn { background: var(--warn-soft); } .ov-tile.warn .s { color: var(--warn); }
+.ov-tile.bad { background: var(--hot-soft); } .ov-tile.bad .s { color: var(--hot); }
+.ov-tile.warn .t, .ov-tile.bad .t { color: var(--ink); }
+.ov-todo { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--track); font-size: 13px; }
+.ov-todo h4 { margin: 0 0 8px; }
+.ov-todo ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.ov-todo li { display: grid; grid-template-columns: 3.4em minmax(0, 1fr) auto; gap: 2px 10px; align-items: start; line-height: 1.45; }
+.ov-todo .pts { font-weight: 650; font-variant-numeric: tabular-nums; color: var(--warn); white-space: nowrap; }
+.ov-todo .pts.big { color: var(--hot); } .ov-todo .pts.none { font-weight: 500; color: var(--muted); }
+.ov-todo .v { min-width: 0; overflow-wrap: anywhere; }
+.ov-todo .advice { display: block; margin-top: 1px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.ov-todo .btn { min-height: 0; padding: 2px 9px; font-size: 12px; }
+.ov-todo .more { margin: 9px 0 0; color: var(--muted); font-size: 12px; }
+.ov-clear { display: flex; align-items: flex-start; gap: 7px; margin: 0; color: var(--muted); line-height: 1.5; }
+/* 从总览点过来的那一行亮一下再淡掉，看得出跳到了哪 */
+.kv dd.er-flash { border-radius: 6px; animation: er-flash 1.8s ease-out; }
+@keyframes er-flash { 0%, 35% { background: var(--accent-soft); box-shadow: 0 0 0 5px var(--accent-soft); } 100% { background: transparent; box-shadow: 0 0 0 5px transparent; } }
+@media (prefers-reduced-motion: reduce) { .kv dd.er-flash { animation: none; background: var(--accent-soft); box-shadow: 0 0 0 5px var(--accent-soft); } }
+@media (max-width: 680px) {
+  .ov-head { grid-template-columns: minmax(0, 1fr); }
+  .ov-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ov-todo li { grid-template-columns: 3.4em minmax(0, 1fr); }
+  .ov-todo li .btn { grid-column: 2; justify-self: start; margin-top: 3px; }
+}
 #env-result { scroll-margin-top: 12px; }
 /* 评分卡底下折叠着的“扣分规则”：左边扣几分，右边是什么情况 */
 .score-rules { margin-top: 10px; font-size: 12.5px; }

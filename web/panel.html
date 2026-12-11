@@ -562,6 +562,60 @@ details.src[open] summary::before { content: "▾"; }
 .score-none { margin: 0; align-self: center; color: var(--muted); font-size: 13px; line-height: 1.55; }
 /* “已通过”展开时评分卡很高：左边的“分数变化”卡不跟着拉长，留它本来的高度 */
 .cards.env:has(.env-passed[open]) > .c-log { align-self: start; }
+/* 环境页最上面的“总览”卡：一屏看完。上面一行左边是分数和档位条，右边是出口、结果合计、检测时间；
+   中间每一组检查一格（点一格跳到“环境评分”卡里那一行）；最下面列出先处理的几项。只是把下面几张卡的结果汇到一处，不另外测 */
+.c-ov { margin-bottom: 12px; }
+.ov-head { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px 28px; align-items: center; }
+.ov-score { display: grid; gap: 9px; min-width: 0; }
+.ov-num { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.ov-num b { font-size: 34px; font-weight: 650; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.ov-num .unit { color: var(--muted); font-size: 12px; }
+.ov-num .g { font-size: 13px; font-weight: 600; color: var(--live); }
+.ov-score.medium .g { color: var(--warn); } .ov-score.high .g { color: var(--hot); }
+/* 档位条：0–69 高风险、70–89 有风险、90–100 低风险，三段按分数的比例宽；现在落在哪一段，那一段是实色，竖线标着分数的位置 */
+.ov-bar { position: relative; display: grid; grid-template-columns: 70fr 20fr 10fr; gap: 2px; height: 6px; }
+.ov-bar i { border-radius: 3px; background: var(--track); }
+.ov-bar i.on.high { background: var(--hot); } .ov-bar i.on.medium { background: var(--warn); } .ov-bar i.on.low { background: var(--live); }
+.ov-bar .pin { position: absolute; top: -4px; width: 3px; height: 14px; border-radius: 2px; background: var(--ink); box-shadow: 0 0 0 2px var(--surface); transform: translateX(-50%); }
+.ov-ticks { position: relative; height: 14px; font-size: 11px; line-height: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ov-ticks span { position: absolute; top: 0; transform: translateX(-50%); }
+.ov-ticks span:first-child { transform: none; } .ov-ticks span:last-child { transform: translateX(-100%); }
+.ov-sum b { font-weight: 650; }
+.ov-sum .warn { color: var(--warn); font-weight: 600; } .ov-sum .bad { color: var(--hot); font-weight: 600; }
+.ov-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--track); }
+.ov-tile { display: grid; gap: 2px; min-width: 0; padding: 8px 10px; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  background: var(--paper); border: 1px solid transparent; border-radius: var(--radius-sm); }
+.ov-tile:hover { border-color: var(--muted); }
+.ov-tile:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ov-tile .t { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--muted); }
+.ov-tile .t .dot { margin-top: 0; }
+.ov-tile .s { padding-left: 14px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-tile .s small { font-size: 11.5px; font-weight: 400; color: var(--muted); }
+.ov-tile.ok .s { font-weight: 500; }
+.ov-tile.warn { background: var(--warn-soft); } .ov-tile.warn .s { color: var(--warn); }
+.ov-tile.bad { background: var(--hot-soft); } .ov-tile.bad .s { color: var(--hot); }
+.ov-tile.warn .t, .ov-tile.bad .t { color: var(--ink); }
+.ov-todo { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--track); font-size: 13px; }
+.ov-todo h4 { margin: 0 0 8px; }
+.ov-todo ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.ov-todo li { display: grid; grid-template-columns: 3.4em minmax(0, 1fr) auto; gap: 2px 10px; align-items: start; line-height: 1.45; }
+.ov-todo .pts { font-weight: 650; font-variant-numeric: tabular-nums; color: var(--warn); white-space: nowrap; }
+.ov-todo .pts.big { color: var(--hot); } .ov-todo .pts.none { font-weight: 500; color: var(--muted); }
+.ov-todo .v { min-width: 0; overflow-wrap: anywhere; }
+.ov-todo .advice { display: block; margin-top: 1px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.ov-todo .btn { min-height: 0; padding: 2px 9px; font-size: 12px; }
+.ov-todo .more { margin: 9px 0 0; color: var(--muted); font-size: 12px; }
+.ov-clear { display: flex; align-items: flex-start; gap: 7px; margin: 0; color: var(--muted); line-height: 1.5; }
+/* 从总览点过来的那一行亮一下再淡掉，看得出跳到了哪 */
+.kv dd.er-flash { border-radius: 6px; animation: er-flash 1.8s ease-out; }
+@keyframes er-flash { 0%, 35% { background: var(--accent-soft); box-shadow: 0 0 0 5px var(--accent-soft); } 100% { background: transparent; box-shadow: 0 0 0 5px transparent; } }
+@media (prefers-reduced-motion: reduce) { .kv dd.er-flash { animation: none; background: var(--accent-soft); box-shadow: 0 0 0 5px var(--accent-soft); } }
+@media (max-width: 680px) {
+  .ov-head { grid-template-columns: minmax(0, 1fr); }
+  .ov-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ov-todo li { grid-template-columns: 3.4em minmax(0, 1fr); }
+  .ov-todo li .btn { grid-column: 2; justify-self: start; margin-top: 3px; }
+}
 #env-result { scroll-margin-top: 12px; }
 /* 评分卡底下折叠着的“扣分规则”：左边扣几分，右边是什么情况 */
 .score-rules { margin-top: 10px; font-size: 12.5px; }
@@ -2574,7 +2628,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       + ms.map((m) => { const b = BASIS[m.basis] || ["", "", ""]; return `<li><span class="hd"><b>${esc(m.name)}</b>${b[0] ? `<span class="chip ${b[1]}" title="${b[2]}">${b[0]}</span>` : ""}</span>${esc(m.how)}${same ? "" : `<span class="w">${when[m.when] || ""}</span>`}</li>`; }).join("")
       + (same ? `<li class="w">${ms.length > 1 ? "这几项都是" : ""}${when[ms[0].when] || ""}</li>` : "") + `</ul></details>`;
   }
-  function envRows(st) {
+  // 评分卡的每一行（ENV_ROWS 归并之后）：这一行有哪些风险项、没有时写哪句“正常”、最重的是哪一档、算不算要处理。
+  // “环境评分”卡和最上面的“总览”卡用的是同一份，两处对得上
+  const riskIsIssue = (x) => x.level === "bad" || x.level === "warn" || (x.level === "info" && !!x.points);
+  function envModel(st) {
     const reg = st.region || {}, risks = st.risks || [];
     const okText = {
       region: `${regName(reg.loc, reg.loc_name)} · 在 Anthropic 支持名单内${reg.failed_at ? `（${ago(reg.checked_at)}查到的）` : ""}`,
@@ -2600,19 +2657,87 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     });
     const other = risks.filter((r) => !used.has(r));
     if (other.length) rows.push({ key: "other", title: "其它", kinds: [], hits: other, ok: "" });
+    return rows.filter((r) => r.hits.length || r.ok).map((r) => ({ ...r,
+      level: r.hits.reduce((m, x) => LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m, "ok"), hasIssue: r.hits.some(riskIsIssue) }));
+  }
+  function envRows(st) {
     const flagged = [], passed = [];
     let noted = 0;  // 没扣分、但带着一条提醒的有几项
-    for (const r of rows) {
-      if (!r.hits.length && !r.ok) continue;
-      const level = r.hits.reduce((m, x) => LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m, "ok");
-      const hasIssue = r.hits.some((x) => x.level === "bad" || x.level === "warn" || (x.level === "info" && x.points));
+    for (const r of envModel(st)) {
       const body = r.hits.length ? r.hits.map((x) => `<div>${esc(x.text)}${ptsChip(x)}${riskLines(x)}${x.advice ? `<span class="advice">${esc(x.advice)}</span>` : ""}</div>`).join("") : r.ok;
-      const html = `<dt>${r.title}</dt><dd><i class="dot ${esc(level)}"></i><span class="v">${body}${howHtml(r.key, r.kinds, st)}</span></dd>`;
-      if (hasIssue) flagged.push(html); else { passed.push(html); if (r.hits.length) noted++; }
+      // data-er：总览卡的格子点过来时找这一行用
+      const html = `<dt>${r.title}</dt><dd data-er="${esc(r.key)}"><i class="dot ${esc(r.level)}"></i><span class="v">${body}${howHtml(r.key, r.kinds, st)}</span></dd>`;
+      if (r.hasIssue) flagged.push(html); else { passed.push(html); if (r.hits.length) noted++; }
     }
     const passedHtml = passed.length ? `<details class="env-passed"${passedOpen ? " open" : ""}><summary>已通过 ${passed.length} 项检查${noted ? `<span class="n">，其中 ${noted} 项带提醒（不扣分）</span>` : ""}</summary><dl class="kv">${passed.join("")}</dl></details>` : "";
     return { flagged: flagged.join(""), passed: passedHtml, noted };
   }
+  // ---- 总览卡：环境页最上面，一屏看完。只是把下面几张卡的结果汇到一处，不另外测：
+  // 上面一行是分数 + 档位条、出口、合计、检测时间；中间每一组检查一格，点一格跳到“环境评分”卡里那一行；最下面是先处理的几项
+  const OV_TODO = 3;  // “先处理”最多列几项，多出来的在“环境评分”卡里
+  const firstSentence = (s) => { const t = (String(s || "").match(/^[^。；]*/) || [""])[0].trim(); return t ? t + "。" : ""; };  // 建议只取第一句，完整的在那一行里
+  function overviewCard(st) {
+    const sc = st.risk_score, reg = st.region || {};
+    if (!(reg.status && sc)) return "";  // 还没检测过：下面两张卡已经写着“还没有检测过”
+    const rows = envModel(st);
+    const flagged = rows.filter((r) => r.hasIssue), passed = rows.length - flagged.length, noted = rows.filter((r) => !r.hasIssue && r.hits.length).length;
+    const total = (st.risks || []).reduce((n, x) => n + (x.points > 0 ? x.points : 0), 0);
+    const pos = Math.max(0, Math.min(100, Number(sc.score) || 0));
+    const seg = (g) => `<i class="${g}${sc.grade === g ? " on" : ""}"></i>`;
+    const score = `<div class="ov-score ${esc(sc.grade)}"><div class="ov-num"><b>${esc(sc.score)}</b><span class="unit">/ 100 分</span><span class="g">${esc(sc.label.split("，")[0])}</span></div>
+      <div class="ov-bar" title="90 分以上低风险，70–89 有风险，70 以下高风险">${seg("high")}${seg("medium")}${seg("low")}<span class="pin" style="left:${pos}%"></span></div>
+      <div class="ov-ticks" aria-hidden="true"><span style="left:0">0</span><span style="left:70%">70</span><span style="left:90%">90</span><span style="left:100%">100</span></div></div>`;
+    const off = reg.lookup_mode === "off", failed = !!reg.failed_at, kept = failed && !!reg.loc;
+    const chip = reg.status === "supported" ? `<span class="chip c-ok">支持名单内</span>` : reg.status === "unsupported" ? `<span class="chip st-error">不在支持名单</span>` : "";
+    const where = [reg.loc ? regName(reg.loc, reg.loc_name) : "", esc(reg.city || ""), esc(reg.org || ""), !off && reg.ip_type ? IP_TYPE[reg.ip_type] || "" : ""].filter(Boolean).join(" · ");
+    const exit = reg.ip ? `<b class="ip">${flag(reg.loc)}${esc(reg.ip)}</b>${chip}${where ? `<span class="sub">${where}</span>` : ""}`
+      : reg.loc ? `${flag(reg.loc)}${regName(reg.loc, reg.loc_name)}${chip}` : `<span class="bad">查不到</span><span class="sub">上次检测连不上 claude.ai 和 Cloudflare</span>`;
+    // 先处理的几条：扣分多的在前；Anthropic 那边的状况（关注项）不扣分，排在后面。一格是一“项”，里面一句提醒是一“条”
+    const todo = rows.flatMap((r) => r.hits.filter(riskIsIssue)).sort((a, b) => (b.points || 0) - (a.points || 0) || LEVEL_RANK[b.level] - LEVEL_RANK[a.level]);
+    const pts = total ? `共扣 <b>${esc(total)}</b> 分` : "";
+    const sum = (flagged.length ? `<span class="${sc.grade === "high" ? "bad" : "warn"}">${flagged.length} 项要处理</span>`
+        + (todo.length > flagged.length ? `（${todo.length} 条${pts ? "，" + pts : ""}）` : pts ? "，" + pts : "") : "没有要处理的")
+      + ` · ${passed} 项通过${noted ? `（其中 ${noted} 项带提醒，不扣分）` : ""}`;
+    const when = failed ? `<span class="bad">${ago(reg.failed_at)}没连上</span>${kept ? `，出口是上一次查到的（${ago(reg.checked_at)}）` : ""}` : ago(reg.checked_at);
+    const head = [["出口", exit], ["结果", `<span class="ov-sum">${sum}</span>`], ["检测", when]].map(([k, v]) => `<dt>${k}</dt><dd><span class="v">${v}</span></dd>`).join("");
+    // 每一组一格：扣了几分（几条）/ 有提醒不扣分 / 正常。色点和“环境评分”卡里那一行的一样
+    const where_of = new Map();
+    const tiles = rows.map((r) => {
+      r.hits.forEach((x) => where_of.set(x, r.key));
+      const lost = r.hits.reduce((n, x) => n + (x.points || 0), 0), n = r.hits.filter(riskIsIssue).length;
+      const cls = r.hasIssue ? (r.level === "bad" ? "bad" : "warn") : r.hits.length ? "note" : "ok";
+      const s = r.hasIssue ? `${lost ? `−${esc(lost)} 分` : r.level === "bad" ? "有问题" : "要留意"}${n > 1 ? ` <small>${n} 条</small>` : ""}`
+        : r.hits.length ? `有提醒 <small>不扣分</small>` : "正常";
+      const tip = r.hits.length ? r.hits.map((x) => esc(x.text)).join("；") : r.ok;
+      return `<button type="button" class="ov-tile ${cls}" data-ov="${esc(r.key)}" title="${tip}"><span class="t"><i class="dot ${esc(r.level)}"></i>${r.title}</span><span class="s">${s}</span></button>`;
+    }).join("");
+    const mine = todo.some((x) => !x.notice);
+    const item = (x) => `<li><span class="pts${x.points >= 20 ? " big" : x.points ? "" : " none"}">${x.points ? `−${esc(x.points)} 分` : x.notice ? "只提醒" : "不扣分"}</span>
+      <span class="v">${esc(x.text)}${x.advice ? `<span class="advice">${esc(firstSentence(x.advice))}</span>` : ""}</span>
+      <button type="button" class="btn quiet" data-ov="${esc(where_of.get(x))}">看详情</button></li>`;
+    const todoHtml = todo.length
+      ? `<h4>${!mine ? `要留意的 ${todo.length} 条` : todo.length > OV_TODO ? `先处理这 ${OV_TODO} 条（一共 ${todo.length} 条）` : `要处理的 ${todo.length} 条`}</h4><ol>${todo.slice(0, OV_TODO).map(item).join("")}</ol>`
+        + (todo.length > OV_TODO ? `<p class="more">另外 ${todo.length - OV_TODO} 条在下面的“环境评分”卡里，每一条都写着扣几分、怎么处理。</p>` : "")
+      : `<p class="ov-clear"><i class="dot ok"></i><span>没有要处理的问题。${noted ? `有 ${noted} 项提醒（不扣分），点上面标着“有提醒”的格子看。` : ""}</span></p>`;
+    return `<div class="panel ecard c-ov"><h3><span class="eico"><svg><use href="#i-gauge"/></svg></span>总览<span class="hint">下面几张卡的结果汇在这里，点一格看那一项的详情</span></h3>
+      <div class="ov-head">${score}<dl class="kv">${head}</dl></div>
+      <div class="ov-grid">${tiles}</div>
+      <div class="ov-todo">${todoHtml}</div></div>`;
+  }
+  // 从总览点过来：找到“环境评分”卡里那一行（在折叠着的“已通过”里就先展开），滚过去，亮一下
+  function gotoEnvRow(key) {
+    const dd = [...document.querySelectorAll("#env dd[data-er]")].find((d) => d.dataset.er === key);
+    if (!dd) return;
+    const fold = dd.closest("details");
+    if (fold && !fold.open) fold.open = true;  // 展开状态由上面的 toggle 监听记下来，页面定时重画时保持
+    const calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => {
+      dd.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+      dd.classList.remove("er-flash"); void dd.offsetWidth; dd.classList.add("er-flash");
+      setTimeout(() => dd.classList.remove("er-flash"), 1900);
+    });
+  }
+  document.addEventListener("click", (e) => { const t = e.target.closest && e.target.closest("[data-ov]"); if (t) gotoEnvRow(t.dataset.ov); });
   function exitCard(reg) {
     const h3 = (extra) => `<h3><span class="eico"><svg><use href="#i-globe"/></svg></span>出口 IP${extra || ""}</h3>`;
     if (!reg.status) return `<div class="panel ecard c-exit">${h3()}<p class="hint" style="margin:0">还没有检测过。后台每隔几分钟自动检测一次出口地区和环境风险，也可以点“立即检测”现在就测。</p></div>`;
@@ -2913,7 +3038,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const log = ready ? scoreLogCard(st) : "";  // 检测过才有分数可记
     return `<section class="block" id="env" aria-label="环境状态">
       <div class="sec-head"><h2>环境</h2><span class="hint">本机能看到的信号：出口 IP、IP 类型、代理 / VPN、时区语言、出口变化、账号地区、安全项。只提醒，不拦任何操作</span>${envButton(ready ? "重新检测" : "立即检测")}</div>
-      ${envProgAt === "result" ? "" : progHtml()}<div class="cards env${log ? "" : " nolog"}">${exitCard(reg)}${scoreCard(st)}${log}</div>
+      ${envProgAt === "result" ? "" : progHtml()}${overviewCard(st)}<div class="cards env${log ? "" : " nolog"}">${exitCard(reg)}${scoreCard(st)}${log}</div>
       ${accountsCard(st)}
       ${regionsCard(st)}
       <div id="env-result">${envChecksHtml()}</div>

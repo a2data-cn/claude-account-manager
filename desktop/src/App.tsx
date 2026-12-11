@@ -464,14 +464,20 @@ function ExitCard({ reg }: { reg: RegionInfo | null | undefined }) {
   );
 }
 
-/** 环境评分卡：大圆环 + 每个信号一行（有风险项就列风险项和建议，没有就一句“正常”） */
-function ScoreCard({ state }: { state: State }) {
-  const sc = state.risk_score;
+/** 评分卡的每一行（ENV_ROWS 归并之后）：这一行有哪些风险项、没有时写哪句“正常”、最重的是哪一档、算不算要处理。
+ *  “环境评分”卡和最上面的“总览”卡用的是同一份，两处对得上 */
+interface EnvRow {
+  key: string;
+  title: string;
+  kinds: string[];
+  hits: ServiceCheckItem[];
+  ok: string;
+  level: string;
+  hasIssue: boolean;
+}
+const riskIsIssue = (x: ServiceCheckItem) => x.level === "bad" || x.level === "warn" || (x.level === "info" && !!x.points);
+function envModel(state: State): EnvRow[] {
   const reg = state.region;
-  const has = !!(reg?.status && sc);
-  const r = 40;
-  const c = 2 * Math.PI * r;
-  const pct = has && sc ? sc.score : 0;
   const risks = state.risks ?? [];
   const okText: Record<string, string> = {
     region: `${regName(reg?.loc, reg?.loc_name)} · 在 Anthropic 支持名单内${reg?.failed_at ? `（${ago(reg.checked_at)}查到的）` : ""}`,
@@ -490,10 +496,247 @@ function ScoreCard({ state }: { state: State }) {
   const rows = ENV_ROWS.map(([key, title, kinds]) => {
     const hits = risks.filter((x) => kinds.includes(x.kind || ""));
     hits.forEach((x) => used.add(x));
-    return { title, kinds, hits, ok: okText[key] };
+    return { key, title, kinds, hits, ok: okText[key] ?? "" };
   });
   const other = risks.filter((x) => !used.has(x));
-  if (other.length) rows.push({ title: "其它", kinds: [], hits: other, ok: "" });
+  if (other.length) rows.push({ key: "other", title: "其它", kinds: [], hits: other, ok: "" });
+  return rows
+    .filter((row) => row.hits.length || row.ok)
+    .map((row) => ({
+      ...row,
+      level: row.hits.reduce<string>((m, x) => (LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m), "ok"),
+      hasIssue: row.hits.some(riskIsIssue),
+    }));
+}
+
+/** “先处理”最多列几条，多出来的在“环境评分”卡里 */
+const OV_TODO = 3;
+/** 建议只取第一句，完整的在“环境评分”卡那一行里 */
+const firstSentence = (s?: string | null) => {
+  const t = (String(s || "").match(/^[^。；]*/) || [""])[0].trim();
+  return t ? t + "。" : "";
+};
+/** 从总览点过来：找到“环境评分”卡里那一行，滚过去，亮一下 */
+function gotoEnvRow(key: string) {
+  const dd = Array.from(document.querySelectorAll<HTMLElement>("#env dd[data-er]")).find((d) => d.dataset.er === key);
+  if (!dd) return;
+  const fold = dd.closest("details");
+  if (fold && !fold.open) fold.open = true;
+  const calm = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  requestAnimationFrame(() => {
+    dd.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+    dd.classList.remove("er-flash");
+    void dd.offsetWidth;
+    dd.classList.add("er-flash");
+    window.setTimeout(() => dd.classList.remove("er-flash"), 1900);
+  });
+}
+
+/** 总览卡：环境页最上面，一屏看完。只是把下面几张卡的结果汇到一处，不另外测：
+ *  上面一行是分数 + 档位条、出口、合计、检测时间；中间每一组检查一格，点一格跳到“环境评分”卡里那一行；最下面是先处理的几条 */
+function OverviewCard({ state }: { state: State }) {
+  const sc = state.risk_score;
+  const reg = state.region;
+  if (!(reg?.status && sc)) return null; // 还没检测过：下面两张卡已经写着“还没有检测过”
+  const rows = envModel(state);
+  const flagged = rows.filter((row) => row.hasIssue);
+  const passed = rows.length - flagged.length;
+  const noted = rows.filter((row) => !row.hasIssue && row.hits.length).length;
+  const total = (state.risks ?? []).reduce((n, x) => n + ((x.points ?? 0) > 0 ? (x.points ?? 0) : 0), 0);
+  const pos = Math.max(0, Math.min(100, Number(sc.score) || 0));
+  const off = reg.lookup_mode === "off";
+  const failed = !!reg.failed_at;
+  const kept = failed && !!reg.loc;
+  const chip =
+    reg.status === "supported" ? (
+      <span className="chip c-ok">支持名单内</span>
+    ) : reg.status === "unsupported" ? (
+      <span className="chip st-error">不在支持名单</span>
+    ) : null;
+  const where = [reg.loc ? regName(reg.loc, reg.loc_name) : "", reg.city || "", reg.org || "", !off && reg.ip_type ? IP_TYPE[reg.ip_type] || "" : ""]
+    .filter(Boolean)
+    .join(" · ");
+  // 先处理的几条：扣分多的在前；Anthropic 那边的状况（关注项）不扣分，排在后面。一格是一“项”，里面一句提醒是一“条”
+  const rowOf = new Map<ServiceCheckItem, string>();
+  rows.forEach((row) => row.hits.forEach((x) => rowOf.set(x, row.key)));
+  const todo = rows
+    .flatMap((row) => row.hits.filter(riskIsIssue))
+    .sort((a, b) => (b.points ?? 0) - (a.points ?? 0) || LEVEL_RANK[b.level] - LEVEL_RANK[a.level]);
+  const mine = todo.some((x) => !x.notice);
+  const pts = total ? (
+    <>
+      共扣 <b>{total}</b> 分
+    </>
+  ) : null;
+  return (
+    <div className="panel ecard c-ov">
+      <h3>
+        <Ico name="gauge" />总览<span className="hint">下面几张卡的结果汇在这里，点一格看那一项的详情</span>
+      </h3>
+      <div className="ov-head">
+        <div className={`ov-score ${sc.grade}`}>
+          <div className="ov-num">
+            <b>{sc.score}</b>
+            <span className="unit">/ 100 分</span>
+            <span className="g">{sc.label.split("，")[0]}</span>
+          </div>
+          <div className="ov-bar" title="90 分以上低风险，70–89 有风险，70 以下高风险">
+            {(["high", "medium", "low"] as const).map((g) => (
+              <i key={g} className={`${g}${sc.grade === g ? " on" : ""}`} />
+            ))}
+            <span className="pin" style={{ left: `${pos}%` }} />
+          </div>
+          <div className="ov-ticks" aria-hidden="true">
+            <span style={{ left: 0 }}>0</span>
+            <span style={{ left: "70%" }}>70</span>
+            <span style={{ left: "90%" }}>90</span>
+            <span style={{ left: "100%" }}>100</span>
+          </div>
+        </div>
+        <dl className="kv">
+          <dt>出口</dt>
+          <dd>
+            <span className="v">
+              {reg.ip ? (
+                <>
+                  <b className="ip">
+                    <Flag cc={reg.loc} />
+                    {reg.ip}
+                  </b>
+                  {chip}
+                  {where && <span className="sub">{where}</span>}
+                </>
+              ) : reg.loc ? (
+                <>
+                  <Flag cc={reg.loc} />
+                  {regName(reg.loc, reg.loc_name)}
+                  {chip}
+                </>
+              ) : (
+                <>
+                  <span className="bad">查不到</span>
+                  <span className="sub">上次检测连不上 claude.ai 和 Cloudflare</span>
+                </>
+              )}
+            </span>
+          </dd>
+          <dt>结果</dt>
+          <dd>
+            <span className="v">
+              <span className="ov-sum">
+                {flagged.length ? (
+                  <>
+                    <span className={sc.grade === "high" ? "bad" : "warn"}>{flagged.length} 项要处理</span>
+                    {todo.length > flagged.length ? (
+                      <>
+                        （{todo.length} 条{pts && "，"}
+                        {pts}）
+                      </>
+                    ) : (
+                      pts && <>，{pts}</>
+                    )}
+                  </>
+                ) : (
+                  "没有要处理的"
+                )}
+                {` · ${passed} 项通过${noted ? `（其中 ${noted} 项带提醒，不扣分）` : ""}`}
+              </span>
+            </span>
+          </dd>
+          <dt>检测</dt>
+          <dd>
+            <span className="v">
+              {failed ? (
+                <>
+                  <span className="bad">{ago(reg.failed_at)}没连上</span>
+                  {kept ? `，出口是上一次查到的（${ago(reg.checked_at)}）` : ""}
+                </>
+              ) : (
+                ago(reg.checked_at)
+              )}
+            </span>
+          </dd>
+        </dl>
+      </div>
+      {/* 每一组一格：扣了几分（几条）/ 有提醒不扣分 / 正常。色点和“环境评分”卡里那一行的一样 */}
+      <div className="ov-grid">
+        {rows.map((row) => {
+          const lost = row.hits.reduce((n, x) => n + (x.points ?? 0), 0);
+          const n = row.hits.filter(riskIsIssue).length;
+          const cls = row.hasIssue ? (row.level === "bad" ? "bad" : "warn") : row.hits.length ? "note" : "ok";
+          return (
+            <button
+              type="button"
+              key={row.key}
+              className={`ov-tile ${cls}`}
+              title={row.hits.length ? row.hits.map((x) => x.text).join("；") : row.ok}
+              onClick={() => gotoEnvRow(row.key)}
+            >
+              <span className="t">
+                <i className={`dot ${row.level}`} />
+                {row.title}
+              </span>
+              <span className="s">
+                {row.hasIssue ? (
+                  <>
+                    {lost ? `−${lost} 分` : row.level === "bad" ? "有问题" : "要留意"}
+                    {n > 1 && <small> {n} 条</small>}
+                  </>
+                ) : row.hits.length ? (
+                  <>
+                    有提醒 <small>不扣分</small>
+                  </>
+                ) : (
+                  "正常"
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="ov-todo">
+        {todo.length ? (
+          <>
+            <h4>{!mine ? `要留意的 ${todo.length} 条` : todo.length > OV_TODO ? `先处理这 ${OV_TODO} 条（一共 ${todo.length} 条）` : `要处理的 ${todo.length} 条`}</h4>
+            <ol>
+              {todo.slice(0, OV_TODO).map((x, i) => (
+                <li key={i}>
+                  <span className={`pts${(x.points ?? 0) >= 20 ? " big" : x.points ? "" : " none"}`}>
+                    {x.points ? `−${x.points} 分` : x.notice ? "只提醒" : "不扣分"}
+                  </span>
+                  <span className="v">
+                    {x.text}
+                    {x.advice && <span className="advice">{firstSentence(x.advice)}</span>}
+                  </span>
+                  <button type="button" className="btn quiet" onClick={() => gotoEnvRow(rowOf.get(x) ?? "")}>
+                    看详情
+                  </button>
+                </li>
+              ))}
+            </ol>
+            {todo.length > OV_TODO && <p className="more">另外 {todo.length - OV_TODO} 条在下面的“环境评分”卡里，每一条都写着扣几分、怎么处理。</p>}
+          </>
+        ) : (
+          <p className="ov-clear">
+            <i className="dot ok" />
+            <span>没有要处理的问题。{noted ? `有 ${noted} 项提醒（不扣分），点上面标着“有提醒”的格子看。` : ""}</span>
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 环境评分卡：大圆环 + 每个信号一行（有风险项就列风险项和建议，没有就一句“正常”） */
+function ScoreCard({ state }: { state: State }) {
+  const sc = state.risk_score;
+  const reg = state.region;
+  const has = !!(reg?.status && sc);
+  const r = 40;
+  const c = 2 * Math.PI * r;
+  const pct = has && sc ? sc.score : 0;
+  const risks = state.risks ?? [];
+  const rows = envModel(state);
   // 圆环下面一句合计：共扣几分、几项
   const lost = risks.filter((x) => (x.points ?? 0) > 0);
   const total = lost.reduce((n, x) => n + (x.points ?? 0), 0);
@@ -526,12 +769,12 @@ function ScoreCard({ state }: { state: State }) {
         </div>
         {has ? (
           <dl className="kv">
-            {rows.filter((row) => row.hits.length || row.ok).map(({ title, kinds, hits, ok }) => {
-              const level = hits.reduce<string>((m, x) => (LEVEL_RANK[x.level] > LEVEL_RANK[m] ? x.level : m), "ok");
+            {rows.map(({ key, title, kinds, hits, ok, level }) => {
               return (
                 <Fragment key={title}>
                   <dt>{title}</dt>
-                  <dd>
+                  {/* data-er：总览卡的格子点过来时找这一行用 */}
+                  <dd data-er={key}>
                     <i className={`dot ${level}`} />
                     <span className="v">
                       {hits.length
@@ -975,6 +1218,7 @@ function EnvCard({ state, sc }: { state: State; sc: ServiceCheckState }) {
         <EnvActs label={ready ? "重新检测" : "立即检测"} sc={sc} />
       </div>
       {sc.progress && <ProgressCard title="环境检测" p={sc.progress} />}
+      <OverviewCard state={state} />
       <div className={`cards env${hasLog ? "" : " nolog"}`}>
         <ExitCard reg={state.region} />
         <ScoreCard state={state} />
