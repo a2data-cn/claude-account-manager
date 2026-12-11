@@ -3970,6 +3970,29 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // 等着的切换办完了、当前号换了，才整页重新加载
   const LIGHT_KEYS = ["sessions", "attention"];
   let lightPolling = false;
+  // 各个号的用量是什么时候取到的、这次查没查到：后台查到新数字（定时那一轮，或者答完一轮给当前账号补查的那次）它就变
+  const usageMark = (s) => JSON.stringify(((s && s.accounts) || []).map((a) => { const u = a.usage || {}; return [a.id, u.fetched_at || "", u.checked_at || "", u.error || ""]; }));
+  // 换上后端给的新状态（只是数字变了）：开着对话框（正在填东西）时先不动，下一轮再换
+  function takeUsage(s) {
+    if (!state || accountBusy || usageMark(s) === usageMark(state) || document.querySelector("dialog[open]")) return false;
+    state = s;
+    render(); loadPace(); loadLocal();
+    return true;
+  }
+  // 打开页面、切回这个页签时：当前账号的数字超过一分钟没更新就顺手查一次。只查当前账号、只发一个请求，
+  // 刚查过没有由后端判断；没查到不打扰，数字还是上一次的
+  let freshening = false;
+  async function freshen() {
+    const cur = state && state.accounts.find((a) => a.is_active && a.kind === "claude_code");
+    const at = cur ? Date.parse((cur.usage || {}).fetched_at || "") : NaN;
+    if (!(Date.now() - at >= 60000) || freshening || accountBusy || document.hidden || loadFailed) return;
+    freshening = true;
+    try {
+      const s = await api("POST", "/api/refresh/current", {}, 20000);
+      if (!newCode(s)) takeUsage(s);
+    } catch (_) { /* 自动查的这一次没成 */ }
+    finally { freshening = false; }
+  }
   async function pollLight() {
     if (document.hidden || lightPolling || accountBusy || loadFailed === "auth") return;  // 在输令牌：不打扰
     if (!state) { if (loadFailed) load(); return; }  // 一开始就没连上：隔一会儿再试，后端起来了页面自己恢复
@@ -3981,6 +4004,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
         if (!document.querySelector("dialog[open]")) await load();  // 开着对话框（正在填东西）时先不动，关掉后下一轮再加载
         return;
       }
+      if (takeUsage(s)) return;  // 后台查到了新的用量：页面开着也跟着换
       if (JSON.stringify(LIGHT_KEYS.map((k) => s[k])) === JSON.stringify(LIGHT_KEYS.map((k) => state[k]))) return;
       LIGHT_KEYS.forEach((k) => { state[k] = s[k]; });
       renderLight();
@@ -5170,16 +5194,16 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     applyTheme(theme); toast(THEMES.find((x) => x[0] === theme)[2]);
   };
 
-  // 倒计时每分钟重绘；页面回到前台时重新拉取
+  // 倒计时每分钟重绘；页面回到前台时重新拉取，当前账号的数字旧了就顺手查一次
   setInterval(() => state && !loadFailed && render(), 60000);
   setInterval(pollLight, 15000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) load().then(freshen); });
   if (!fromHash(false)) {  // 地址里没指定页签：回到上次看的那页
     let t = null;
     try { t = localStorage.getItem("cam-tab"); } catch (_) {}
     showTab(TABS.includes(t) ? t : "accounts", { hash: false });
   }
-  load();
+  load().then(freshen);
 })();
 </script>
 </body>

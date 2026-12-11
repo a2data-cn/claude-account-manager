@@ -16,8 +16,9 @@ use cam_engine::health::{
 use cam_engine::rules::{apply_time_rules_at, save_rules};
 use cam_engine::store::{parse_time, read_json, try_lock_file, update_json_file, Store};
 use cam_engine::usage::{
-    ensure_fresh_token, error_body, keep_login_invalid, local_window_usage, refresh_usage,
-    token_answer_dead, USAGE_GIVE_UP, USAGE_TIMEOUT,
+    ensure_fresh_token, error_body, keep_login_invalid, local_window_usage, quick_forget,
+    refresh_current_usage, refresh_usage, token_answer_dead, usage_quick_round, USAGE_GIVE_UP,
+    USAGE_TIMEOUT,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -863,6 +864,142 @@ fn switch_files_parked_login_under_its_real_owner() {
 // ---- 暂存着更新的登录时，不在用的号不能被报成“登录已失效”；切换前先核对
 
 /// 假接口认的 access token（整个换掉）：(access token, 邮箱)
+#[test]
+fn quick_refresh_asks_only_usage_for_the_current_account() {
+    // 用了就查：两次定时刷新之间，钩子记下有会话答完了一轮，后台只给当前账号补查一次用量，只问用量一个接口、
+    // 不记节奏线的点；没查到的什么都不记，歇五分钟再试；面板打开时自动来的那次（/api/refresh/current）走同一条路
+    let e = Env::new();
+    let (a, b) = e.two_accounts(later()); // 当前是 B
+    set_tokens(&[("at-A1", "a@x.com"), ("at-B1", "b@x.com")]);
+    let store = Store::new();
+    quick_forget();
+    refresh_usage(&store, None, true).unwrap();
+    let asked = || -> Vec<String> {
+        mock()
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|c| c.1.starts_with("/api/oauth/"))
+            .map(|c| c.1.clone())
+            .collect()
+    };
+    // 时间过去了 secs 秒：B 手上的数字改成 secs 秒前取到的，这个进程上一次补查也当它是那时候的事
+    let aged = |secs: i64| {
+        quick_forget();
+        let _g = store.lock().unwrap();
+        let mut d = store.load().unwrap();
+        for acc in d["accounts"].as_array_mut().unwrap() {
+            if acc["id"] == json!(b) {
+                acc["usage"]["fetched_at"] = json!(ago(secs));
+                acc["usage"]["checked_at"] = json!(ago(secs));
+            }
+        }
+        store.save(&mut d).unwrap();
+    };
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    };
+    let state_file = e.root.join("cam/session-state.json");
+    let session = |state: &str, since_ago: f64| {
+        let t = now() - since_ago;
+        std::fs::write(
+            &state_file,
+            json!({"sessions": {"s1": {"state": state, "since_ts": t, "last_ts": t, "transcript": ""}}})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    let samples = || {
+        cam_engine::api::route(&store, "GET", "/api/usage-samples", &Value::Null)
+            .1
+            .to_string()
+    };
+    let points = samples();
+    // 没有会话的动静：不查
+    aged(120);
+    clear_calls();
+    assert!(!usage_quick_round(&store));
+    assert!(asked().is_empty());
+    // 取数之前就答完的那一轮不算；之后答完的（10 秒前）：只给当前账号补查，只问用量一个接口
+    session("idle", 300.0);
+    assert!(!usage_quick_round(&store));
+    session("idle", 10.0);
+    assert!(usage_quick_round(&store));
+    assert_eq!(asked(), vec!["/api/oauth/usage".to_string()]);
+    let a_first = acc_of(&e, &a)["usage"].clone();
+    let u = acc_of(&e, &b)["usage"].clone();
+    assert_eq!(u["error"], Value::Null);
+    assert_eq!(u["fetched_at"], u["checked_at"]);
+    assert!(
+        parse_time(u["fetched_at"].as_str().unwrap()).unwrap()
+            > chrono::Utc::now() - chrono::Duration::seconds(30)
+    );
+    assert_eq!(samples(), points, "补查不记节奏线的点");
+    assert!(!usage_quick_round(&store), "同一下动静不查第二次");
+    // 刚答完 2 秒：先等等
+    aged(120);
+    session("idle", 2.0);
+    clear_calls();
+    assert!(!usage_quick_round(&store));
+    assert!(asked().is_empty());
+    // 没查到（被限流）：数字、取到的时间、状态都不动，不记错误；五分钟内不再试
+    session("idle", 10.0);
+    mock().lock().unwrap().usage_code = 429;
+    let before = acc_of(&e, &b)["usage"].clone();
+    assert!(!usage_quick_round(&store));
+    assert_eq!(asked().len(), 1);
+    assert_eq!(acc_of(&e, &b)["usage"], before);
+    mock().lock().unwrap().usage_code = 0;
+    clear_calls();
+    assert!(!usage_quick_round(&store));
+    assert!(asked().is_empty());
+    assert_eq!(refresh_current_usage(&store, 0.0).unwrap().1, None);
+    // 歇够了（这里直接忘掉上一次）：再查就查到了
+    quick_forget();
+    assert!(usage_quick_round(&store));
+    assert_eq!(asked().len(), 1);
+    // 没装钩子：新版 Claude Code 自己记的 sessions/<pid>.json 说这个会话 10 秒前答完了，一样补查；取数之前答完的不算
+    std::fs::remove_file(&state_file).unwrap();
+    let reg = e.root.join("claude/sessions");
+    std::fs::create_dir_all(&reg).unwrap();
+    let registry = |status: &str, since_ago: f64| {
+        let at = ((now() - since_ago) * 1000.0) as i64;
+        std::fs::write(
+            reg.join("4242.json"),
+            json!({"pid": 4242, "sessionId": "sid-9", "cwd": "/w/p", "status": status, "statusUpdatedAt": at})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    aged(120);
+    registry("idle", 300.0);
+    clear_calls();
+    assert!(!usage_quick_round(&store));
+    assert!(asked().is_empty());
+    registry("idle", 10.0);
+    assert!(usage_quick_round(&store));
+    assert_eq!(asked(), vec!["/api/oauth/usage".to_string()]);
+    std::fs::remove_dir_all(&reg).unwrap();
+    // 面板打开时自动来的那次：数字是一分钟内取到的不查，超过了只查当前账号，别的号不动
+    let a_before = acc_of(&e, &a)["usage"].clone();
+    assert_eq!(a_before, a_first, "别的号一直没动");
+    clear_calls();
+    let (code, _) = route(&store, "POST", "/api/refresh/current", &json!({}));
+    assert_eq!(code, 200);
+    assert!(asked().is_empty());
+    aged(61);
+    let (code, view) = route(&store, "POST", "/api/refresh/current", &json!({}));
+    assert_eq!(code, 200);
+    assert!(view["accounts"].is_array());
+    assert_eq!(asked(), vec!["/api/oauth/usage".to_string()]);
+    assert_eq!(acc_of(&e, &a)["usage"], a_before);
+    quick_forget();
+}
+
 fn set_tokens(list: &[(&str, &str)]) {
     mock().lock().unwrap().tokens = list
         .iter()

@@ -556,6 +556,9 @@ fn background(app: AppHandle) {
             {
                 // 两次定时刷新之间：本机换了网络、或者上次环境检测没连上到了重试的时候，补测一次
                 let _ = health::check_region(&store, 0);
+            } else if every > 0 && usage::usage_quick_round(&store) {
+                // 两次定时刷新之间：当前账号刚用过（答完一轮、会话记录在写）就补查一次它的用量，查到了看要不要弹额度提醒
+                check_alert(&app, &mut alert_st);
             }
 
             // 4. 脚本版、手机端或本线程改了数据，同步到窗口和托盘

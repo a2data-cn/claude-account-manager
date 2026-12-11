@@ -2470,6 +2470,188 @@ class CamTest(unittest.TestCase):
         write(path, dump(lines[:1]))  # 重写成更短的：从头读
         self.assertEqual(cam.transcript_meta(path)["turns"], 1)
 
+    def test_usage_quick_refresh(self):
+        """用了就查：两次定时刷新之间，钩子记下有会话答完了一轮（或者会话记录还在写），后台只给当前账号补查一次用量，
+        只问用量一个接口、不记节奏线的点；没查到的什么都不记，歇五分钟再试；打开面板时自动来的那次（/api/refresh/current）走同一条路。"""
+        cam = self.cam
+        a_id, b_id = self._two_accounts()  # 当前是 B
+        store = cam.Store()
+        st, told = {}, []
+        tell = lambda title, body: told.append(title)  # noqa: E731
+        MockAnthropic.tokens = {"at-A1": {"u5": 10.0, "u7": 1.0, "email": "a@x.com", "plan": "max"},
+                                "at-B1": {"u5": 20.0, "u7": 2.0, "email": "b@x.com", "plan": "max"}}
+        asked = lambda: [(c[1], c[2]) for c in MockAnthropic.calls if c[1].startswith("/api/oauth/")]  # noqa: E731
+        acc = lambda aid: next(a for a in self.data()["accounts"] if a["id"] == aid)  # noqa: E731
+        pct = lambda aid: acc(aid)["usage"]["five_hour"]["utilization"]  # noqa: E731
+        points = lambda: len(cam.load_usage_samples(store)["accounts"].get(b_id) or [])  # noqa: E731
+        log = os.path.join(self.tmp, "s1.jsonl")
+        self.addCleanup(cam._QUICK_LAST.update, at=0.0, failed=False)
+        cam._QUICK_LAST.update(at=0.0, failed=False)
+
+        def ago(secs):  # 时间往后拨 secs 秒：当前账号的数字、上一次补查都变成 secs 秒之前的事
+            with store.lock():
+                d = store.load()
+                u = next(a for a in d["accounts"] if a["id"] == b_id)["usage"]
+                for k in ("fetched_at", "checked_at"):
+                    u[k] = (cam.parse_iso(u[k]) - dt.timedelta(seconds=secs)).isoformat()
+                store.save(d)
+            if st.get("quick_at"):
+                st["quick_at"] -= secs
+            if cam._QUICK_LAST["at"]:
+                cam._QUICK_LAST["at"] -= secs
+
+        def session(state, since_ago, written_ago=None):  # 钩子记的一个会话；written_ago：会话记录几秒前写过
+            now = time.time()
+            if written_ago is not None:
+                with open(log, "a") as f:
+                    f.write("{}\n")
+                os.utime(log, (now - written_ago, now - written_ago))
+            cam.write_json_atomic(cam.session_state_path(), {"sessions": {"s1": {
+                "state": state, "since_ts": now - since_ago, "last_ts": now - since_ago,
+                "transcript": log if written_ago is not None else ""}}})
+
+        def round_():
+            MockAnthropic.calls = []
+            cam.background_round(store, st, 10, tell)
+            return asked()
+
+        self.assertEqual(len(round_()), 4)  # 定时那一轮：两个号都查，各问资料和用量
+        self.assertEqual((pct(a_id), pct(b_id)), (10.0, 20.0))
+        n = points()
+        MockAnthropic.tokens["at-A1"]["u5"], MockAnthropic.tokens["at-B1"]["u5"] = 15.0, 31.0
+        # 没有会话的动静：两次定时刷新之间什么都不问
+        ago(120)
+        self.assertEqual(round_(), [])
+        # 取数之前就答完的那一轮不算；之后答完的（10 秒前）：只给当前账号补查，只问用量一个接口
+        session("idle", 300)
+        self.assertEqual(round_(), [])
+        session("idle", 10)
+        self.assertEqual(round_(), [("/api/oauth/usage", "Bearer at-B1")])
+        self.assertEqual((pct(a_id), pct(b_id)), (10.0, 31.0))
+        self.assertEqual((st["quick_failed"], points()), (False, n))  # 补查不记节奏线的点
+        self.assertEqual(round_(), [])  # 同一下动静不查第二次
+        # 刚答完 2 秒：先等等
+        ago(120)
+        session("idle", 2)
+        self.assertEqual(round_(), [])
+        # 一轮还没答完，会话记录在取数之后又写过：离上次查不到一分钟不查，满一分钟查
+        MockAnthropic.tokens["at-B1"]["u5"] = 33.0
+        session("idle", 300)
+        self.assertEqual(round_(), [])
+        session("busy", 400, written_ago=1)
+        self.assertEqual(round_(), [("/api/oauth/usage", "Bearer at-B1")])
+        self.assertEqual(pct(b_id), 33.0)
+        session("busy", 400, written_ago=0)
+        self.assertEqual(round_(), [])  # 刚查过
+        ago(61)
+        session("busy", 400, written_ago=1)
+        MockAnthropic.tokens["at-B1"]["u5"] = 34.0
+        self.assertEqual(len(round_()), 1)
+        self.assertEqual(pct(b_id), 34.0)
+        # 没查到（被限流）：数字、取到的时间、状态都不动，不记错误；五分钟内不再试，过了再试
+        MockAnthropic.usage_code = 429
+        ago(61)
+        session("idle", 10)
+        before = acc(b_id)["usage"]
+        self.assertEqual(len(round_()), 1)
+        self.assertEqual(acc(b_id)["usage"], before)
+        self.assertFalse(before.get("error"))
+        self.assertTrue(st["quick_failed"])
+        self.assertNotIn("last_error", st)
+        MockAnthropic.usage_code = None
+        ago(200)
+        self.assertEqual(round_(), [])
+        ago(101)
+        MockAnthropic.tokens["at-B1"]["u5"] = 95.0
+        told.clear()
+        self.assertEqual(len(round_()), 1)
+        self.assertEqual((pct(b_id), st["quick_failed"]), (95.0, False))
+        self.assertEqual(told, ["B 的 5 小时额度已用 95%"])  # 补查到的数字过了阈值：提醒当场就弹，不用等定时那一轮
+        # 额度窗口到了重置时间：没有会话也补查一次
+        os.remove(cam.session_state_path())
+        with store.lock():
+            d = store.load()
+            u = next(a for a in d["accounts"] if a["id"] == b_id)["usage"]
+            u["five_hour"]["resets_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=30)).isoformat()
+            store.save(d)
+        ago(120)
+        self.assertEqual(len(round_()), 1)
+        self.assertEqual(acc(b_id)["usage"]["five_hour"]["resets_at"], "2099-01-01T00:00:00Z")
+        self.assertEqual(round_(), [])
+        # 没装钩子：新版 Claude Code 自己记的 sessions/<pid>.json 说这个会话 10 秒前答完了，一样补查；
+        # 它说在回答、会话记录（projects/<目录>/<会话 id>.jsonl）在取数之后写过，也查；早就没动过的文件不看
+        reg = os.path.join(self.tmp, ".claude", "sessions")
+        os.makedirs(reg)
+        cc_log = os.path.join(self.tmp, ".claude", "projects", cam.project_dir_name("/w/p"), "sid-9.jsonl")
+        os.makedirs(os.path.dirname(cc_log))
+
+        def registry(status, since_ago, file_ago=0, written_ago=None):
+            now = time.time()
+            path = os.path.join(reg, "4242.json")
+            with open(path, "w") as f:
+                json.dump({"pid": 4242, "sessionId": "sid-9", "cwd": "/w/p", "status": status,
+                           "statusUpdatedAt": int((now - since_ago) * 1000)}, f)
+            os.utime(path, (now - file_ago, now - file_ago))
+            if written_ago is not None:
+                with open(cc_log, "a") as f:
+                    f.write("{}\n")
+                os.utime(cc_log, (now - written_ago, now - written_ago))
+
+        with open(os.path.join(reg, "4242.abcdef.key"), "w") as f:  # 旁边别的文件不读
+            f.write("x")
+        ago(120)
+        registry("idle", 300)
+        self.assertEqual(round_(), [])
+        registry("idle", 10)
+        self.assertEqual(round_(), [("/api/oauth/usage", "Bearer at-B1")])
+        ago(120)
+        registry("busy", 400)
+        self.assertEqual(round_(), [])
+        registry("busy", 400, written_ago=1)
+        self.assertEqual(len(round_()), 1)
+        ago(120)
+        registry("idle", 10, file_ago=2 * 86400)
+        self.assertEqual(round_(), [])
+        shutil.rmtree(reg)
+        # 关掉了定时刷新的（refresh_min=0）也不补查
+        ago(120)
+        session("idle", 10)
+        MockAnthropic.calls = []
+        cam.background_round(store, st, 0, tell)
+        self.assertEqual(asked(), [])
+        # 打开面板、点开卡片：数字是一分钟内取到的不查，超过了只查当前账号；还没取到过数字的号不查
+        token = cam.server_token(store)
+        srv = cam.ThreadingServer(("127.0.0.1", 0), cam.make_handler(store, token))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def open_panel():
+            MockAnthropic.calls = []
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/refresh/current", method="POST",
+                                         data=b"{}",
+                                         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+            with opener.open(req) as r:
+                body = json.loads(r.read().decode())
+            return asked(), next(a for a in body["accounts"] if a["id"] == b_id)["usage"]["five_hour"]["utilization"]
+
+        MockAnthropic.tokens["at-B1"]["u5"] = 96.0
+        with store.lock():  # 手上的数字是半分钟前取到的
+            d = store.load()
+            u = next(a for a in d["accounts"] if a["id"] == b_id)["usage"]
+            u["fetched_at"] = u["checked_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=30)).isoformat()
+            store.save(d)
+        self.assertEqual(open_panel(), ([], 95.0))
+        ago(61)
+        self.assertEqual(open_panel(), ([("/api/oauth/usage", "Bearer at-B1")], 96.0))
+        self.assertEqual(pct(a_id), 10.0)  # 别的号没动
+        with store.lock():
+            d = store.load()
+            next(a for a in d["accounts"] if a["id"] == b_id)["usage"] = None
+            store.save(d)
+        self.assertEqual(cam.refresh_current_usage(store, 0)[1], None)
+
     def test_session_state_hook(self):
         """钩子顺便记下每个会话在干什么：发消息 → 在回答，弹确认 → 等你确认，确认后工具跑完 → 在回答，答完 → 空闲，结束 → 删掉。
         没在等确认时，工具跑完的事件读一下就走，不拿锁、不写文件；没有记录文件时连读都不读。"""
@@ -10458,6 +10640,14 @@ class SharedFixtureTest(unittest.TestCase):
         for c in fx["days_left"]:
             got = self.cam.days_left(c["account"], dt.date.fromisoformat(c["today"]))
             self.assertEqual(got, c["expect"], c["name"])
+
+    def test_usage_quick(self):
+        fx = shared("usage_quick.json")
+        for c in fx["due"]:
+            got = self.cam.usage_quick_due(c["sessions"], c["fetched"], c["checked"], c["failed"], c["resets"], c["now"])
+            self.assertIs(got, c["expect"], c["name"])
+        for c in fx["registry"]:
+            self.assertEqual(self.cam.quick_registry_entry(c["file"], c["mtime"]), c["expect"], c["name"])
 
     def test_usage(self):
         fx = shared("usage.json")

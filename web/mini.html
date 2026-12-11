@@ -979,6 +979,22 @@ button { font: inherit; color: inherit; }
     })();
     return loading;
   }
+  // 点开卡片时：当前账号的数字超过一分钟没更新就顺手查一次。只查当前账号、只发一个请求，刚查过没有由后端判断；
+  // 没查到不打扰，数字还是上一次的。后台答完一轮也会自己补查（见 cam.py 的 usage_quick_due），这里管的是点开来看的那一下
+  let freshening = false;
+  async function freshen() {
+    const cur = state && (state.accounts || []).find((a) => a.kind === "claude_code" && a.is_active);
+    const at = cur ? Date.parse((cur.usage || {}).fetched_at || "") : NaN;
+    if (!(Date.now() - at >= 60000) || freshening || busy || document.hidden) return;
+    freshening = true;
+    try {
+      const s = await api("POST", "/api/refresh/current", {}, 20000);
+      if (busy || !s || !Array.isArray(s.accounts)) return;
+      state = s; loadedAt = Date.now();
+      render();
+    } catch (_) { /* 自动查的这一次没成 */ }
+    finally { freshening = false; }
+  }
   // 读不出来、画不出来时整块换成一句话。分清是谁的问题：连不上（cam serve 没在跑、正在重启）、后端答了个错、
   // 还是这个页面自己的脚本出错。最后一种和 cam serve 无关：先退回最基本的样子再画一次——收起设置页、回到“额度”页签
   // （出过“设置”一打开就报错、卡片常驻所以一直卡在那一页的事），账号卡和切换照常用；还不行就给“重新加载”
@@ -1127,18 +1143,18 @@ button { font: inherit; color: inherit; }
   const oops = (err) => { try { say("卡片出错了：" + ((err && err.message) || err || "原因不明"), "bad"); } catch (_) {} };
   window.addEventListener("error", (ev) => oops(ev.error || ev.message));
   window.addEventListener("unhandledrejection", (ev) => oops(ev.reason));
-  load().then(() => { loadPace(); loadUsage(); loadToday(); });  // 先把账号和额度画出来，再要节奏线的点和本机记录（用量、额度页签开着时）
+  load().then(() => { loadPace(); loadUsage(); loadToday(); freshen(); });  // 先把账号和额度画出来，再要节奏线的点和本机记录（用量、额度页签开着时）
   loadSettings();  // “切换前确认”开关点卡片时就要用，一开始就读（设置页没打开时 render 不画它）
   setInterval(() => { if (!document.hidden) load(); }, 30000);  // 弹窗可能一直留着（SwiftBar 默认复用 webview），定时刷新
   setInterval(loadUsage, 120000);
   setInterval(loadToday, 120000);
   setInterval(loadSessions, 10000);  // 会话页签开着时每 10 秒（没开着时 loadSessions 直接返回）
   setInterval(loadPace, 300000);
-  window.addEventListener("focus", () => load());
-  window.addEventListener("pageshow", () => load());
+  window.addEventListener("focus", () => load().then(freshen));
+  window.addEventListener("pageshow", () => load().then(freshen));
   document.addEventListener("visibilitychange", () => {  // 弹窗常驻：收起时藏掉悬停说明，再点开时刷新数据
     if (document.hidden) { hideTip(); return; }
-    load();
+    load().then(freshen);
     if (mtab === "usage") loadUsage();
     if (mtab === "quota") loadToday();
     if (mtab === "sessions") loadSessions();

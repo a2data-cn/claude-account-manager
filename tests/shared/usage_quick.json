@@ -1,0 +1,565 @@
+{
+  "_说明": "两次定时刷新之间，要不要给当前 Claude Code 账号补查一次用量：usage_quick_due(各会话, 数字取到的时间, 上一次去查的时间, 上一次没查到, 各额度窗口的重置时间, 现在)。各会话是钩子记的 {state: idle 空闲 / busy 在回答 / waiting 等你确认, since: 进入这个状态的时间, written: 会话记录文件最后写入的时间}。时间都是 Unix 秒，没有的是 null。补查最快 60 秒一次；刚答完、刚到重置时间的头 5 秒先不查；上一次没查到的歇 300 秒。Python 与 Rust 两边按同一份数据跑。 registry 一组是 quick_registry_entry(Claude Code 自己记的 sessions/<pid>.json 的内容, 文件修改时间)：换成 {state, since, sid, cwd}，状态里 shell 算 idle，since 取 statusUpdatedAt（毫秒）÷1000，没有就用文件修改时间。",
+  "due": [
+    {
+      "name": "还没取到过数字：不补查，留给定时那一轮",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000050,
+          "written": null
+        }
+      ],
+      "fetched": null,
+      "checked": null,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "没有会话，也没有窗口到点",
+      "sessions": [],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "取数之后有会话答完了一轮，离上次查满一分钟：查",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000050,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": true
+    },
+    {
+      "name": "答完了，但离上次查才 30 秒：不查",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000020,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000030,
+      "expect": false
+    },
+    {
+      "name": "离上次查正好 60 秒：查",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000020,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000060,
+      "expect": true
+    },
+    {
+      "name": "刚答完 3 秒：先等等",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000097,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "答完正好 5 秒：查",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000095,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": true
+    },
+    {
+      "name": "答完在取数之前：手上的数字已经算进去了，不查",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1799999970,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "答完的时间和取数是同一秒：不算之后",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000000,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "答完的时间在将来（钟不对）：不看它",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000500,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "一轮还没答完，会话记录在取数之后又写过：查",
+      "sessions": [
+        {
+          "state": "busy",
+          "since": 1799999800,
+          "written": 1800000080
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": true
+    },
+    {
+      "name": "一轮还没答完，会话记录刚写过（不到 5 秒）：照查，记录在写不用等",
+      "sessions": [
+        {
+          "state": "busy",
+          "since": 1799999800,
+          "written": 1800000099
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": true
+    },
+    {
+      "name": "在回答，但取数之后会话记录没再写过：不查",
+      "sessions": [
+        {
+          "state": "busy",
+          "since": 1799999800,
+          "written": 1799999990
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "在回答，不知道会话记录写没写过：不查",
+      "sessions": [
+        {
+          "state": "busy",
+          "since": 1799999800,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "等你确认权限的会话，记录在取数之后写过：查",
+      "sessions": [
+        {
+          "state": "waiting",
+          "since": 1800000010,
+          "written": 1800000040
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": true
+    },
+    {
+      "name": "空闲的会话，取数之前答完，之后记录又写过：查",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1799999970,
+          "written": 1800000040
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": true
+    },
+    {
+      "name": "两个会话：一个早就答完，另一个 2 秒前才答完：先等等",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000030,
+          "written": null
+        },
+        {
+          "state": "idle",
+          "since": 1800000098,
+          "written": 1800000098
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "刚答完还在等，同时别的会话记录在写：也先等等",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000098,
+          "written": null
+        },
+        {
+          "state": "busy",
+          "since": 1799999800,
+          "written": 1800000090
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "5 小时窗口到了重置时间：查",
+      "sessions": [],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [
+        1800000060,
+        1800400000
+      ],
+      "now": 1800000100,
+      "expect": true
+    },
+    {
+      "name": "重置时间还没到：不查",
+      "sessions": [],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [
+        1800003600,
+        1800400000
+      ],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "刚到重置时间 2 秒：先等等",
+      "sessions": [],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [
+        1800000098
+      ],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "重置时间在取数之前（旧窗口）：不查",
+      "sessions": [],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [
+        1799999900
+      ],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "重置时间没有（null）：不看它",
+      "sessions": [],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [
+        null,
+        null
+      ],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "上次没查到，才过 100 秒：不查",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000050,
+          "written": null
+        }
+      ],
+      "fetched": 1799999400,
+      "checked": 1800000000,
+      "failed": true,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "上次没查到，过了 300 秒：再查",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000050,
+          "written": null
+        }
+      ],
+      "fetched": 1799999400,
+      "checked": 1800000000,
+      "failed": true,
+      "resets": [],
+      "now": 1800000300,
+      "expect": true
+    },
+    {
+      "name": "上次没查到，过了 299 秒：还不查",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000050,
+          "written": null
+        }
+      ],
+      "fetched": 1799999400,
+      "checked": 1800000000,
+      "failed": true,
+      "resets": [],
+      "now": 1800000299,
+      "expect": false
+    },
+    {
+      "name": "不知道上次什么时候查的：只看有没有动静",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": 1800000050,
+          "written": null
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": null,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": true
+    },
+    {
+      "name": "会话记录不是对象、状态不认识的：跳过",
+      "sessions": [
+        "x",
+        null,
+        {
+          "state": "gone",
+          "since": 1800000050
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    },
+    {
+      "name": "时间写成了字符串：不算数",
+      "sessions": [
+        {
+          "state": "idle",
+          "since": "1800000050",
+          "written": "1800000080"
+        }
+      ],
+      "fetched": 1800000000,
+      "checked": 1800000000,
+      "failed": false,
+      "resets": [],
+      "now": 1800000100,
+      "expect": false
+    }
+  ],
+  "registry": [
+    {
+      "name": "空闲：since 是 statusUpdatedAt 换成秒",
+      "file": {
+        "pid": 7,
+        "sessionId": "abc-1",
+        "cwd": "/w/p",
+        "status": "idle",
+        "statusUpdatedAt": 1800000050500,
+        "updatedAt": 1800000099000
+      },
+      "mtime": 1800000060,
+      "expect": {
+        "state": "idle",
+        "since": 1800000050.5,
+        "sid": "abc-1",
+        "cwd": "/w/p"
+      }
+    },
+    {
+      "name": "shell（答完了、后台还挂着命令）算空闲",
+      "file": {
+        "sessionId": "abc-2",
+        "cwd": "/w/p",
+        "status": "shell",
+        "statusUpdatedAt": 1800000050000
+      },
+      "mtime": 1800000060,
+      "expect": {
+        "state": "idle",
+        "since": 1800000050.0,
+        "sid": "abc-2",
+        "cwd": "/w/p"
+      }
+    },
+    {
+      "name": "在回答",
+      "file": {
+        "sessionId": "abc-3",
+        "cwd": "/w/p",
+        "status": "busy",
+        "statusUpdatedAt": 1800000000000
+      },
+      "mtime": 1800000001,
+      "expect": {
+        "state": "busy",
+        "since": 1800000000.0,
+        "sid": "abc-3",
+        "cwd": "/w/p"
+      }
+    },
+    {
+      "name": "没有 statusUpdatedAt：用文件的修改时间",
+      "file": {
+        "sessionId": "abc-4",
+        "cwd": "/w/p",
+        "status": "idle"
+      },
+      "mtime": 1800000060,
+      "expect": {
+        "state": "idle",
+        "since": 1800000060,
+        "sid": "abc-4",
+        "cwd": "/w/p"
+      }
+    },
+    {
+      "name": "statusUpdatedAt 不是正数、是字符串：也用文件的修改时间",
+      "file": {
+        "sessionId": "abc-5",
+        "cwd": "/w/p",
+        "status": "waiting",
+        "statusUpdatedAt": "1800000050000"
+      },
+      "mtime": 1800000060,
+      "expect": {
+        "state": "waiting",
+        "since": 1800000060,
+        "sid": "abc-5",
+        "cwd": "/w/p"
+      }
+    },
+    {
+      "name": "不认识的状态、没有会话 id 和目录",
+      "file": {
+        "status": "sleeping",
+        "statusUpdatedAt": 1800000050000,
+        "sessionId": "  ",
+        "cwd": 7
+      },
+      "mtime": 1800000060,
+      "expect": {
+        "state": null,
+        "since": 1800000050.0,
+        "sid": null,
+        "cwd": null
+      }
+    },
+    {
+      "name": "不是对象",
+      "file": [
+        1,
+        2
+      ],
+      "mtime": 1800000060,
+      "expect": null
+    }
+  ]
+}

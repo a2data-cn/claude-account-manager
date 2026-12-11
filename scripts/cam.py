@@ -2163,8 +2163,15 @@ USAGE_TIMEOUT = 12  # 秒：读账号资料、读用量各最多等多久（只�
 USAGE_GIVE_UP = 5   # 秒：读资料等了这么久还没连上，就不接着读用量了
 
 
-def fetch_code_usage(store, acc, allow_refresh=True):
+def fetch_code_usage(store, acc, allow_refresh=True, light=False):
+    """light=True（两次定时刷新之间的补查，见 usage_quick_due）：只问用量这一个接口，不问账号资料；
+    这份登录是谁的，定时那一轮刚核对过。"""
     token, ob = ensure_fresh_token(store, acc["id"], allow_refresh)
+    if light:
+        st, body = http_json("GET", f"{API_BASE}/api/oauth/usage", headers=oauth_headers(token), timeout=USAGE_TIMEOUT)
+        if st != 200:
+            raise CamError(err_msg(st, body))
+        return parse_usage_body(body, "oauth")
     # 先拿账号资料：既用来补邮箱、套餐，也用来核对这份凭据是不是这个账号的
     t0 = time.monotonic()
     st2, prof = http_json("GET", f"{API_BASE}/api/oauth/profile", headers=oauth_headers(token), timeout=USAGE_TIMEOUT)
@@ -2583,11 +2590,14 @@ def _desktop_usage_view(usage):
     return shown
 
 
-def refresh_usage(store, only_id=None, allow_token_refresh=True):
+def refresh_usage(store, only_id=None, allow_token_refresh=True, quick=False):
     """拉取用量。网络请求在锁外进行，最后合并写回；只有换 token 那一步在锁内（见 ensure_fresh_token）。
 
     后台定时任务传 allow_token_refresh=False：不常用的账号 token 过期后就不再替它续，
     少一些和 Claude Code 抢 refresh token 的机会，也少一些多账号同时在线的请求。
+    quick=True（两次定时刷新之间给当前账号补查，见 refresh_current_usage）：Claude Code 号只问用量一个接口；
+    没查到的什么都不记（数字、错误都还是上一次的，账号有没有问题留给定时那一轮说）；不记节奏线的采样点
+    （一分钟一个点的话，一个号留的 SAMPLES_MAX 个点撑不到 7 天）。
     """
     with store.lock():
         data = store.load()
@@ -2600,7 +2610,7 @@ def refresh_usage(store, only_id=None, allow_token_refresh=True):
     def work(acc):
         try:
             if acc["kind"] == "claude_code":
-                u = fetch_code_usage(store, acc, allow_token_refresh)
+                u = fetch_code_usage(store, acc, allow_token_refresh, light=quick)
             elif acc["kind"] == "claude_web":
                 u = fetch_web_usage(store, acc)
             elif acc["kind"] == "claude_desktop":
@@ -2614,6 +2624,8 @@ def refresh_usage(store, only_id=None, allow_token_refresh=True):
         except Exception as e:  # 不让单个账号拖垮整体
             u = dict(acc.get("usage") or {})
             u["error"] = f"{type(e).__name__}: {e}"
+        if quick and u["error"]:
+            return
         if acc["kind"] != "claude_desktop":  # 桌面版的两个时间由 fetch_desktop_usage 自己记，意思一样
             u["checked_at"] = now_iso()  # 什么时候查的
             if not u["error"]:
@@ -2651,6 +2663,8 @@ def refresh_usage(store, only_id=None, allow_token_refresh=True):
                 note_usage_day(a)
         roll_renewals(fresh)
         store.save(fresh)
+        if quick:
+            return fresh
         try:  # 7 天额度的节奏线要用的采样点；记不下来不影响用量本身
             save_usage_samples(store, note_usage_samples(load_usage_samples(store), fresh["accounts"], time.time()))
         except Exception:  # noqa: BLE001
@@ -6978,6 +6992,9 @@ def make_handler(store, token):
                 if method == "POST" and parts == ["refresh"]:
                     data = refresh_usage(store, self._body().get("id"))
                     return self._send(200, public_state(store, data))
+                if method == "POST" and parts == ["refresh", "current"]:
+                    # 打开面板、点开卡片时自动来的：只查当前账号，刚查过就不查，不续登录（单独一个地址：老版本的后端不认识它，不会当成“全部刷新”）
+                    return self._send(200, public_state(store, refresh_current_usage(store)[0]))
                 if method == "GET" and parts == ["local-usage"]:
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                     if q.get("range"):  # 管理面板：按小时 / 天 / 周 / 月的柱子、明细、热力图
@@ -7431,6 +7448,155 @@ def errtext(e):
     return f"{e}。{advice}" if advice else str(e)
 
 
+# ---- 用了就查：两次定时刷新之间，当前 Claude Code 账号有新动静时补查一次它的用量（别的号照旧只在定时那一轮查）
+QUICK_GAP = 60  # 秒：补查最快多久一次
+QUICK_SETTLE = 5  # 秒：刚答完一轮先等这么久再查（Anthropic 那边记账要一点时间，查早了拿到的还是旧数字）
+QUICK_FAIL_WAIT = 300  # 秒：补查没查到（断网、被限流）：歇这么久再试，定时那一轮照旧
+_QUICK_LOCK = threading.Lock()
+_QUICK_LAST = {"at": 0.0, "failed": False}  # 这个进程上一次补查是什么时候、查没查到（没查到时账号库里什么都不记）
+
+
+def usage_quick_due(sessions, fetched, checked, failed, resets, now):
+    """两次定时刷新之间，要不要现在给当前 Claude Code 账号补查一次用量。
+
+    sessions：现在的各个会话（quick_sessions：钩子记的、Claude Code 自己记的）[{"state": "idle" / "busy" / "waiting",
+    "since": 进入这个状态的时间, "written": 会话记录文件最后写入的时间}]；fetched：手上这份数字是什么时候取到的；checked：上一次去查是什么时候
+    （没查到也算）；failed：上一次没查到；resets：这个号各额度窗口的重置时间。时间都是 Unix 秒，没有的是 None。
+
+    - 还没取到过数字的不补查（留给定时那一轮：账号可能有问题）
+    - 离上一次查不到 QUICK_GAP 秒的不查；上一次没查到的要歇 QUICK_FAIL_WAIT 秒
+    - 取到数字之后有会话答完了一轮（状态变成“空闲”）、或者有额度窗口到了重置时间：补查。最近的那一下过去还不到
+      QUICK_SETTLE 秒时先等等
+    - 取到数字之后有会话的记录文件又写过（一轮还没答完，或者被打断了、没有“答完”的信号）：也补查
+    规则和 Rust 版 usage::usage_quick_due 一致（tests/shared/usage_quick.json）。"""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    if not num(fetched):
+        return False
+    if num(checked) and now - checked < (QUICK_FAIL_WAIT if failed else QUICK_GAP):
+        return False
+    sessions = [x for x in sessions or [] if isinstance(x, dict)]
+    marks = [x.get("since") for x in sessions if x.get("state") == "idle"] + list(resets or [])
+    marks = [t for t in marks if num(t) and fetched < t <= now]
+    if marks:
+        return now - max(marks) >= QUICK_SETTLE
+    return any(num(x.get("written")) and x["written"] > fetched for x in sessions)
+
+
+def refresh_current_usage(store, max_age=QUICK_GAP):
+    """只查当前 Claude Code 账号的用量：后台“用了就查”（usage_quick_round）、打开面板或点开卡片时（/api/refresh/current）用。
+
+    手上的数字是 max_age 秒以内取到的就不查；还没取到过数字的也不查（留给定时那一轮和“刷新用量”按钮，它们会把原因写出来）。
+    返回 (数据, 结果)：True 查到了、False 没查到、None 没去查。只发一个请求，不续登录；没查到时账号库里什么都不记
+    （见 refresh_usage 的 quick），记在这个进程里歇 QUICK_FAIL_WAIT 秒。"""
+    with _QUICK_LOCK:  # 面板、卡片、后台同时来的排队：后到的看到刚查过，直接拿结果
+        data = store.load()
+        cur = (data.get("active") or {}).get("claude_code")
+        acc = next((a for a in data["accounts"] if a["id"] == cur and a.get("kind") == "claude_code"), None)
+        before = ((acc or {}).get("usage") or {}).get("fetched_at")
+        got, now = _epoch(before), time.time()
+        if got is None or now - got < max_age:
+            return data, None
+        if _QUICK_LAST["failed"] and 0 <= now - _QUICK_LAST["at"] < QUICK_FAIL_WAIT:
+            return data, None
+        data = refresh_usage(store, cur, allow_token_refresh=False, quick=True)
+        after = next((a for a in data["accounts"] if a["id"] == cur), None)
+        ok = bool(after) and ((after.get("usage") or {}).get("fetched_at") or before) != before
+        _QUICK_LAST.update(at=now, failed=not ok)
+        return data, ok
+
+
+QUICK_REGISTRY_KEEP = 86400  # 秒：Claude Code 自己记的会话文件这么久没动过的不看（早就退出的会话留下的）
+
+
+def quick_registry_entry(v, mtime):
+    """Claude Code（新版）自己记的 <配置目录>/sessions/<pid>.json → usage_quick_due 要的 {"state", "since", "sid", "cwd"}。
+    state 按 REGISTRY_STATES 换（shell 是答完了、后台还挂着命令，算空闲），不认识的是 None；since 是进入这个状态的时间：
+    文件里的 statusUpdatedAt（毫秒），没有就用文件的修改时间 mtime。不是对象的返回 None。
+    规则和 Rust 版 sessions::quick_registry_entry 一致（tests/shared/usage_quick.json）。"""
+    if not isinstance(v, dict):
+        return None
+    ms = v.get("statusUpdatedAt")
+    ok = isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms > 0
+    txt = lambda k: v[k].strip() if isinstance(v.get(k), str) and v[k].strip() else None  # noqa: E731
+    status = v.get("status")
+    return {"state": REGISTRY_STATES.get(status) if isinstance(status, str) else None,
+            "since": ms / 1000 if ok else mtime, "sid": txt("sessionId"), "cwd": txt("cwd")}
+
+
+def quick_sessions():
+    """现在有哪些会话、各自在干什么，整理成 usage_quick_due 要的样子：[{"state", "since", "written"}]。
+
+    两个来源都看：cam 的钩子记的 session-state.json，和新版 Claude Code 自己记的 <配置目录>/sessions/<pid>.json
+    （没装钩子也有）。同一个会话两边都有也没关系，规则只看“有没有哪个会话刚答完、记录又写过”。早就退出的会话留下的
+    记录不用管：它们的时间都在取数之前。只读几个小文件和会话记录文件的修改时间，不数进程。"""
+    out = []
+    for rec in _load_session_state()["sessions"].values():
+        if not isinstance(rec, dict):
+            continue
+        written = None
+        if rec.get("transcript"):
+            try:
+                written = os.path.getmtime(rec["transcript"])
+            except OSError:
+                pass
+        out.append({"state": rec.get("state"), "since": rec.get("since_ts"), "written": written})
+    base = claude_config_dir()
+    cutoff = time.time() - QUICK_REGISTRY_KEEP
+    try:
+        files = [e for e in os.scandir(os.path.join(base, "sessions")) if e.name.endswith(".json") and e.name[:-5].isdigit()]
+    except OSError:
+        files = []
+    for f in files:
+        try:
+            mtime = f.stat().st_mtime
+            if mtime < cutoff:
+                continue
+            e = quick_registry_entry(read_json(f.path, None), mtime)
+        except (CamError, OSError, ValueError):  # Claude Code 正在写，读到一半
+            continue
+        if not e:
+            continue
+        written = None
+        if e["cwd"] and e["sid"] and re.fullmatch(r"[A-Za-z0-9_-]+", e["sid"]):
+            try:
+                written = os.path.getmtime(os.path.join(base, "projects", project_dir_name(e["cwd"]), e["sid"] + ".jsonl"))
+            except OSError:
+                pass
+        out.append({"state": e["state"], "since": e["since"], "written": written})
+    return out
+
+
+def usage_quick_round(store, st, tell):
+    """后台两次定时刷新之间看一眼：当前 Claude Code 账号有新动静就补查一次用量（规则见 usage_quick_due），查到了顺便看要不要弹额度提醒。
+
+    cam serve 每 5 秒来一次：平时只读账号库、钩子的记录文件和几个会话记录文件的修改时间，不联网、不数进程；
+    到了要查的时候才发一个请求。st 里记上一次补查的时间和结果（菜单栏插件每分钟是个新进程，靠它记着）。返回补查到了没有。"""
+    data = store.load()
+    cur = (data.get("active") or {}).get("claude_code")
+    acc = next((a for a in data["accounts"] if a["id"] == cur and a.get("kind") == "claude_code"), None)
+    u = (acc or {}).get("usage") or {}
+    fetched = _epoch(u.get("fetched_at"))
+    if fetched is None:
+        return False
+    # 上一次去查：定时那一轮（checked_at）、别的进程的补查（st）、这个进程的补查，取最近的一次
+    tried, bad = max((_epoch(u.get("checked_at")) or 0, bool(u.get("error"))),
+                     (float(st.get("quick_at") or 0), bool(st.get("quick_failed"))),
+                     (_QUICK_LAST["at"], _QUICK_LAST["failed"]))
+    checked, failed = (tried, bad) if tried > fetched else (fetched, False)
+    resets = [_epoch(w.get("resets_at")) for w in (u.get("five_hour"), u.get("seven_day")) if isinstance(w, dict)]
+    now = time.time()
+    if not usage_quick_due(quick_sessions(), fetched, checked, failed, resets, now):
+        return False
+    data, ok = refresh_current_usage(store, max_age=0)
+    if ok is None:
+        return False
+    st["quick_at"], st["quick_failed"] = now, not ok
+    if ok:
+        for title, body in due_alerts(with_login_expiry(store, data), st):
+            tell(title, body)
+    return bool(ok)
+
+
 def background_round(store, st, refresh_min, tell, import_live=True):
     """后台任务跑一轮：自动导入新登录、时间规则、等待切换、定时刷新用量和额度提醒。
 
@@ -7480,6 +7646,10 @@ def background_round(store, st, refresh_min, tell, import_live=True):
                 check_region(store, max_age=0)
         except Exception as e:  # noqa: BLE001
             fail("环境检测", e)
+        try:  # 两次定时刷新之间：当前账号刚用过（答完一轮、会话记录在写）就补查一次它的用量
+            usage_quick_round(store, st, tell)
+        except Exception as e:  # noqa: BLE001
+            fail("补查用量", e)
     if due:
         st["last_refresh"] = now
         st["net"] = net_fingerprint() or st.get("net")  # 这一轮本来就要测，记下现在连的是哪张网
@@ -7543,6 +7713,10 @@ def save_serve_state(store, st, refresh_min):
 PROC_ROLE = "cli"  # 这个进程是什么：cli（命令行）或 serve（后台的面板服务，见 serve）
 
 
+SERVE_TICK = 5  # 秒：cam serve 的后台多久看一眼
+SERVE_ROUND_KEYCHAIN = 30  # 秒：macOS 上整轮后台任务多久跑一次（每轮要读一次钥匙串；别的系统每次看一眼都是整轮）
+
+
 def serve(store, host, port, auto_refresh_min):
     global PROC_ROLE
     PROC_ROLE = "serve"
@@ -7573,6 +7747,7 @@ def serve(store, host, port, auto_refresh_min):
         st = {}
         last_err = last_exc = None
         beat, beat_key = 0.0, None
+        whole = None  # 上一次跑整轮的时间
         while True:
             try:
                 if lease.fd is None and not lease.try_acquire():
@@ -7584,10 +7759,17 @@ def serve(store, host, port, auto_refresh_min):
                 if told:
                     told = False
                     print("[后台] 已接手后台任务")
-                fp = live_fingerprint()
-                with SERVE_BUSY.hold():  # 续登录、写数据的半路上不让“代码换了”的重启把进程换掉
-                    background_round(store, st, auto_refresh_min, tell, import_live=fp != last_fp)
-                last_fp = fp
+                if whole is None or time.monotonic() - whole >= (SERVE_ROUND_KEYCHAIN if use_keychain() else 0):
+                    whole = time.monotonic()
+                    fp = live_fingerprint()
+                    with SERVE_BUSY.hold():  # 续登录、写数据的半路上不让“代码换了”的重启把进程换掉
+                        background_round(store, st, auto_refresh_min, tell, import_live=fp != last_fp)
+                    last_fp = fp
+                elif auto_refresh_min > 0:
+                    # macOS 上整轮要读钥匙串，所以 SERVE_ROUND_KEYCHAIN 秒才跑一次；中间只看一眼当前账号要不要补查用量，
+                    # 不然答完一轮最多要等半分钟菜单栏上的数字才动
+                    with SERVE_BUSY.hold():
+                        usage_quick_round(store, st, tell)
                 if time.time() - beat >= 60 or (st.get("last_refresh"), st.get("last_error")) != beat_key:
                     beat, beat_key = time.time(), (st.get("last_refresh"), st.get("last_error"))
                     save_serve_state(store, st, auto_refresh_min)
@@ -7600,7 +7782,7 @@ def serve(store, host, port, auto_refresh_min):
                 if str(e) != last_exc:  # 每几秒一轮，同样的错只记一笔
                     last_exc = str(e)
                     bg_log(store, "cam serve", "后台任务出错：" + exc_brief())
-            time.sleep(30 if use_keychain() else 5)
+            time.sleep(SERVE_TICK)
 
     def thread_died(a):
         """后台线程没接住的错：记进后台日志（菜单栏、托盘起的 cam serve 没有终端，不记就没人知道）。"""

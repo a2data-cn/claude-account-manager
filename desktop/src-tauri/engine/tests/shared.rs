@@ -29,7 +29,7 @@ use cam_engine::sessions::{
 use cam_engine::store::{accounts, find_index, parse_day, s};
 use cam_engine::usage::note_usage_day;
 use cam_engine::usage::{login_days, login_expiry_ms, renewed_login_expiry};
-use cam_engine::usage::{message_cost, parse_usage_body, roll_renewals_at};
+use cam_engine::usage::{message_cost, parse_usage_body, roll_renewals_at, usage_quick_due};
 use serde_json::{json, Value};
 
 fn fixture(name: &str) -> Value {
@@ -590,6 +590,47 @@ fn manual_cases() {
             "{}",
             c["name"]
         );
+    }
+}
+
+#[test]
+fn usage_quick_cases() {
+    let fx = fixture("usage_quick.json");
+    for c in cases(&fx, "due") {
+        let resets: Vec<Option<f64>> = c["resets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64())
+            .collect();
+        let got = usage_quick_due(
+            c["sessions"].as_array().unwrap(),
+            c["fetched"].as_f64(),
+            c["checked"].as_f64(),
+            c["failed"].as_bool().unwrap(),
+            &resets,
+            c["now"].as_f64().unwrap(),
+        );
+        assert_eq!(got, c["expect"].as_bool().unwrap(), "{}", c["name"]);
+    }
+    for c in cases(&fx, "registry") {
+        let got =
+            cam_engine::sessions::quick_registry_entry(&c["file"], c["mtime"].as_f64().unwrap());
+        match (&got, c["expect"].is_null()) {
+            (None, true) => {}
+            (Some(g), false) => {
+                assert_eq!(g["state"], c["expect"]["state"], "{}", c["name"]);
+                assert_eq!(g["sid"], c["expect"]["sid"], "{}", c["name"]);
+                assert_eq!(g["cwd"], c["expect"]["cwd"], "{}", c["name"]);
+                assert_eq!(
+                    g["since"].as_f64(),
+                    c["expect"]["since"].as_f64(),
+                    "{}",
+                    c["name"]
+                );
+            }
+            _ => panic!("{}：{:?}", c["name"], got),
+        }
     }
 }
 

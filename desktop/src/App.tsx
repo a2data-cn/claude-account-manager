@@ -1375,15 +1375,36 @@ export default function App() {
     }
   }, [load, putState]);
 
+  // 窗口打开、回到前台时：当前账号的用量超过一分钟没更新就顺手查一次。只查当前账号、只发一个请求，
+  // 刚查过没有由后端判断（刚查过就原样给回现在的状态）；没查到不打扰，数字还是上一次的
+  const freshening = useRef(false);
+  const freshen = useCallback(async () => {
+    if (freshening.current || busyRef.current || document.hidden) return;
+    freshening.current = true;
+    const seq = stateSeq.current;
+    try {
+      const s = await api<State>("POST", "/api/refresh/current", {});
+      if (!busyRef.current && seq === stateSeq.current) putState(s);
+    } catch {
+      /* 自动查的这一次没成 */
+    } finally {
+      freshening.current = false;
+    }
+  }, [putState]);
+
   useEffect(() => {
-    load();
+    load(); // 刚启动时后台本来就会把全部账号查一遍，这里不用再查
     const unsubs = [
       onEvent("state-changed", () => load()),
       onEvent<{ message: string; bad?: boolean }>("toast", (p) => toast(p.message, !!p.bad)),
     ];
     const t = window.setInterval(() => tick((n) => n + 1), 60000); // 倒计时每分钟更新
     const light = window.setInterval(() => void pollLight(), 15000);
-    const vis = () => !document.hidden && load();
+    const vis = () => {
+      if (document.hidden) return;
+      void load();
+      void freshen();
+    };
     document.addEventListener("visibilitychange", vis);
     // 页面上任何一段命令（<code>），点一下就复制；账号库里显示出来的密码有自己的“复制密码”按钮，不走这里
     const copyCode = (ev: MouseEvent) => {
@@ -1400,7 +1421,7 @@ export default function App() {
       document.removeEventListener("visibilitychange", vis);
       document.removeEventListener("click", copyCode);
     };
-  }, [load, toast, pollLight]);
+  }, [load, toast, pollLight, freshen]);
 
   // 当前账号最前；同类账号按 5 小时余量从多到少
   const sorted = useMemo(() => {

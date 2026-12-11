@@ -1094,6 +1094,11 @@ pub fn route(store: &Store, method: &str, path: &str, body: &Value) -> (u16, Val
             let d = refresh_usage(store, s(body, "id"), true)?;
             Ok(public_state(store, &d))
         }
+        ("POST", ["refresh", "current"]) => {
+            // 打开面板时自动来的：只查当前账号，刚查过就不查，不续登录
+            let (d, _) = refresh_current_usage(store, QUICK_GAP)?;
+            Ok(public_state(store, &d))
+        }
         ("GET", ["local-usage"]) => {
             // 管理面板：按小时 / 天 / 周 / 月的柱子、明细、热力图
             if let Some(rng) = query.split('&').find_map(|kv| kv.strip_prefix("range=")) {

@@ -1037,6 +1037,102 @@ fn read_sessions_map(name: &str) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// 秒：Claude Code 自己记的会话文件这么久没动过的不看（早就退出的会话留下的）
+const QUICK_REGISTRY_KEEP: f64 = 86400.0;
+
+/// Claude Code（新版）自己记的 <配置目录>/sessions/<pid>.json → usage::usage_quick_due 要的 {"state", "since", "sid", "cwd"}。
+/// state 按 registry_state 换（shell 是答完了、后台还挂着命令，算空闲），不认识的是 null；since 是进入这个状态的时间：
+/// 文件里的 statusUpdatedAt（毫秒），没有就用文件的修改时间 mtime。不是对象的返回 None。
+/// 与 cam.py 的 quick_registry_entry 一致（tests/shared/usage_quick.json）。
+pub fn quick_registry_entry(v: &Value, mtime: f64) -> Option<Value> {
+    if !v.is_object() {
+        return None;
+    }
+    let txt = |k: &str| s(v, k).map(str::trim).filter(|x| !x.is_empty());
+    let since = v
+        .get("statusUpdatedAt")
+        .filter(|x| x.is_number())
+        .and_then(Value::as_f64)
+        .filter(|ms| *ms > 0.0)
+        .map_or(mtime, |ms| ms / 1000.0);
+    Some(json!({
+        "state": s(v, "status").and_then(registry_state),
+        "since": since,
+        "sid": txt("sessionId"),
+        "cwd": txt("cwd"),
+    }))
+}
+
+/// 文件的修改时间（Unix 秒），没有这个文件是 None
+fn file_mtime(path: &Path) -> Option<f64> {
+    fs::metadata(path)
+        .ok()
+        .map(|m| mtime_secs(&m))
+        .filter(|t| *t > 0.0)
+}
+
+/// 现在有哪些会话、各自在干什么，整理成 usage::usage_quick_due 要的样子：[{"state", "since", "written"}]。
+///
+/// 两个来源都看：cam 的钩子记的 session-state.json，和新版 Claude Code 自己记的 <配置目录>/sessions/<pid>.json
+/// （没装钩子也有）。同一个会话两边都有也没关系，规则只看“有没有哪个会话刚答完、记录又写过”。早就退出的会话留下的
+/// 记录不用管：它们的时间都在取数之前。只读几个小文件和会话记录文件的修改时间，不数进程。
+/// 与 cam.py 的 quick_sessions 一致。
+pub fn quick_sessions() -> Vec<Value> {
+    let mut out: Vec<Value> = read_sessions_map(SESSION_STATE_FILE)
+        .values()
+        .filter(|rec| rec.is_object())
+        .map(|rec| {
+            let written = s(rec, "transcript")
+                .filter(|p| !p.is_empty())
+                .and_then(|p| file_mtime(Path::new(p)));
+            json!({"state": rec.get("state"), "since": rec.get("since_ts"), "written": written})
+        })
+        .collect();
+    let base = claude_config_dir();
+    let cutoff = now_secs() - QUICK_REGISTRY_KEEP;
+    let Ok(dir) = fs::read_dir(base.join("sessions")) else {
+        return out;
+    };
+    for ent in dir.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let path = ent.path();
+        let Some(mtime) = file_mtime(&path).filter(|t| *t >= cutoff) else {
+            continue;
+        };
+        // Claude Code 正在写、读到一半的跳过
+        let Some(e) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| quick_registry_entry(&v, mtime))
+        else {
+            continue;
+        };
+        let written = match (s(&e, "cwd"), s(&e, "sid")) {
+            (Some(cwd), Some(sid))
+                if sid
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
+            {
+                file_mtime(
+                    &base
+                        .join("projects")
+                        .join(project_dir_name(cwd))
+                        .join(format!("{sid}.jsonl")),
+                )
+            }
+            _ => None,
+        };
+        out.push(json!({"state": e["state"], "since": e["since"], "written": written}));
+    }
+    out
+}
+
 /// 弹着权限确认、还没答的会话 id（规则和 claude::attention_view 一样）
 fn waiting_sessions(running: bool) -> HashSet<String> {
     if !running {

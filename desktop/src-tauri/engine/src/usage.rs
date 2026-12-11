@@ -712,10 +712,28 @@ pub(crate) fn token_cost(model: &str, t: &Tokens) -> Option<f64> {
 }
 
 /// 返回 (usage, 要合并进账号的元数据)
-fn fetch_code(store: &Store, acc: &Value, allow_refresh: bool) -> R<(Value, Map<String, Value>)> {
+/// light=true（两次定时刷新之间的补查，见 usage_quick_due）：只问用量这一个接口，不问账号资料；
+/// 这份登录是谁的，定时那一轮刚核对过。
+fn fetch_code(
+    store: &Store,
+    acc: &Value,
+    allow_refresh: bool,
+    light: bool,
+) -> R<(Value, Map<String, Value>)> {
     let id = s(acc, "id").unwrap_or_default();
     let (mut token, mut ob) = ensure_fresh_token(store, id, allow_refresh, None)?;
     let timeout = wait_of("CAM_TEST_USAGE_TIMEOUT_MS", USAGE_TIMEOUT);
+    if light {
+        let (code, body) = get_with_in(
+            &format!("{}/api/oauth/usage", api_base()),
+            &oauth_headers(&token),
+            timeout,
+        );
+        if code != 200 {
+            return Err(err_msg(code, &body));
+        }
+        return Ok((parse_usage_body(&body, "oauth"), Map::new()));
+    }
     let profile = |token: &str| {
         get_with_in(
             &format!("{}/api/oauth/profile", api_base()),
@@ -992,6 +1010,18 @@ fn fetch_api(store: &Store, acc: &Value) -> R<(Value, Map<String, Value>)> {
 /// 后台定时任务传 allow_token_refresh=false：不常用的账号 token 过期后就不再替它续，
 /// 少一些和 Claude Code 抢 refresh token 的机会，也少一些多账号同时在线的请求。
 pub fn refresh_usage(store: &Store, only: Option<&str>, allow_token_refresh: bool) -> R<Value> {
+    refresh_usage_with(store, only, allow_token_refresh, false)
+}
+
+/// quick=true（两次定时刷新之间给当前账号补查，见 refresh_current_usage）：Claude Code 号只问用量一个接口；
+/// 没查到的什么都不记（数字、错误都还是上一次的，账号有没有问题留给定时那一轮说）；不记节奏线的采样点
+/// （一分钟一个点的话，一个号留的那些点撑不到 7 天）。与 cam.py 的 refresh_usage(quick=True) 一致。
+fn refresh_usage_with(
+    store: &Store,
+    only: Option<&str>,
+    allow_token_refresh: bool,
+    quick: bool,
+) -> R<Value> {
     let data = {
         let _g = store.lock()?;
         let mut d = store.load()?;
@@ -1028,13 +1058,16 @@ pub fn refresh_usage(store: &Store, only: Option<&str>, allow_token_refresh: boo
             .map(|acc| {
                 sc.spawn(move || {
                     let r = match s(acc, "kind") {
-                        Some("claude_code") => fetch_code(store, acc, allow_token_refresh),
+                        Some("claude_code") => fetch_code(store, acc, allow_token_refresh, quick),
                         Some("claude_web") => fetch_web(store, acc),
                         Some("claude_desktop") => {
                             super::desktop_usage::fetch_desktop_usage(store, acc)
                         }
                         _ => fetch_api(store, acc),
                     };
+                    if quick && r.is_err() {
+                        return None;
+                    }
                     let (mut u, meta) = match r {
                         Ok((mut u, m)) => {
                             u["error"] = Value::Null;
@@ -1059,11 +1092,14 @@ pub fn refresh_usage(store: &Store, only: Option<&str>, allow_token_refresh: boo
                         }
                         u["checked_at"] = json!(now); // 什么时候查的
                     }
-                    (s(acc, "id").unwrap_or_default().to_string(), u, meta)
+                    Some((s(acc, "id").unwrap_or_default().to_string(), u, meta))
                 })
             })
             .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
     });
     // 本机记录里每个 Claude Code 号当前窗口用了多少，和刚拉到的百分比对照着看；统计不影响用量本身
     let is_code = |id: &str| {
@@ -1130,9 +1166,185 @@ pub fn refresh_usage(store: &Store, only: Option<&str>, allow_token_refresh: boo
     }
     roll_renewals(&mut fresh);
     store.save(&mut fresh)?;
-    // 7 天额度的节奏线要用的采样点；记不下来不影响用量本身
-    let _ = super::pace::record(store, &fresh);
+    if !quick {
+        // 7 天额度的节奏线要用的采样点；记不下来不影响用量本身
+        let _ = super::pace::record(store, &fresh);
+    }
     Ok(fresh)
+}
+
+// ---- 用了就查：两次定时刷新之间，当前 Claude Code 账号有新动静时补查一次它的用量（别的号照旧只在定时那一轮查）
+
+/// 秒：补查最快多久一次
+pub const QUICK_GAP: f64 = 60.0;
+/// 秒：刚答完一轮先等这么久再查（Anthropic 那边记账要一点时间，查早了拿到的还是旧数字）
+pub const QUICK_SETTLE: f64 = 5.0;
+/// 秒：补查没查到（断网、被限流）：歇这么久再试，定时那一轮照旧
+pub const QUICK_FAIL_WAIT: f64 = 300.0;
+/// 同一时间只做一次补查：面板、后台同时来的排队，后到的看到刚查过，直接拿结果
+static QUICK_LOCK: Mutex<()> = Mutex::new(());
+/// 这个进程上一次补查是什么时候、查没查到（没查到时账号库里什么都不记）
+static QUICK_LAST: Mutex<(f64, bool)> = Mutex::new((0.0, false));
+
+/// 测试用：忘掉这个进程上一次补查的时间和结果（测试一个接一个在同一个进程里跑）
+#[doc(hidden)]
+pub fn quick_forget() {
+    *QUICK_LAST.lock().unwrap_or_else(|e| e.into_inner()) = (0.0, false);
+}
+
+fn quick_num(v: Option<&Value>) -> Option<f64> {
+    v.filter(|x| x.is_number()).and_then(|x| x.as_f64())
+}
+
+fn quick_now() -> f64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// 两次定时刷新之间，要不要现在给当前 Claude Code 账号补查一次用量。
+///
+/// sessions：现在的各个会话（sessions::quick_sessions：钩子记的、Claude Code 自己记的）[{"state": "idle" / "busy" / "waiting",
+/// "since": 进入这个状态的时间, "written": 会话记录文件最后写入的时间}]；fetched：手上这份数字是什么时候取到的；checked：上一次去查是什么时候
+/// （没查到也算）；failed：上一次没查到；resets：这个号各额度窗口的重置时间。时间都是 Unix 秒，没有的是 None。
+///
+/// - 还没取到过数字的不补查（留给定时那一轮：账号可能有问题）
+/// - 离上一次查不到 QUICK_GAP 秒的不查；上一次没查到的要歇 QUICK_FAIL_WAIT 秒
+/// - 取到数字之后有会话答完了一轮（状态变成“空闲”）、或者有额度窗口到了重置时间：补查。最近的那一下过去还不到
+///   QUICK_SETTLE 秒时先等等
+/// - 取到数字之后有会话的记录文件又写过（一轮还没答完，或者被打断了、没有“答完”的信号）：也补查
+///
+/// 与 cam.py 的 usage_quick_due 一致（tests/shared/usage_quick.json）。
+pub fn usage_quick_due(
+    sessions: &[Value],
+    fetched: Option<f64>,
+    checked: Option<f64>,
+    failed: bool,
+    resets: &[Option<f64>],
+    now: f64,
+) -> bool {
+    let Some(fetched) = fetched else {
+        return false;
+    };
+    let gap = if failed { QUICK_FAIL_WAIT } else { QUICK_GAP };
+    if checked.is_some_and(|c| now - c < gap) {
+        return false;
+    }
+    let latest = sessions
+        .iter()
+        .filter(|x| s(x, "state") == Some("idle"))
+        .filter_map(|x| quick_num(x.get("since")))
+        .chain(resets.iter().flatten().copied())
+        .filter(|t| fetched < *t && *t <= now)
+        .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.max(t))));
+    if let Some(t) = latest {
+        return now - t >= QUICK_SETTLE;
+    }
+    sessions
+        .iter()
+        .any(|x| quick_num(x.get("written")).is_some_and(|w| w > fetched))
+}
+
+/// 当前 Claude Code 账号（没有、或者不是 Claude Code 号时 None）
+fn quick_account(data: &Value) -> Option<&Value> {
+    let cur = data.get("active").and_then(|a| s(a, "claude_code"))?;
+    accounts(data)
+        .iter()
+        .find(|a| s(a, "id") == Some(cur) && s(a, "kind") == Some("claude_code"))
+}
+
+fn quick_epoch(v: &Value, key: &str) -> Option<f64> {
+    s(v, key).and_then(parse_time).map(|t| t.timestamp() as f64)
+}
+
+/// 只查当前 Claude Code 账号的用量：后台“用了就查”（usage_quick_round）、打开面板时（/api/refresh/current）用。
+///
+/// 手上的数字是 max_age 秒以内取到的就不查；还没取到过数字的也不查（留给定时那一轮和“刷新用量”按钮，它们会把原因写出来）。
+/// 返回 (数据, 结果)：Some(true) 查到了、Some(false) 没查到、None 没去查。只发一个请求，不续登录；没查到时账号库里
+/// 什么都不记，记在这个进程里歇 QUICK_FAIL_WAIT 秒。与 cam.py 的 refresh_current_usage 一致。
+pub fn refresh_current_usage(store: &Store, max_age: f64) -> R<(Value, Option<bool>)> {
+    let _one = QUICK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let data = store.load()?;
+    let stamp = |d: &Value| -> Option<String> {
+        quick_account(d)
+            .and_then(|a| a.get("usage"))
+            .and_then(|u| s(u, "fetched_at"))
+            .map(str::to_string)
+    };
+    let before = stamp(&data);
+    let got = before
+        .as_deref()
+        .and_then(parse_time)
+        .map(|t| t.timestamp() as f64);
+    let now = quick_now();
+    let Some(got) = got else {
+        return Ok((data, None));
+    };
+    if now - got < max_age {
+        return Ok((data, None));
+    }
+    let last = *QUICK_LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.1 && (0.0..QUICK_FAIL_WAIT).contains(&(now - last.0)) {
+        return Ok((data, None));
+    }
+    let cur = quick_account(&data)
+        .and_then(|a| s(a, "id"))
+        .unwrap_or_default()
+        .to_string();
+    let data = refresh_usage_with(store, Some(&cur), false, true)?;
+    let ok = stamp(&data).is_some_and(|t| Some(t) != before);
+    *QUICK_LAST.lock().unwrap_or_else(|e| e.into_inner()) = (now, !ok);
+    Ok((data, Some(ok)))
+}
+
+/// 后台两次定时刷新之间看一眼：当前 Claude Code 账号有新动静就补查一次用量（规则见 usage_quick_due）。
+/// 返回补查到了没有（查到了调用的地方接着看要不要弹额度提醒）。
+///
+/// 平时只读账号库、钩子的记录文件和几个会话记录文件的修改时间，不联网、不数进程；到了要查的时候才发一个请求。
+/// 与 cam.py 的 usage_quick_round 一致。
+pub fn usage_quick_round(store: &Store) -> bool {
+    let Ok(data) = store.load() else {
+        return false;
+    };
+    let Some(u) = quick_account(&data).and_then(|a| a.get("usage")) else {
+        return false;
+    };
+    let Some(fetched) = quick_epoch(u, "fetched_at") else {
+        return false;
+    };
+    // 上一次去查：定时那一轮（checked_at）、这个进程的补查，取最近的一次
+    let stored = (
+        quick_epoch(u, "checked_at").unwrap_or(0.0),
+        s(u, "error").is_some_and(|e| !e.is_empty()),
+    );
+    let last = *QUICK_LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (tried, bad) = if last.0 > stored.0 || (last.0 == stored.0 && last.1) {
+        last
+    } else {
+        stored
+    };
+    let (checked, failed) = if tried > fetched {
+        (tried, bad)
+    } else {
+        (fetched, false)
+    };
+    let resets: Vec<Option<f64>> = ["five_hour", "seven_day"]
+        .iter()
+        .filter_map(|k| u.get(*k).filter(|w| w.is_object()))
+        .map(|w| quick_epoch(w, "resets_at"))
+        .collect();
+    let sessions = super::sessions::quick_sessions();
+    if !usage_quick_due(
+        &sessions,
+        Some(fetched),
+        Some(checked),
+        failed,
+        &resets,
+        quick_now(),
+    ) {
+        return false;
+    }
+    matches!(refresh_current_usage(store, 0.0), Ok((_, Some(true))))
 }
 
 /// 每个号记最近几天的每天最高用量
