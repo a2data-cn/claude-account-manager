@@ -501,6 +501,8 @@ details.src[open] summary::before { content: "▾"; }
 .kv .advice { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .rlines { margin: 4px 0 2px; padding-left: 1.15em; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }  /* 一条提醒下面的小清单（本机设置的前几条） */
 .rlines li + li { margin-top: 2px; }
+.ract { display: block; margin-top: 5px; }  /* 一条提醒自己带的按钮（命令历史里的密钥 → 清掉这几条命令） */
+.ract .btn { min-height: 0; padding: 2px 9px; font-size: 12px; }
 .how { margin-top: 3px; font-size: 12px; color: var(--muted); }  /* 评分卡每一行的“怎么测的” */
 .how > summary { cursor: pointer; width: fit-content; }
 .how > summary:hover { color: var(--ink); }

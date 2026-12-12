@@ -136,6 +136,18 @@ cam backups
 cam backups --clean
 ```
 
+命令历史（zsh、bash、fish、PowerShell）里留着的密钥：在哪几个文件、各几条命令（只数，不显示密钥）：
+
+```bash
+cam history
+```
+
+去掉这几条命令，别的历史不动（去之前问一句；不留备份）：
+
+```bash
+cam history --clean
+```
+
 ## 桌面版、网页号、API Key
 
 绑定这台电脑上已经登录的 Claude 桌面版：

@@ -1256,6 +1256,7 @@ fn session_cases() {
 
 #[test]
 fn security_cases() {
+    use cam_engine::health::{clean_history, key_assignment};
     use cam_engine::health::{hook_name, mcp_servers, remote_apps, scan_keys, settings_security};
     let fx = fixture("security.json");
     let head =
@@ -1263,6 +1264,26 @@ fn security_cases() {
     for c in cases(&fx, "scan_keys") {
         assert_eq!(
             scan_keys(c["text"].as_str().unwrap()),
+            c["want"],
+            "{}",
+            c["name"]
+        );
+    }
+    for c in cases(&fx, "key_assignment") {
+        assert_eq!(
+            json!(key_assignment(c[0].as_str().unwrap())),
+            c[1],
+            "{}",
+            c[0]
+        );
+    }
+    for c in cases(&fx, "clean_history") {
+        let (got, n) = clean_history(
+            c["text"].as_str().unwrap().as_bytes(),
+            c["flavor"].as_str().unwrap(),
+        );
+        assert_eq!(
+            json!({"text": String::from_utf8(got).unwrap(), "removed": n}),
             c["want"],
             "{}",
             c["name"]

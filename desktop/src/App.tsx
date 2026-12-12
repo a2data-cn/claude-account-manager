@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Ico, IconSvg } from "./components/Icon";
 import { api, command, inTauri, onEvent } from "./api";
 import { copyText } from "./clipboard";
@@ -7,10 +7,12 @@ import { AccountDetail, AccountTile, PlanChip, loginInfo, nameOf, reloginCmd } f
 import { SummaryBar, type Points } from "./components/Pace";
 import {
   AddDialog,
+  ConfirmDialog,
   EditDialog,
   RemoveDialog,
   SwitchChoiceDialog,
   type AddValues,
+  type ConfirmAsk,
   type EditValues,
   type SwitchChoice,
 } from "./components/Dialogs";
@@ -63,6 +65,27 @@ function RiskLines({ it }: { it: ServiceCheckItem }) {
         <li key={l}>{maskMail(l, mask)}</li>
       ))}
     </ul>
+  );
+}
+
+/** 一条提醒自己能处理的，按钮跟在建议后面。现在只有一种：命令历史里的密钥 → 清掉这几条命令（App 里的 cleanHistory） */
+const HistClean = createContext<{ busy: boolean; clean: () => void } | null>(null);
+const HIST_NOTE = "开着的终端里要是敲过密钥，关它之前先在里面运行 unset HISTFILE（zsh / bash），不然它退出时又把那条命令写回去";
+interface HistCleanResult {
+  files: { path: string; removed?: number; error?: string }[];
+  removed: number;
+  applied: boolean;
+  state?: State;
+}
+function RiskBtn({ it }: { it: ServiceCheckItem }) {
+  const h = useContext(HistClean);
+  if (it.kind !== "history_key" || !h) return null;
+  return (
+    <span className="ract">
+      <button type="button" className="btn" disabled={h.busy} onClick={h.clean}>
+        {h.busy ? "正在清…" : "清掉这几条命令"}
+      </button>
+    </span>
   );
 }
 
@@ -125,6 +148,7 @@ function CheckRow({ it, cls }: { it: ServiceCheckItem; cls?: string }) {
         {it.notice && <> <span className="chip">只提醒，不扣分</span></>}
         <RiskLines it={it} />
         {it.advice && <span className="advice">→ {it.advice}</span>}
+        <RiskBtn it={it} />
       </span>
     </li>
   );
@@ -284,6 +308,8 @@ function useServiceCheck(toast: (m: string, bad?: boolean) => void, after?: () =
       setItems(null);
       setKept(null);
     },
+    /** 某一种提醒处理掉了：展开着的检测结果里也去掉它 */
+    drop: (kind: string) => setItems((p) => p && p.filter((i) => i.kind !== kind)),
   };
 }
 
@@ -785,6 +811,7 @@ function ScoreCard({ state }: { state: State }) {
                               {!x.points && x.notice && <span className="chip">只提醒，不扣分</span>}
                               <RiskLines it={x} />
                               {x.advice && <span className="advice">{x.advice}</span>}
+                              <RiskBtn it={x} />
                             </div>
                           ))
                         : ok}
@@ -1439,6 +1466,56 @@ export default function App() {
   const badCount = sorted.filter((a) => a.health?.level === "error").length;
   // 环境卡的检测结果放在这里：卡片在顶部和底部之间移动时结果不丢
   const envSc = useServiceCheck(toast, load);
+  // 命令历史里的密钥：先问后端有几条、在哪几个文件（不动），给人看清楚、确认了才清。不留备份：备份里还会有密钥
+  const [confirmAsk, setConfirmAsk] = useState<ConfirmAsk | null>(null);
+  const [histBusy, setHistBusy] = useState(false);
+  const dropCheck = envSc.drop;
+  const cleanHistory = useCallback(async () => {
+    const apply = async () => {
+      setHistBusy(true);
+      try {
+        const r = await api<HistCleanResult>("POST", "/api/history/clean", { apply: true });
+        if (r.state) putState(r.state);
+        const bad = r.files.filter((f) => f.error);
+        if (!bad.length) dropCheck("history_key");
+        const badText = bad.length ? `有 ${bad.length} 个文件没清成（${bad.map((f) => `${f.path}：${f.error}`).join("；")}）` : "";
+        toast(
+          r.removed ? `已去掉 ${r.removed} 条命令${badText ? "，" + badText : ""}。${HIST_NOTE}` : badText || "命令历史里已经没有带密钥的命令了",
+          !!bad.length,
+          r.removed || bad.length ? 12000 : undefined,
+        );
+      } catch (e) {
+        toast((e as Error).message, true);
+      } finally {
+        setHistBusy(false);
+      }
+    };
+    setHistBusy(true);
+    try {
+      const plan = await api<HistCleanResult>("POST", "/api/history/clean", {});
+      const todo = plan.files.filter((f) => f.removed);
+      const skip = plan.files.filter((f) => f.error).map((f) => `${f.path}：${f.error}`).join("；");
+      if (!todo.length) {
+        await apply(); // 没有要清的也走一遍：后端顺手把环境里那条提醒换成现在的（人已经自己清过了）
+        return;
+      }
+      setConfirmAsk({
+        title: "清掉命令历史里的密钥",
+        ok: "清掉",
+        danger: true,
+        body:
+          `会从命令历史里去掉带密钥的命令，一共 ${plan.removed} 条：\n${todo.map((f) => `· ${f.path}　${f.removed} 条`).join("\n")}\n` +
+          `别的历史不动。不留备份（备份里还会有密钥），去掉了找不回来。\n${HIST_NOTE}。` +
+          (skip ? `\n没法清的：${skip}` : ""),
+        onOk: () => void apply(),
+      });
+    } catch (e) {
+      toast((e as Error).message, true);
+    } finally {
+      setHistBusy(false);
+    }
+  }, [toast, putState, dropCheck]);
+  const histClean = useMemo(() => ({ busy: histBusy, clean: () => void cleanHistory() }), [histBusy, cleanHistory]);
   const lastFetch = (state?.accounts ?? []).map((a) => a.usage?.fetched_at).filter((x): x is string => !!x).sort().pop();
   // 环境有风险时把环境状态卡放到最上面，没风险时放到账号详情下面
   const risky = !!(state?.risk_score && state.region?.status && state.risk_score.grade !== "low");
@@ -1622,7 +1699,13 @@ export default function App() {
         </div>
       ) : tab === "env" ? (
         <div className="pane" role="tabpanel" id="pane-env" aria-labelledby="tab-env">
-          {state ? <EnvCard state={state} sc={envSc} /> : <Loading />}
+          {state ? (
+            <HistClean.Provider value={histClean}>
+              <EnvCard state={state} sc={envSc} />
+            </HistClean.Provider>
+          ) : (
+            <Loading />
+          )}
         </div>
       ) : tab === "settings" ? (
         <div className="pane" role="tabpanel" id="pane-settings" aria-labelledby="tab-settings">
@@ -1782,6 +1865,7 @@ export default function App() {
       />
       <RemoveDialog account={removing} sessions={state?.sessions?.count ?? 0} onClose={() => setRemoving(null)} onConfirm={remove} />
       <AddDialog open={adding} onClose={() => setAdding(false)} onAdd={add} />
+      <ConfirmDialog ask={confirmAsk} onClose={() => setConfirmAsk(null)} />
       <SwitchChoiceDialog
         choice={choice}
         onClose={() => setChoice(null)}

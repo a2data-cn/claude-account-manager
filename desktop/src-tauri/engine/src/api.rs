@@ -1099,6 +1099,22 @@ pub fn route(store: &Store, method: &str, path: &str, body: &Value) -> (u16, Val
             let (d, _) = refresh_current_usage(store, QUICK_GAP)?;
             Ok(public_state(store, &d))
         }
+        ("POST", ["history", "clean"]) => {
+            // 命令历史里带密钥的命令：不带 apply 只数有几条，{"apply": true} 才去掉（界面先数给人看、确认了再清）
+            let apply = body.get("apply").and_then(|v| v.as_bool()) == Some(true);
+            let mut res = super::health::history_clean(apply);
+            if apply {
+                super::health::refresh_history_keys(store);
+                let cleaned = res["removed"].as_u64().unwrap_or(0) > 0;
+                res["note"] = json!(if cleaned {
+                    super::health::HISTORY_CLEANED_NOTE
+                } else {
+                    ""
+                });
+                res["state"] = public_state(store, &store.load()?);
+            }
+            Ok(res)
+        }
         ("GET", ["local-usage"]) => {
             // 管理面板：按小时 / 天 / 周 / 月的柱子、明细、热力图
             if let Some(rng) = query.split('&').find_map(|kv| kv.strip_prefix("range=")) {

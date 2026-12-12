@@ -57,7 +57,7 @@ python.org 装的 Python（macOS 上常见）默认不带根证书，https 请�
   - Claude 自己的连接都是 HTTPS、有证书校验，这两项说的是这张网可不可信；真正被中途解密时由下面的“HTTPS 证书”那一项标出来
 - 登录凭据文件：Claude Code 的 `.credentials.json`（macOS 上登录存在钥匙串里，没有这个文件；Windows 的权限不是这么管的，不查）这台电脑上别的用户读不读得到。读得到就标“注意”、扣 15 分，给出 `chmod 600` 的命令：里面是登录用的令牌，别人读到就能用你的账号。只看，不改
 - 安全项（评分卡上的“安全”一行，服务检查里的“安全”一组）。只看、不改、不显示内容：
-  - 命令历史里留着密钥：bash、zsh、fish、PowerShell 的历史文件（还有 `HISTFILE` 指的、macOS 终端按窗口存的 `~/.zsh_sessions`）里有没有 `sk-ant-` 开头的密钥。有的话标“注意”、扣 5 分，只写在哪个文件、几处、是哪一类（API Key、管理 Key、登录凭据），不显示密钥本身；建议里直接给清理命令（macOS / Linux：`sed -i.bak '/sk-ant-/d' 文件`，Windows 一行 PowerShell），以及 API Key 要到 Console 作废重建。cam 不替你改这些文件。每个文件只看最后 4 MB
+  - 命令历史里留着密钥：bash、zsh、fish、PowerShell 的历史文件（还有 `HISTFILE` 指的、macOS 终端按窗口存的 `~/.zsh_sessions`）里有没有 `sk-ant-` 开头的密钥，或者把 Key 直接写进环境变量的命令（`export ANTHROPIC_API_KEY=…`、`$env:ANTHROPIC_AUTH_TOKEN = "…"` 这类；中转的 Key 不是 `sk-ant-` 开头，靠这个认。写的是 `$变量` 这类引用的不算）。有的话标“注意”、扣 5 分，只写在哪个文件、几处、是哪一类（API Key、管理 Key、登录凭据、环境变量里设的 Key），不显示密钥本身。清掉：点这一条下面的“清掉这几条命令”，或者运行 `cam history --clean`，先列出哪几个文件、各几条，确认了才清；只去掉带密钥的那几条命令（一条命令占几行的整条去掉），别的历史不动，不留备份（备份里还会有密钥）。开着的终端里要是敲过密钥，关它之前先在里面运行 `unset HISTFILE`，不然它退出时又把那条命令写回去。以后不想留：用 `read -s ANTHROPIC_API_KEY` 输入、再 `export ANTHROPIC_API_KEY`（PowerShell 用 `Read-Host`），密钥就不进历史。长期有效的 Key 不放心就到发 Key 的地方作废重建。每个文件只看最后 4 MB
   - Claude Code 设成了“不问就执行”：`settings.json`（或者系统级托管设置）里 `permissions.defaultMode` 是 `bypassPermissions`。标“注意”、扣 5 分：它读到的网页、文件里藏着恶意指令时可能直接删文件或把密钥发出去，建议只在虚拟机、容器里这样用
   - cam 面板开着局域网访问（`cam serve --lan`，或者桌面版设置里开了内置面板和局域网访问）：拿本机的局域网地址去连那个端口，连得上才算。连着的 Wi-Fi 又没加密时扣 5 分（面板走 HTTP，地址里带着令牌，同一网络的人能截到），否则只提醒
   - 本机代理对局域网开放（代理软件开着“允许局域网连接”）：同样拿局域网地址去连代理的端口。只提醒、不扣分：家里、公司的网络一般不要紧，连公共 Wi-Fi 时最好关掉

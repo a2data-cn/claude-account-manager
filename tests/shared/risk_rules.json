@@ -196,7 +196,7 @@
       "kind": "history_key",
       "level": "warn",
       "points": 5,
-      "text": "命令历史里留着 Claude 的密钥（sk-ant- 开头）"
+      "text": "命令历史里留着 Claude 的密钥（sk-ant- 开头的，或者直接写进环境变量的）"
     },
     {
       "kind": "perm_bypass",
@@ -663,7 +663,7 @@
         "history_key"
       ],
       "name": "命令历史里的密钥",
-      "how": "读 bash、zsh、fish、PowerShell 的命令历史文件（每个只看最后 4 MB），数有几行长得像 Anthropic 的密钥（sk-ant- 开头）。只记文件名和行数，不保存密钥。",
+      "how": "读 bash、zsh、fish、PowerShell 的命令历史文件（每个只看最后 4 MB），数有几行长得像 Anthropic 的密钥（sk-ant- 开头），或者把 Key 直接写进了 ANTHROPIC_API_KEY、ANTHROPIC_AUTH_TOKEN、CLAUDE_CODE_OAUTH_TOKEN（中转的 Key 靠这个认；$变量 这类引用不算）。只记文件名和行数，不保存密钥。要清掉：点这一条下面的“清掉这几条命令”，或者运行 cam history --clean。",
       "basis": "measured",
       "when": "env"
     },

@@ -514,6 +514,8 @@ details.src[open] summary::before { content: "▾"; }
 .kv .advice { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .rlines { margin: 4px 0 2px; padding-left: 1.15em; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }  /* 一条提醒下面的小清单（本机设置的前几条） */
 .rlines li + li { margin-top: 2px; }
+.ract { display: block; margin-top: 5px; }  /* 一条提醒自己带的按钮（命令历史里的密钥 → 清掉这几条命令） */
+.ract .btn { min-height: 0; padding: 2px 9px; font-size: 12px; }
 .how { margin-top: 3px; font-size: 12px; color: var(--muted); }  /* 评分卡每一行的“怎么测的” */
 .how > summary { cursor: pointer; width: fit-content; }
 .how > summary:hover { color: var(--ink); }
@@ -1973,7 +1975,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   ];
   const IP_TYPE = { residential: "家庭 / 公司宽带", hosting: "机房 / 云服务器", proxy: "代理 / VPN 出口", tor: "Tor 出口节点", mobile: "手机网络" };
   function checkItem(it, cls) {
-    return `<li class="${esc(it.level)}${cls ? " " + cls : ""}"><span class="mark">${CHECK_MARK[it.level] || "说明"}</span><span class="v">${esc(it.text)}${it.notice ? ` <span class="chip">只提醒，不扣分</span>` : ""}${riskLines(it)}${it.advice ? `<span class="advice">→ ${esc(it.advice)}</span>` : ""}</span></li>`;
+    return `<li class="${esc(it.level)}${cls ? " " + cls : ""}"><span class="mark">${CHECK_MARK[it.level] || "说明"}</span><span class="v">${esc(it.text)}${it.notice ? ` <span class="chip">只提醒，不扣分</span>` : ""}${riskLines(it)}${it.advice ? `<span class="advice">→ ${esc(it.advice)}</span>` : ""}${riskBtn(it)}</span></li>`;
   }
   const checkCard = (name, body, cls) => `<div class="panel ecard${cls ? " " + cls : ""}">${name ? `<h3>${esc(name)}</h3>` : ""}${body}</div>`;
   function renderChecks(items) {  // 返回放进 .check-groups 的内容：总体结论一张通栏的卡，其余每组一张卡
@@ -2562,6 +2564,36 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // 关注项（r.notice：Anthropic 那边的状况，不是这台电脑环境的风险）标“只提醒，不扣分”
   // 一条提醒带的小清单（r.lines，比如本机设置的前几条），一条一行
   const riskLines = (r) => (r.lines || []).length ? `<ul class="rlines">${r.lines.map((l) => `<li>${esc(mail(l))}</li>`).join("")}</ul>` : "";
+  // 一条提醒自己能处理的，按钮跟在建议后面。现在只有一种：命令历史里的密钥 → 清掉这几条命令（cleanHistory）
+  let histBusy = false;
+  const riskBtn = (r) => r.kind === "history_key"
+    ? `<span class="ract"><button type="button" class="btn" data-act="hist-clean"${histBusy ? " disabled" : ""}>${histBusy ? "正在清…" : "清掉这几条命令"}</button></span>` : "";
+  // 先问后端有几条、在哪几个文件（不动），给人看清楚、确认了才清。不留备份：备份里还会有密钥
+  async function cleanHistory() {
+    if (histBusy) return;
+    histBusy = true; render();
+    try {
+      const plan = await api("POST", "/api/history/clean", {});
+      const todo = (plan.files || []).filter((f) => f.removed), skip = (plan.files || []).filter((f) => f.error);
+      const skipText = skip.map((f) => `${f.path}：${f.error}`).join("；");
+      if (todo.length) {
+        const ok = await askConfirm({ title: "清掉命令历史里的密钥", ok: "清掉", danger: true,
+          body: `会从命令历史里去掉带密钥的命令，一共 ${plan.removed} 条：\n${todo.map((f) => `· ${f.path}　${f.removed} 条`).join("\n")}\n别的历史不动。不留备份（备份里还会有密钥），去掉了找不回来。\n${HIST_NOTE}。` + (skipText ? `\n没法清的：${skipText}` : "") });
+        if (!ok) return;
+      }
+      // 没有要清的也走一遍：后端顺手把环境里那条提醒换成现在的（人已经自己清过了）
+      const r = await api("POST", "/api/history/clean", { apply: true });
+      if (r.state) state = r.state;
+      const bad = (r.files || []).filter((f) => f.error);
+      if (envChecks && !bad.length) envChecks = envChecks.filter((i) => i.kind !== "history_key");
+      if (checkup) checkup = null;  // 体检结果过时了，收起来，要看再点一次
+      const badText = bad.length ? `有 ${bad.length} 个文件没清成（${bad.map((f) => `${f.path}：${f.error}`).join("；")}）` : "";
+      toast(r.removed ? `已去掉 ${r.removed} 条命令${badText ? "，" + badText : ""}。${HIST_NOTE}`
+        : badText || "命令历史里已经没有带密钥的命令了", !!bad.length, r.removed || bad.length ? 12000 : 0);
+    } catch (err) { toast(err.status === 404 ? "后端是老版本，还不会清：先更新 cam（cam update）" : err.message, true); }
+    finally { histBusy = false; render(); }
+  }
+  const HIST_NOTE = "开着的终端里要是敲过密钥，关它之前先在里面运行 unset HISTFILE（zsh / bash），不然它退出时又把那条命令写回去";
   const ptsChip = (r) => r.points ? `<span class="chip ${r.points >= 20 ? "st-error" : "st-warn"}">−${esc(r.points)} 分</span>`
     : r.notice ? `<span class="chip">只提醒，不扣分</span>` : "";
   // 分数变化：什么时候从几分变到几分，多了 / 没有了哪一条扣分，那两次之间出口换没换（exit_note）。
@@ -2664,7 +2696,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const flagged = [], passed = [];
     let noted = 0;  // 没扣分、但带着一条提醒的有几项
     for (const r of envModel(st)) {
-      const body = r.hits.length ? r.hits.map((x) => `<div>${esc(x.text)}${ptsChip(x)}${riskLines(x)}${x.advice ? `<span class="advice">${esc(x.advice)}</span>` : ""}</div>`).join("") : r.ok;
+      const body = r.hits.length ? r.hits.map((x) => `<div>${esc(x.text)}${ptsChip(x)}${riskLines(x)}${x.advice ? `<span class="advice">${esc(x.advice)}</span>` : ""}${riskBtn(x)}</div>`).join("") : r.ok;
       // data-er：总览卡的格子点过来时找这一行用
       const html = `<dt>${r.title}</dt><dd data-er="${esc(r.key)}"><i class="dot ${esc(r.level)}"></i><span class="v">${body}${howHtml(r.key, r.kinds, st)}</span></dd>`;
       if (r.hasIssue) flagged.push(html); else { passed.push(html); if (r.hits.length) noted++; }
@@ -3108,7 +3140,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // ---- 渲染
   let state = null, accountBusy = false;
   function syncAccountBusy() {
-    document.querySelectorAll('button[data-act]:not([data-act="select"]):not([data-act="recheck"]):not([data-act="checkup"]):not([data-act="env-fold"]):not([data-act^="env-fix"]):not([data-act^="purge-"]):not([data-act^="cc-"]):not([data-act="rule-rm"]), #btn-refresh, #btn-add-ok, #btn-delete')
+    document.querySelectorAll('button[data-act]:not([data-act="select"]):not([data-act="recheck"]):not([data-act="checkup"]):not([data-act="env-fold"]):not([data-act^="env-fix"]):not([data-act="hist-clean"]):not([data-act^="purge-"]):not([data-act^="cc-"]):not([data-act="rule-rm"]), #btn-refresh, #btn-add-ok, #btn-delete')
       .forEach((button) => { button.disabled = accountBusy; });
   }
   // 标题旁的红绿灯：规则和卡片小面板、菜单栏图标一致。只显示最要紧的一条，其余在悬停提示里
@@ -4612,6 +4644,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (re) { runEnvCheck(); return; }
     if (e.target.closest("[data-act=checkup]")) { runCheckup(); return; }
     if (e.target.closest("[data-act=env-fold]")) { envChecks = null; checkup = null; envProgKept = null; envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; leftovers = null; render(); return; }
+    if (e.target.closest("[data-act=hist-clean]")) { cleanHistory(); return; }
     if (e.target.closest("[data-act=env-fix]")) { loadEnvFix(); return; }
     if (e.target.closest("[data-act=env-fix-close]")) { envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; render(); return; }
     if (e.target.closest("[data-act=env-fix-left-close]")) { leftovers = null; render(); return; }

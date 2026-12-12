@@ -8317,6 +8317,140 @@ foreach ($dark in @($false, $true)) {{
         cam.check_region(store, max_age=0)  # 测试里默认：没连 Wi-Fi
         self.assertIsNone(cam.public_state(store, self.data())["region"]["wifi"])
 
+    def test_history_clean_removes_only_commands_with_keys(self):
+        """cam history：命令历史里带密钥的命令在哪些文件、各几条；--clean（面板上是“清掉这几条命令”）只去掉那几条，别的一个字节不动，
+        权限照旧、不留备份和临时文件；清的时候文件一直在变就不动它；密钥不出现在任何输出里。清完环境里那条提醒跟着没了。"""
+        cam = self.cam
+        self._two_accounts()
+        store = cam.Store()
+        key, relay = "sk-ant-api03-" + "q" * 24, "relay-SECRET-0001"
+        zsh = os.path.join(self.tmp, ".zsh_history")
+        bash = os.path.join(self.tmp, ".bash_history")
+        fish = os.path.join(self.tmp, ".local", "share", "fish", "fish_history")
+        clean = os.path.join(self.tmp, ".sh_history")
+        zsh_keep = ": 1700000000:0;echo 你好\n: 1700000003:0;read -s ANTHROPIC_API_KEY\n: 1700000004:0;claude\n"
+
+        def fill():
+            write(zsh, ": 1700000000:0;echo 你好\n"
+                       f": 1700000001:0;export ANTHROPIC_API_KEY={key}\n"
+                       f": 1700000002:0;curl https://relay.example \\\n  -H 'Authorization: Bearer x' \\\n  -d ANTHROPIC_AUTH_TOKEN={relay}\n"
+                       ": 1700000003:0;read -s ANTHROPIC_API_KEY\n: 1700000004:0;claude\n")
+            write(bash, f"#1700000000\nls\n#1700000001\nexport ANTHROPIC_AUTH_TOKEN={relay}\n")
+            write(fish, f"- cmd: ls\n  when: 1700000000\n- cmd: set -gx ANTHROPIC_API_KEY {relay}\n  when: 1700000001\n")
+            write(clean, "ls\nunset ANTHROPIC_API_KEY\n")
+            if os.name != "nt":
+                os.chmod(zsh, 0o600)
+                os.chmod(bash, 0o640)
+        fill()
+        # 只看这几个文件：这台电脑自己的 HISTFILE、PowerShell 的历史不碰
+        only = mock.patch.dict(os.environ, {"CAM_TEST_HISTORY": os.pathsep.join([bash, zsh, fish, clean, os.path.join(self.tmp, "没有这个文件")])})
+        only.start()
+        self.addCleanup(only.stop)
+        raw = lambda p: open(p, "rb").read().decode("utf-8")  # noqa: E731
+        slash = lambda files: [dict(f, path=f["path"].replace("\\", "/")) for f in files]  # noqa: E731
+        before = {p: raw(p) for p in (zsh, bash, fish, clean)}
+        plan = cam.history_clean()
+        self.assertEqual((slash(plan["files"]), plan["removed"], plan["applied"]),
+                         ([{"path": "~/.bash_history", "removed": 1}, {"path": "~/.zsh_history", "removed": 2},
+                           {"path": "~/.local/share/fish/fish_history", "removed": 1}], 4, False))
+        self.assertEqual({p: raw(p) for p in before}, before)  # 只数，不动
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cam.main(["history"]), 0)
+        self.assertIn("4 条命令带着密钥", out.getvalue())
+        self.assertIn("cam history --clean", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cam.main(["history", "--clean"]), 1)  # 非交互、没加 -y：不动
+        self.assertEqual({p: raw(p) for p in before}, before)
+        # 清的时候有终端一直在往里写：三次都对不上就不动它，别的文件照清
+        real_clean = cam.clean_history
+
+        def busy(data, flavor):
+            if flavor == "sh" and data.startswith(b"#1700000000"):
+                with open(bash, "ab") as f:
+                    f.write(b"pwd\n")
+            return real_clean(data, flavor)
+        with mock.patch.object(cam, "clean_history", busy):
+            res = cam.history_clean(apply=True)
+        by = {f["path"]: f for f in slash(res["files"])}
+        self.assertIn("一直在变", by["~/.bash_history"]["error"])
+        self.assertIn(relay, raw(bash))
+        self.assertEqual((by["~/.zsh_history"].get("removed"), res["removed"]), (2, 3))
+        self.assertEqual(raw(zsh), zsh_keep)
+        self.assertEqual(raw(fish), "- cmd: ls\n  when: 1700000000\n")
+        self.assertEqual(raw(clean), before[clean])
+        if os.name != "nt":
+            self.assertEqual(os.stat(zsh).st_mode & 0o777, 0o600)
+        left = [n for n in os.listdir(self.tmp) if n.endswith((".cam-tmp", ".bak"))]
+        self.assertEqual(left, [])
+        # 命令行真的清：剩下的那个文件。上次没清完留下的临时文件不碍事
+        fill()
+        write(bash + ".cam-tmp", "上次留下的\n")
+        cam.check_region(store, max_age=0)
+        self.assertIn("history_key", [r["kind"] for r in cam.public_state(store, self.data())["risks"]])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cam.main(["history", "--clean", "-y"]), 0)
+        text = out.getvalue()
+        self.assertIn("已去掉 4 条命令", text)
+        self.assertIn("unset HISTFILE", text)
+        self.assertNotIn(key, text)
+        self.assertNotIn(relay, text)
+        self.assertEqual(raw(bash), "#1700000000\nls\n")
+        if os.name != "nt":
+            self.assertEqual(os.stat(bash).st_mode & 0o777, 0o640)
+        self.assertEqual(cam.history_clean()["files"], [])
+        self.assertNotIn("history_key", [r["kind"] for r in cam.public_state(store, self.data())["risks"]])  # 不用重新检测，提醒跟着没了
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cam.main(["history", "--clean", "-y"]), 0)
+        self.assertIn("没有找到密钥", out.getvalue())
+        # 人自己清的（没经过 cam）：cam history 看到没有了，环境里那条提醒跟着没了
+        fill()
+        cam.check_region(store, max_age=0)
+        for p in (zsh, bash, fish):
+            write(p, "ls\n")
+        self.assertIn("history_key", [r["kind"] for r in cam.public_state(store, self.data())["risks"]])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cam.main(["history"]), 0)
+        self.assertNotIn("history_key", [r["kind"] for r in cam.public_state(store, self.data())["risks"]])
+        # 面板：先数给人看，确认了才清，回来的状态里那条提醒没了
+        fill()
+        cam.check_region(store, max_age=0)
+        token = cam.server_token(store)
+        srv = cam.ThreadingServer(("127.0.0.1", 0), cam.make_handler(store, token))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def post(body):
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/history/clean", method="POST",
+                                         data=json.dumps(body).encode(),
+                                         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+            with opener.open(req) as r:
+                return r.read().decode()
+        got = json.loads(post({}))
+        self.assertEqual((got["removed"], got["applied"], "state" in got), (4, False, False))
+        self.assertIn(key, raw(zsh))
+        text = post({"apply": True})
+        got = json.loads(text)
+        self.assertEqual((got["removed"], got["applied"]), (4, True))
+        self.assertIn("unset HISTFILE", got["note"])
+        self.assertNotIn("history_key", [r["kind"] for r in got["state"]["risks"]])
+        self.assertNotIn(key, text)
+        self.assertNotIn(relay, text)
+        self.assertEqual(raw(zsh), zsh_keep)
+        if os.name != "nt":  # 符号链接（dotfiles 管着的）：改的是它指向的文件，链接还在
+            target = os.path.join(self.tmp, "dotfiles-history")
+            write(target, f"ls\nexport ANTHROPIC_API_KEY={relay}\n")
+            os.remove(zsh)
+            os.symlink(target, zsh)
+            self.assertEqual(cam.history_clean(apply=True)["removed"], 1)
+            self.assertTrue(os.path.islink(zsh))
+            self.assertEqual(raw(target), "ls\n")
+
     def test_security_checks_show_up_after_a_check(self):
         """命令历史里的密钥、不问就执行、钩子和 MCP、远程控制软件：环境检测记下来、面板的状态里带着、按规则扣分；
         密钥本身、钩子命令的参数都不出现在结果里。去掉以后再检测就没有了。"""
@@ -8338,7 +8472,7 @@ foreach ($dark in @($false, $true)) {{
         self.assertEqual((got["history_key"]["level"], got["history_key"]["points"]), ("warn", 5))
         self.assertIn("命令历史里留着 Claude 的密钥（API Key）：", got["history_key"]["text"])
         self.assertIn(".zsh_history（1 处）", got["history_key"]["text"])
-        self.assertIn("sed -i.bak '/sk-ant-/d'", got["history_key"]["advice"])
+        self.assertIn("cam history --clean", got["history_key"]["advice"])
         self.assertEqual((got["perm_bypass"]["level"], got["perm_bypass"]["points"]), ("warn", 5))
         self.assertEqual((got["auto_run"]["level"], got["auto_run"]["points"]), ("info", 0))
         self.assertIn("1 个钩子（Stop → done.py）；1 个 MCP 服务器（m）", got["auto_run"]["text"])
@@ -10389,6 +10523,11 @@ class SharedFixtureTest(unittest.TestCase):
         cam, fx = self.cam, shared("security.json")
         for c in fx["scan_keys"]:
             self.assertEqual(cam.scan_keys(c["text"]), c["want"], c["name"])
+        for line, want in fx["key_assignment"]:
+            self.assertEqual(cam.key_assignment(line), want, line)
+        for c in fx["clean_history"]:
+            got, n = cam.clean_history(c["text"].encode("utf-8"), c["flavor"])
+            self.assertEqual((got.decode("utf-8"), n), (c["want"]["text"], c["want"]["removed"]), c["name"])
         for cmd, want in fx["hook_name"]:
             self.assertEqual(cam.hook_name(cmd), want, cmd)
         for c in fx["settings"]:

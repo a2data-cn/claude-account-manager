@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { copyText, shellArg } from "../clipboard";
 import type { Account, Kind } from "../types";
 
@@ -322,7 +322,8 @@ export function SwitchChoiceDialog({
 /** 要人点一下确认的事（重置令牌、移除资料这类），和“移除账号”一个样子，不用浏览器自带的 confirm。 */
 export interface ConfirmAsk {
   title: string;
-  body: string;
+  body: string; // 里面的换行照样换行
+
   ok?: string;
   danger?: boolean;
   onOk: () => void;
@@ -335,7 +336,14 @@ export function ConfirmDialog({ ask, onClose }: { ask: ConfirmAsk | null; onClos
       {ask && (
         <form method="dialog" onSubmit={(e) => e.preventDefault()}>
           <h3>{ask.title}</h3>
-          <div className="dlg-text">{ask.body}</div>
+          <div className="dlg-text">
+            {ask.body.split("\n").map((l, i) => (
+              <Fragment key={i}>
+                {i > 0 && <br />}
+                {l}
+              </Fragment>
+            ))}
+          </div>
           <div className="dlg-acts">
             <button type="button" className="btn" onClick={onClose}>
               取消

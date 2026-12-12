@@ -2461,6 +2461,107 @@ fn security_checks_show_up_after_a_check() {
 }
 
 #[test]
+fn history_clean_removes_only_commands_with_keys() {
+    // 命令历史里带密钥的命令：先数（不动），{"apply": true} 才去掉那几条，别的一个字节不动，权限照旧、不留备份和临时文件；
+    // 密钥不出现在返回里；清完环境里那条提醒跟着没了。和 cam.py 的同名用例一致
+    let e = Env::new();
+    e.two_accounts(later());
+    let store = Store::new();
+    let key = format!("sk-ant-api03-{}", "q".repeat(24));
+    let relay = "relay-SECRET-0001";
+    let dir = e.root.join("hist");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (zsh, bash, fish, plain) = (
+        dir.join(".zsh_history"),
+        dir.join(".bash_history"),
+        dir.join("fish_history"),
+        dir.join(".sh_history"),
+    );
+    let zsh_keep =
+        ": 1700000000:0;echo 你好\n: 1700000003:0;read -s ANTHROPIC_API_KEY\n: 1700000004:0;claude\n";
+    std::fs::write(
+        &zsh,
+        format!(
+            ": 1700000000:0;echo 你好\n: 1700000001:0;export ANTHROPIC_API_KEY={key}\n\
+             : 1700000002:0;curl https://relay.example \\\n  -H 'Authorization: Bearer x' \\\n  -d ANTHROPIC_AUTH_TOKEN={relay}\n\
+             : 1700000003:0;read -s ANTHROPIC_API_KEY\n: 1700000004:0;claude\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &bash,
+        format!("#1700000000\nls\n#1700000001\nexport ANTHROPIC_AUTH_TOKEN={relay}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        &fish,
+        format!("- cmd: ls\n  when: 1700000000\n- cmd: set -gx ANTHROPIC_API_KEY {relay}\n  when: 1700000001\n"),
+    )
+    .unwrap();
+    std::fs::write(&plain, "ls\nunset ANTHROPIC_API_KEY\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::fs::set_permissions(&zsh, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let all = std::env::join_paths([&zsh, &bash, &fish, &plain, &dir.join("missing")]).unwrap();
+    std::env::set_var("CAM_TEST_HISTORY", &all);
+    check_region(&store, 0).unwrap();
+    let st = public_state(&store, &e.data());
+    assert!(by_kind(st["risks"].as_array().unwrap(), "history_key").is_some());
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
+    let before = read(&zsh);
+    // 先数给人看：不动文件，不带最新状态
+    let (code, plan) = route(&store, "POST", "/api/history/clean", &json!({}));
+    assert_eq!(code, 200, "{}", plan);
+    assert_eq!(
+        (&plan["removed"], &plan["applied"], plan.get("state")),
+        (&json!(4), &json!(false), None)
+    );
+    let counts: Vec<u64> = plan["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["removed"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [2, 1, 1]);
+    assert_eq!(read(&zsh), before);
+    // 确认了才清
+    let (code, res) = route(
+        &store,
+        "POST",
+        "/api/history/clean",
+        &json!({"apply": true}),
+    );
+    std::env::set_var("CAM_TEST_HISTORY", "");
+    assert_eq!(code, 200, "{}", res);
+    assert_eq!(
+        (&res["removed"], &res["applied"]),
+        (&json!(4), &json!(true))
+    );
+    assert!(res["note"].as_str().unwrap().contains("unset HISTFILE"));
+    assert!(by_kind(res["state"]["risks"].as_array().unwrap(), "history_key").is_none());
+    let dumped = res.to_string();
+    assert!(!dumped.contains(&key) && !dumped.contains(relay));
+    assert_eq!(read(&zsh), zsh_keep);
+    assert_eq!(read(&bash), "#1700000000\nls\n");
+    assert_eq!(read(&fish), "- cmd: ls\n  when: 1700000000\n");
+    assert_eq!(read(&plain), "ls\nunset ANTHROPIC_API_KEY\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&bash), mode(&zsh)), (0o640, 0o600));
+    }
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 4, "{:?}", names); // 没有留下备份和临时文件
+}
+
+#[test]
 fn api_sees_a_different_region() {
     // Claude Code 用的 API 地址看到的出口和 claude.ai 不一样：记下来，不在名单里的扣 60 分；一样的话服务检测里说一声。
     // 假接口按 Host 头区分：经 localhost 来的算 API 那边

@@ -279,6 +279,7 @@ import secrets as pysecrets
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import tempfile
@@ -7006,6 +7007,9 @@ def make_handler(store, token):
                 if method == "POST" and parts == ["refresh", "current"]:
                     # 打开面板、点开卡片时自动来的：只查当前账号，刚查过就不查，不续登录（单独一个地址：老版本的后端不认识它，不会当成“全部刷新”）
                     return self._send(200, public_state(store, refresh_current_usage(store)[0]))
+                if method == "POST" and parts == ["history", "clean"]:
+                    # 命令历史里带密钥的命令：不带 apply 只数有几条，{"apply": true} 才去掉（面板先数给人看、确认了再清）
+                    return self._send(200, history_clean_view(store, self._body().get("apply") is True))
                 if method == "GET" and parts == ["local-usage"]:
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                     if q.get("range"):  # 管理面板：按小时 / 天 / 周 / 月的柱子、明细、热力图
@@ -13717,11 +13721,12 @@ REMOTE_APPS = (("todesk", "ToDesk"), ("todesk_service", "ToDesk"), ("sunlogincli
 LAN_PROBE_SECS = 1  # 拿本机的局域网地址连面板、代理的端口，最多等多久
 AUTO_RUN_SHOWN = 6  # 钩子、MCP 服务器各列几个名字
 ACTIVE_SESSIONS_TIP = "到 claude.ai 的“设置 → 账号 → 活动会话”（claude.ai/settings/account）看看登录着的设备，有不认识的就结束它。"
-HISTORY_KEY_ADVICE = ("在命令行里直接写的密钥会被记进历史文件，拿到这台电脑、备份或同步盘的人都能看到。先关掉所有终端窗口（不然退出时又写回去），"
-                      "再删掉带 sk-ant- 的那几行：macOS / Linux 运行 sed -i.bak '/sk-ant-/d' 文件路径（改前留一份 .bak，确认没问题再删掉它，"
-                      "里面还有密钥）；Windows 在 PowerShell 里运行 $p = (Get-PSReadLineOption).HistorySavePath; "
-                      "(Get-Content $p) -notmatch 'sk-ant-' | Set-Content $p。API Key 和管理 Key 长期有效，到 Console 的 API Keys 页面作废后新建一个；"
-                      "登录凭据会自动过期换新，不放心就" + ACTIVE_SESSIONS_TIP[:-1] + "，再重新登录。cam 不会替你改这些文件。")
+HISTORY_KEY_ADVICE = ("在命令行里直接写的密钥会被记进历史文件，拿到这台电脑、备份或同步盘的人都能看到。清掉：点“清掉这几条命令”，"
+                      "或者运行 cam history --clean，只去掉带密钥的那几条命令，别的历史不动。开着的终端里敲过密钥的，关它之前先在里面运行 "
+                      "unset HISTFILE（zsh / bash），不然它退出时又写回去。以后不留：用 read -s 名字 输入密钥再 export 名字（PowerShell 用 Read-Host）。"
+                      "API Key 和管理 Key 长期有效，不放心就到发 Key 的地方作废后新建一个；"
+                      "登录凭据会自动过期换新，不放心就" + ACTIVE_SESSIONS_TIP[:-1] + "，再重新登录。")
+HISTORY_CLEANED_NOTE = "开着的终端里要是敲过密钥，关它之前先在里面运行 unset HISTFILE（zsh / bash），不然它退出时又把那条命令写回去"
 PERM_BYPASS_ADVICE = ("这样 Claude Code 跑任何命令、改任何文件都不再问你。它读到的网页、文件、代码仓库里要是藏着恶意指令（提示注入），"
                       "可能直接删文件或把密钥发出去。只在虚拟机、容器这类隔离环境里这样用；平时去掉这一项，常用的命令在 permissions.allow 里单独放行。")
 PANEL_LAN_ADVICE = ("面板走的是没加密的 HTTP，地址里带着访问令牌，拿到令牌就能查看、切换你的账号。没加密的 Wi-Fi 上别人能截到；"
@@ -13816,8 +13821,76 @@ CC_SETTINGS_ADVICE = ("第三方中转、API Key 这类设置会让 Claude Code 
                       "确认了才改。是你自己设的（公司网关、按量计费的 API Key）就不用管。")
 
 
+KEY_ENV_KIND = "环境变量里设的 Key"  # 把 Key 直接写进 SESSION_SECRET_ENV 那几样环境变量的命令（中转的 Key 不是 sk-ant- 开头，靠这个认）
+KEY_VALUE_MIN = 8  # 值至少这么长才当它是写死的 Key
+_KEY_NAME_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+_KEY_BLANK, _KEY_QUOTE = frozenset(b" \t"), frozenset(b"\"'")
+_KEY_NOT_LITERAL = frozenset(b"$%<({`")   # 值以这些开头的是引用别的变量、命令的结果、模板，不是写死的 Key
+_KEY_VALUE_END = frozenset(b" \t\"';|&<>)")
+
+
+def _key_setter_before(head):
+    """名字前面是不是 setx / set（fish 的 set -gx 名字 值，cmd 的 setx 名字 值）：往前跳过 -x、/M 这样的选项，看前一个词。
+    词里 ; & | ( 之后的才算（“: 1700000000:0;setx”是 zsh 带时间的历史）。"""
+    for tok in reversed(head.replace(b"\t", b" ").split(b" ")):
+        if not tok or tok[:1] in (b"-", b"/"):
+            continue
+        for c in b";&|(":
+            tok = tok[tok.rfind(bytes([c])) + 1:]
+        return tok.lower() in (b"set", b"setx")
+    return False
+
+
+def _key_assignment(b):
+    """key_assignment 的本体，按字节看（和 Rust 版逐字节一样）。"""
+    n = len(b)
+    for name in SESSION_SECRET_ENV:
+        nb, start = name.encode(), 0
+        while True:
+            i = b.find(nb, start)
+            if i < 0:
+                break
+            j = start = i + len(nb)
+            if (i > 0 and b[i - 1] in _KEY_NAME_BYTES) or (j < n and b[j] in _KEY_NAME_BYTES):
+                continue  # 是别的名字的一部分（MY_ANTHROPIC_API_KEY、ANTHROPIC_API_KEY_FILE）
+            if j < n and b[j] in _KEY_QUOTE:  # "名字": …、("名字", …
+                j += 1
+            k = j
+            while k < n and b[k] in _KEY_BLANK:
+                k += 1
+            if k < n and b[k] in b"=:,":
+                v = k + 1
+                while v < n and b[v] in _KEY_BLANK:
+                    v += 1
+                quoted = v < n and b[v] in _KEY_QUOTE
+                # 冒号、逗号后面的，等号后面隔了空格的：带引号才是写死的值（PowerShell 里不带引号的是命令，sh 里“名字= 值”是另一回事）
+                if (b[k] != ord("=") or v > k + 1) and not quoted:
+                    continue
+                v += quoted
+            elif k > j and _key_setter_before(b[:i]):
+                v = k + (b[k] in _KEY_QUOTE if k < n else 0)
+            else:
+                continue
+            if v < n and b[v] not in _KEY_NOT_LITERAL:
+                e = v
+                while e < n and b[e] not in _KEY_VALUE_END:
+                    e += 1
+                if e - v >= KEY_VALUE_MIN:
+                    return True
+    return False
+
+
+def key_assignment(line):
+    """这一行是不是把 Key 直接写进了那几样环境变量（SESSION_SECRET_ENV）：export 名字=值、名字=值 claude、$env:名字 = "值"、
+    set 名字=值、setx 名字 值、fish 的 set -gx 名字 值、JSON 里的 "名字": "值"、SetEnvironmentVariable("名字", "值")。
+    值要像个写死的 Key：至少 KEY_VALUE_MIN 个字符，不是 $变量、%变量%、$(命令) 这类引用。只说是不是，值不出这个函数。
+    规则和 Rust 版 health::key_assignment 一致（tests/shared/security.json 的 key_assignment）。"""
+    return _key_assignment(str(line or "").encode("utf-8", "replace"))
+
+
 def scan_keys(text):
-    """一段文字里有几行带着 Claude 的密钥（sk-ant- 开头）、都是哪几类：{"count", "kinds"}（KEY_KINDS 里的说法，去重排好序）。
+    """一段文字里有几行带着密钥、都是哪几类：{"count", "kinds"}（去重排好序）。两种：Claude 的密钥（sk-ant- 开头，KEY_KINDS 里的说法），
+    和把 Key 直接写进环境变量的命令（key_assignment，记成 KEY_ENV_KIND；这一行已经有 sk-ant- 的就不重复记）。
     只数不留：密钥本身不出这个函数。"""
     count, kinds = 0, set()
     for line in str(text or "").splitlines():
@@ -13825,7 +13898,204 @@ def scan_keys(text):
         if found:
             count += 1
             kinds.update(KEY_KINDS.get(k, "密钥") for k in found)
+        elif key_assignment(line):
+            count += 1
+            kinds.add(KEY_ENV_KIND)
     return {"count": count, "kinds": sorted(kinds)}
+
+
+KEY_RE_B = re.compile(KEY_RE.pattern.encode())
+HISTORY_CLEAN_MAX = 64 * 1024 * 1024  # 比这还大的历史文件不替人改
+
+
+def history_flavor(path):
+    """历史文件是哪种写法（一条命令占几行各不一样）：fish / powershell / sh（bash、zsh 和别的）。"""
+    name = os.path.basename(str(path)).lower()
+    return "fish" if name == "fish_history" else "powershell" if name == "consolehost_history.txt" else "sh"
+
+
+def clean_history(raw, flavor):
+    """命令历史文件的内容（bytes）去掉带密钥的那几条命令：(新内容, 去掉了几条)。别的行一个字节都不动。
+    一条命令可能占好几行，整条去掉，不留半截：
+
+    - sh（bash / zsh）：行尾是单数个反斜杠的接着下一行；bash 记了时间的，命令前面那行“#一串数字”跟着一起去掉
+    - powershell：行尾是反引号的接着下一行
+    - fish：从“- cmd:”到下一个“- cmd:”之前（后面跟着的 when、paths 一起）
+
+    哪一行算带密钥：有 sk-ant- 开头的密钥（KEY_RE），或者把 Key 直接写进环境变量（key_assignment）。
+    和 Rust 版 health::clean_history 一致（tests/shared/security.json 的 clean_history）。"""
+    parts = raw.split(b"\n")
+    segs = [x + b"\n" for x in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+    body = _strip_eol
+    stamp = lambda x: len(x) >= 10 and x[:1] == b"#" and x[1:].isdigit()  # noqa: E731
+    if flavor == "powershell":
+        goes_on = lambda x: x.endswith(b"`")  # noqa: E731
+    else:
+        goes_on = lambda x: (len(x) - len(x.rstrip(b"\\"))) % 2 == 1  # noqa: E731
+    out, removed, i, n = [], 0, 0, len(segs)
+    while i < n:
+        if flavor == "fish":
+            j = i + 1
+            while j < n and not segs[j].startswith(b"- cmd:"):
+                j += 1
+        else:
+            j = i + 1 if flavor == "sh" and i + 1 < n and stamp(body(segs[i])) else i
+            while j + 1 < n and goes_on(body(segs[j])):
+                j += 1
+            j += 1
+        if any(KEY_RE_B.search(x) or _key_assignment(x) for x in map(body, segs[i:j])):
+            removed += 1
+        else:
+            out.extend(segs[i:j])
+        i = j
+    return b"".join(out), removed
+
+
+def _strip_eol(seg):
+    """一行去掉行尾的换行（\\n 或 \\r\\n）。"""
+    seg = seg[:-1] if seg.endswith(b"\n") else seg
+    return seg[:-1] if seg.endswith(b"\r") else seg
+
+
+def history_clean(apply=False):
+    """命令历史里带密钥的命令：{"files": [{"path", "removed"} 或 {"path", "error"}], "removed": 一共几条, "applied"}，
+    只列带着的文件。apply=True 才真的改：只去掉那几条命令（clean_history），别的不动；不留备份（备份里还会有密钥）。
+
+    写的时候先写到旁边的临时文件再换上去，权限照原来的；从读完到换上去之间文件又变了（终端刚好在写）就重来，
+    三次都不行就不动它。符号链接改的是它指向的那个文件。开着的终端内存里还有那条命令，退出时可能又写回去，
+    cam 管不到：清完再提醒一次（HISTORY_CLEANED_NOTE）。"""
+    files, total, seen = [], 0, set()
+    for p in history_files():
+        real = os.path.realpath(p)
+        if real in seen:
+            continue
+        seen.add(real)
+        try:
+            st = os.stat(real)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if st.st_size > HISTORY_CLEAN_MAX:
+            if history_keys_in(real):
+                files.append({"path": short_path(p), "error": f"文件太大（{st.st_size // 1024 // 1024} MB），没动它，要自己清"})
+            continue
+        flavor, n, err = history_flavor(real), 0, None
+        for _ in range(3):
+            try:
+                st = os.stat(real)
+                with open(real, "rb") as f:
+                    raw = f.read()
+            except OSError as e:
+                err = errtext(e)
+                break
+            new, n = clean_history(raw, flavor)
+            err = None
+            if not n or not apply:
+                break
+            tmp = real + ".cam-tmp"
+            try:
+                if os.path.lexists(tmp):
+                    os.remove(tmp)  # 上次没清完留下的
+                # 只新建：那个位置要是又有了东西（哪怕是个链接）就不写，不跟着它走
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(new)
+                    f.flush()
+                    os.fsync(f.fileno())  # 先落盘再换上去：换完马上断电也不会剩一个空文件
+                if not IS_WIN:
+                    os.chmod(tmp, stat.S_IMODE(st.st_mode))
+                now = os.stat(real)
+                if (now.st_size, now.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                    err = "清的时候它一直在变（有终端正在写），没动它，稍后再试"
+                    os.remove(tmp)
+                    continue
+                os.replace(tmp, real)
+                break
+            except OSError as e:
+                err = errtext(e)
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                break
+        if err:
+            files.append({"path": short_path(p), "error": err})
+        elif n:
+            files.append({"path": short_path(p), "removed": n})
+            total += n
+    return {"files": files, "removed": total, "applied": bool(apply)}
+
+
+def refresh_history_keys(store):
+    """清完命令历史以后：缓存的环境检测里 history_keys 那一项换成现在的（不重跑整套检测），评分变了就记一笔。返回最新的数据。
+    没变就什么都不写。"""
+    now = history_keys()
+    env = (store.load().get("region") or {}).get("env")
+    if not isinstance(env, dict) or env.get("history_keys", now) == now:  # 先不加锁看一眼
+        return store.load()
+    with store.lock():
+        data = store.load()
+        env = (data.get("region") or {}).get("env")
+        if isinstance(env, dict) and "history_keys" in env:
+            env["history_keys"] = now
+            store.save(data)
+    note_risk(store)
+    return store.load()
+
+
+def history_clean_view(store, apply):
+    """POST /api/history/clean：{"apply": true} 才真的清；返回 history_clean 的结果，清了的话带上 note 和最新的 state。"""
+    res = history_clean(apply=bool(apply))
+    if res["applied"]:
+        res["note"] = HISTORY_CLEANED_NOTE if res["removed"] else ""
+        res["state"] = public_state(store, refresh_history_keys(store))
+    return res
+
+
+def cmd_history(store, args):
+    """cam history：命令历史里留着的密钥在哪些文件、各有几条命令。--clean 去掉这几条命令（别的历史不动，不留备份：
+    备份里还会有密钥）；去之前问一句，-y 不问。"""
+    plan = history_clean(apply=False)
+    for f in plan["files"]:
+        if f.get("error"):
+            print(color(f"  {f['path']}：{f['error']}", "y"))
+    todo = [f for f in plan["files"] if f.get("removed")]
+    if not todo:
+        if not plan["files"]:
+            refresh_history_keys(store)  # 人自己清过了：环境里那条提醒跟着换成现在的
+        print("命令历史里没有找到密钥（看的是 sk-ant- 开头的，和把 Key 直接写进 ANTHROPIC_API_KEY 这类环境变量的命令）")
+        return 0
+    print(f"命令历史里有 {plan['removed']} 条命令带着密钥：")
+    for f in todo:
+        print(f"  {f['path']}  {f['removed']} 条")
+    if not args.clean:
+        print("清掉：cam history --clean（只去掉这几条命令，别的历史不动；不留备份，备份里还会有密钥）")
+        return 0
+    if not (args.yes or confirm(f"去掉这 {plan['removed']} 条命令？去掉了找不回来")):
+        print("没有动（非交互环境要加 -y）")
+        return 1
+    res = history_clean(apply=True)
+    refresh_history_keys(store)
+    bad = [f for f in res["files"] if f.get("error")]
+    for f in res["files"]:
+        print(color(f"  ✗ {f['path']}：{f['error']}", "r") if f.get("error") else f"  ✓ {f['path']}  去掉 {f['removed']} 条")
+    print(f"✓ 已去掉 {res['removed']} 条命令" + (f"；{len(bad)} 个文件没清成" if bad else ""))
+    if res["removed"]:
+        print(HISTORY_CLEANED_NOTE)
+        print("长期有效的 Key（API Key、中转的 Key）要是不放心，到发 Key 的地方作废后新建一个。")
+    return 1 if bad else 0
+
+
+def history_keys_in(path):
+    """这个历史文件最后 HISTORY_SCAN_BYTES 里有几行带着密钥（history_keys 的一个文件）。读不了是 0。"""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - HISTORY_SCAN_BYTES))
+            return scan_keys(f.read().decode("utf-8", "replace"))["count"]
+    except OSError:
+        return 0
 
 
 def history_files():
@@ -16106,7 +16376,7 @@ RISK_RULES = (
     ("domain_region", "warn", "Anthropic 几处地址（claude.ai、API、续登录）看到的出口地区不一样"),
     ("clock", "warn", "本机时钟和服务器相差 2 分钟以上"),
     ("wifi", "warn", "连着的 Wi-Fi 没有加密（开放网络，包括要在网页里登录的），或者用的是 WEP"),
-    ("history_key", "warn", "命令历史里留着 Claude 的密钥（sk-ant- 开头）"),
+    ("history_key", "warn", "命令历史里留着 Claude 的密钥（sk-ant- 开头的，或者直接写进环境变量的）"),
     ("perm_bypass", "warn", "Claude Code 设成了不问就执行（bypassPermissions）"),
     ("panel_lan", "warn", "cam 面板开着局域网访问，连着的 Wi-Fi 又没加密"),
     ("http_tamper", "warn", "这张网在改动没加密的网页（公共 Wi-Fi 的登录页，或者有人往里塞东西）"),
@@ -16191,7 +16461,7 @@ RISK_METHODS = (
     (("creds_perm", "config_perm"), "凭据 / 配置文件的权限", "measured", "env",
      "看 Claude Code 的凭据文件（.credentials.json）和 ~/.claude.json 的文件权限：这台电脑上别的用户也读得到时提醒。只看不改；Windows 不看，macOS 上登录存在钥匙串里时没有凭据文件。"),
     (("history_key",), "命令历史里的密钥", "measured", "env",
-     "读 bash、zsh、fish、PowerShell 的命令历史文件（每个只看最后 4 MB），数有几行长得像 Anthropic 的密钥（sk-ant- 开头）。只记文件名和行数，不保存密钥。"),
+     "读 bash、zsh、fish、PowerShell 的命令历史文件（每个只看最后 4 MB），数有几行长得像 Anthropic 的密钥（sk-ant- 开头），或者把 Key 直接写进了 ANTHROPIC_API_KEY、ANTHROPIC_AUTH_TOKEN、CLAUDE_CODE_OAUTH_TOKEN（中转的 Key 靠这个认；$变量 这类引用不算）。只记文件名和行数，不保存密钥。要清掉：点这一条下面的“清掉这几条命令”，或者运行 cam history --clean。"),
     (("perm_bypass",), "不问就执行", "measured", "env",
      "看 Claude Code 的用户设置（settings.json、settings.local.json）和系统统一设置里 permissions.defaultMode 是不是 bypassPermissions。项目里的设置和启动参数不看。"),
     (("panel_lan", "proxy_lan"), "对局域网开着的端口", "measured", "env",
@@ -19200,6 +19470,9 @@ def main(argv=None):
     s.add_argument("--rules", action="store_true", help="列出环境评分的扣分规则：每个信号扣几分，哪些只提醒不扣分")
     s.add_argument("--guard", choices=["on", "off"], help="切换拦截：on 开启（环境有严重问题时拦截切换账号），off 关闭（默认关）")
     s.add_argument("--min-score", type=int, metavar="分", help="切换拦截的最低评分（默认 70），低于这个分数也拦截")
+    s = sub.add_parser("history", help="命令历史（zsh、bash、fish、PowerShell）里留着的密钥：列出在哪、几条；--clean 去掉那几条命令")
+    s.add_argument("--clean", action="store_true", help="去掉带密钥的那几条命令，别的历史不动（去之前问一句；不留备份）")
+    s.add_argument("-y", "--yes", action="store_true", help="不问，直接去掉")
     s = sub.add_parser("backups", help="列出不会自动清理的备份（移除账号、退出登录时留下的）；--clean 删掉放了很久的")
     s.add_argument("--clean", action="store_true", help="删掉放了 --older 天以上的（删之前问一句）")
     s.add_argument("--older", type=int, metavar="天", help=f"配合 --clean：放了多少天以上的才删（默认 {OLD_BACKUP_DAYS}，0 是全删）")
@@ -19360,6 +19633,8 @@ def main(argv=None):
             cmd_risk(store, args)
         elif c == "backups":
             return cmd_backups(store, args)
+        elif c == "history":
+            return cmd_history(store, args)
         elif c == "regions":
             return cmd_regions(store, args)
         elif c == "json":

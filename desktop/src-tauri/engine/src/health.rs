@@ -1596,6 +1596,12 @@ const KEY_KINDS: &[(&str, &str)] = &[
 ];
 /// 每个历史文件只看最后这么多
 const HISTORY_SCAN_BYTES: u64 = 4 * 1024 * 1024;
+/// 把 Key 直接写进 SESSION_SECRET_ENV 那几样环境变量的命令记成这一类（中转的 Key 不是 sk-ant- 开头，靠这个认）
+const KEY_ENV_KIND: &str = "环境变量里设的 Key";
+/// 值至少这么长才当它是写死的 Key
+const KEY_VALUE_MIN: usize = 8;
+/// 比这还大的历史文件不替人改
+const HISTORY_CLEAN_MAX: u64 = 64 * 1024 * 1024;
 const HISTORY_FILES: &[&str] = &[
     ".bash_history",
     ".zsh_history",
@@ -1655,12 +1661,13 @@ const LAN_PROBE_SECS: u64 = 1;
 /// 钩子、MCP 服务器各列几个名字
 const AUTO_RUN_SHOWN: usize = 6;
 const ACTIVE_SESSIONS_TIP: &str = "到 claude.ai 的“设置 → 账号 → 活动会话”（claude.ai/settings/account）看看登录着的设备，有不认识的就结束它。";
-const HISTORY_KEY_ADVICE: &str = "在命令行里直接写的密钥会被记进历史文件，拿到这台电脑、备份或同步盘的人都能看到。先关掉所有终端窗口（不然退出时又写回去），\
-    再删掉带 sk-ant- 的那几行：macOS / Linux 运行 sed -i.bak '/sk-ant-/d' 文件路径（改前留一份 .bak，确认没问题再删掉它，\
-    里面还有密钥）；Windows 在 PowerShell 里运行 $p = (Get-PSReadLineOption).HistorySavePath; \
-    (Get-Content $p) -notmatch 'sk-ant-' | Set-Content $p。API Key 和管理 Key 长期有效，到 Console 的 API Keys 页面作废后新建一个；\
-    登录凭据会自动过期换新，不放心就到 claude.ai 的“设置 → 账号 → 活动会话”（claude.ai/settings/account）看看登录着的设备，有不认识的就结束它，再重新登录。\
-    cam 不会替你改这些文件。";
+const HISTORY_KEY_ADVICE: &str = "在命令行里直接写的密钥会被记进历史文件，拿到这台电脑、备份或同步盘的人都能看到。清掉：点“清掉这几条命令”，\
+    或者运行 cam history --clean，只去掉带密钥的那几条命令，别的历史不动。开着的终端里敲过密钥的，关它之前先在里面运行 \
+    unset HISTFILE（zsh / bash），不然它退出时又写回去。以后不留：用 read -s 名字 输入密钥再 export 名字（PowerShell 用 Read-Host）。\
+    API Key 和管理 Key 长期有效，不放心就到发 Key 的地方作废后新建一个；\
+    登录凭据会自动过期换新，不放心就到 claude.ai 的“设置 → 账号 → 活动会话”（claude.ai/settings/account）看看登录着的设备，有不认识的就结束它，再重新登录。";
+/// 清完命令历史以后提醒的一句（开着的终端内存里还有那条命令，cam 管不到）
+pub const HISTORY_CLEANED_NOTE: &str = "开着的终端里要是敲过密钥，关它之前先在里面运行 unset HISTFILE（zsh / bash），不然它退出时又把那条命令写回去";
 const PERM_BYPASS_ADVICE: &str = "这样 Claude Code 跑任何命令、改任何文件都不再问你。它读到的网页、文件、代码仓库里要是藏着恶意指令（提示注入），\
     可能直接删文件或把密钥发出去。只在虚拟机、容器这类隔离环境里这样用；平时去掉这一项，常用的命令在 permissions.allow 里单独放行。";
 const PANEL_LAN_ADVICE: &str = "面板走的是没加密的 HTTP，地址里带着访问令牌，拿到令牌就能查看、切换你的账号。没加密的 Wi-Fi 上别人能截到；\
@@ -1716,13 +1723,109 @@ fn key_kinds_in(line: &str) -> Vec<String> {
     out
 }
 
-/// 一段文字里有几行带着 Claude 的密钥、都是哪几类：{count, kinds}（KEY_KINDS 里的说法，去重排好序）。只数不留。
+fn key_name_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+fn key_blank(c: u8) -> bool {
+    c == b' ' || c == b'\t'
+}
+
+fn key_quote(c: u8) -> bool {
+    c == b'"' || c == b'\''
+}
+
+/// 名字前面是不是 setx / set（fish 的 set -gx 名字 值，cmd 的 setx 名字 值）：往前跳过 -x、/M 这样的选项，看前一个词。
+/// 词里 ; & | ( 之后的才算（“: 1700000000:0;setx”是 zsh 带时间的历史）。
+fn key_setter_before(head: &[u8]) -> bool {
+    for tok in head.rsplit(|c| key_blank(*c)) {
+        if tok.is_empty() || tok[0] == b'-' || tok[0] == b'/' {
+            continue;
+        }
+        let tail = match tok.iter().rposition(|c| b";&|(".contains(c)) {
+            Some(i) => &tok[i + 1..],
+            None => tok,
+        };
+        return tail.eq_ignore_ascii_case(b"set") || tail.eq_ignore_ascii_case(b"setx");
+    }
+    false
+}
+
+/// key_assignment 的本体，按字节看（和 cam.py 的 _key_assignment 逐字节一样）。
+fn key_assignment_bytes(b: &[u8]) -> bool {
+    let n = b.len();
+    for name in super::claude::SESSION_SECRET_ENV {
+        let nb = name.as_bytes();
+        let mut start = 0;
+        while let Some(off) = b[start..].windows(nb.len()).position(|w| w == nb) {
+            let i = start + off;
+            let mut j = i + nb.len();
+            start = j;
+            // 是别的名字的一部分（MY_ANTHROPIC_API_KEY、ANTHROPIC_API_KEY_FILE）
+            if (i > 0 && key_name_byte(b[i - 1])) || (j < n && key_name_byte(b[j])) {
+                continue;
+            }
+            if j < n && key_quote(b[j]) {
+                j += 1; // "名字": …、("名字", …
+            }
+            let mut k = j;
+            while k < n && key_blank(b[k]) {
+                k += 1;
+            }
+            let v = if k < n && matches!(b[k], b'=' | b':' | b',') {
+                let mut x = k + 1;
+                while x < n && key_blank(b[x]) {
+                    x += 1;
+                }
+                let quoted = x < n && key_quote(b[x]);
+                // 冒号、逗号后面的，等号后面隔了空格的：带引号才是写死的值（PowerShell 里不带引号的是命令，sh 里“名字= 值”是另一回事）
+                if (b[k] != b'=' || x > k + 1) && !quoted {
+                    continue;
+                }
+                x + usize::from(quoted)
+            } else if k > j && key_setter_before(&b[..i]) {
+                k + usize::from(k < n && key_quote(b[k]))
+            } else {
+                continue;
+            };
+            // 值以这些开头的是引用别的变量、命令的结果、模板，不是写死的 Key
+            if v < n && !b"$%<({`".contains(&b[v]) {
+                let mut e = v;
+                while e < n && !b" \t\"';|&<>)".contains(&b[e]) {
+                    e += 1;
+                }
+                if e - v >= KEY_VALUE_MIN {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 这一行是不是把 Key 直接写进了那几样环境变量（SESSION_SECRET_ENV）：export 名字=值、名字=值 claude、$env:名字 = "值"、
+/// set 名字=值、setx 名字 值、fish 的 set -gx 名字 值、JSON 里的 "名字": "值"、SetEnvironmentVariable("名字", "值")。
+/// 值要像个写死的 Key：至少 KEY_VALUE_MIN 个字节，不是 $变量、%变量%、$(命令) 这类引用。只说是不是，值不出这个函数。
+/// 与 cam.py 的 key_assignment 一致（tests/shared/security.json 的 key_assignment）。
+pub fn key_assignment(line: &str) -> bool {
+    key_assignment_bytes(line.as_bytes())
+}
+
+/// 一段文字里有几行带着密钥、都是哪几类：{count, kinds}（去重排好序）。两种：Claude 的密钥（sk-ant- 开头，KEY_KINDS 里的说法），
+/// 和把 Key 直接写进环境变量的命令（key_assignment，记成 KEY_ENV_KIND；这一行已经有 sk-ant- 的就不重复记）。只数不留。
 pub fn scan_keys(text: &str) -> Value {
     let mut count = 0;
     let mut kinds: Vec<String> = Vec::new();
     for line in text.lines() {
         let found = key_kinds_in(line);
-        if !found.is_empty() {
+        if found.is_empty() {
+            if key_assignment(line) {
+                count += 1;
+                if !kinds.iter().any(|k| k == KEY_ENV_KIND) {
+                    kinds.push(KEY_ENV_KIND.to_string());
+                }
+            }
+        } else {
             count += 1;
             for k in found {
                 let name = KEY_KINDS
@@ -1819,6 +1922,238 @@ fn history_keys() -> Vec<Value> {
         }
     }
     out
+}
+
+/// 历史文件是哪种写法（一条命令占几行各不一样）：fish / powershell / sh（bash、zsh 和别的）。
+pub fn history_flavor(path: &std::path::Path) -> &'static str {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match name.as_str() {
+        "fish_history" => "fish",
+        "consolehost_history.txt" => "powershell",
+        _ => "sh",
+    }
+}
+
+/// 一行去掉行尾的换行（\n 或 \r\n）。
+fn strip_eol(seg: &[u8]) -> &[u8] {
+    let seg = seg.strip_suffix(b"\n").unwrap_or(seg);
+    seg.strip_suffix(b"\r").unwrap_or(seg)
+}
+
+/// 这一行带不带密钥：有 sk-ant- 开头的密钥，或者把 Key 直接写进了环境变量。
+fn line_has_key(line: &[u8]) -> bool {
+    // 密钥全是 ASCII：不是 UTF-8 的字节换成替代字符以后，照样把一串密钥隔断，结果和按字节找一样
+    !key_kinds_in(&String::from_utf8_lossy(line)).is_empty() || key_assignment_bytes(line)
+}
+
+/// 命令历史文件的内容去掉带密钥的那几条命令：(新内容, 去掉了几条)。别的行一个字节都不动。
+/// 一条命令可能占好几行，整条去掉，不留半截：
+///
+/// - sh（bash / zsh）：行尾是单数个反斜杠的接着下一行；bash 记了时间的，命令前面那行“#一串数字”跟着一起去掉
+/// - powershell：行尾是反引号的接着下一行
+/// - fish：从“- cmd:”到下一个“- cmd:”之前（后面跟着的 when、paths 一起）
+///
+/// 与 cam.py 的 clean_history 一致（tests/shared/security.json 的 clean_history）。
+pub fn clean_history(raw: &[u8], flavor: &str) -> (Vec<u8>, usize) {
+    let segs: Vec<&[u8]> = raw.split_inclusive(|c| *c == b'\n').collect();
+    let stamp = |x: &[u8]| x.len() >= 10 && x[0] == b'#' && x[1..].iter().all(u8::is_ascii_digit);
+    let goes_on = |x: &[u8]| {
+        if flavor == "powershell" {
+            x.ends_with(b"`")
+        } else {
+            x.iter().rev().take_while(|c| **c == b'\\').count() % 2 == 1
+        }
+    };
+    let n = segs.len();
+    let mut out = Vec::with_capacity(raw.len());
+    let (mut removed, mut i) = (0, 0);
+    while i < n {
+        let mut j;
+        if flavor == "fish" {
+            j = i + 1;
+            while j < n && !segs[j].starts_with(b"- cmd:") {
+                j += 1;
+            }
+        } else {
+            j = i;
+            if flavor == "sh" && i + 1 < n && stamp(strip_eol(segs[i])) {
+                j += 1;
+            }
+            while j + 1 < n && goes_on(strip_eol(segs[j])) {
+                j += 1;
+            }
+            j += 1;
+        }
+        if segs[i..j].iter().any(|x| line_has_key(strip_eol(x))) {
+            removed += 1;
+        } else {
+            for x in &segs[i..j] {
+                out.extend_from_slice(x);
+            }
+        }
+        i = j;
+    }
+    (out, removed)
+}
+
+/// 这个历史文件最后 HISTORY_SCAN_BYTES 里有几行带着密钥。读不了是 0。
+fn history_keys_in(path: &std::path::Path) -> u64 {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut raw = Vec::new();
+    if f.seek(SeekFrom::Start(size.saturating_sub(HISTORY_SCAN_BYTES)))
+        .is_err()
+        || f.read_to_end(&mut raw).is_err()
+    {
+        return 0;
+    }
+    scan_keys(&String::from_utf8_lossy(&raw))["count"]
+        .as_u64()
+        .unwrap_or(0)
+}
+
+/// 把清好的内容换上去：先写到旁边的临时文件（权限照原来的），从读完到换上去之间文件没变才换。
+/// Ok(true) 换好了，Ok(false) 它变了（终端刚好在写）、没动它。
+fn replace_history(
+    real: &std::path::Path,
+    new: &[u8],
+    was: &std::fs::Metadata,
+) -> std::io::Result<bool> {
+    use std::io::Write;
+    let mut tmp = real.as_os_str().to_os_string();
+    tmp.push(".cam-tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    let done = (|| {
+        if tmp.symlink_metadata().is_ok() {
+            std::fs::remove_file(&tmp)?; // 上次没清完留下的
+        }
+        // 只新建：那个位置要是又有了东西（哪怕是个链接）就不写，不跟着它走
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(new)?;
+        f.sync_all()?; // 先落盘再换上去：换完马上断电也不会剩一个空文件
+        drop(f);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = was.permissions().mode() & 0o7777;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+        }
+        let now = std::fs::metadata(real)?;
+        if (now.len(), now.modified().ok()) != (was.len(), was.modified().ok()) {
+            return Ok(false);
+        }
+        std::fs::rename(&tmp, real)?;
+        Ok(true)
+    })();
+    if !matches!(done, Ok(true)) {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// 命令历史里带密钥的命令：{files: [{path, removed} 或 {path, error}], removed: 一共几条, applied}，只列带着的文件。
+/// apply 为 true 才真的改：只去掉那几条命令（clean_history），别的不动；不留备份（备份里还会有密钥）。
+///
+/// 从读完到换上去之间文件又变了（终端刚好在写）就重来，三次都不行就不动它。符号链接改的是它指向的那个文件。
+/// 开着的终端内存里还有那条命令，退出时可能又写回去，cam 管不到：清完再提醒一次（HISTORY_CLEANED_NOTE）。
+/// 与 cam.py 的 history_clean 一致。
+pub fn history_clean(apply: bool) -> Value {
+    let mut files = Vec::new();
+    let mut total = 0;
+    let mut seen: Vec<std::path::PathBuf> = Vec::new();
+    for p in history_files() {
+        let Ok(real) = std::fs::canonicalize(&p) else {
+            continue;
+        };
+        if seen.contains(&real) {
+            continue;
+        }
+        seen.push(real.clone());
+        let Ok(st) = std::fs::metadata(&real) else {
+            continue;
+        };
+        if !st.is_file() {
+            continue;
+        }
+        if st.len() > HISTORY_CLEAN_MAX {
+            if history_keys_in(&real) > 0 {
+                files.push(json!({"path": tilde_path(&p),
+                    "error": format!("文件太大（{} MB），没动它，要自己清", st.len() / 1024 / 1024)}));
+            }
+            continue;
+        }
+        let flavor = history_flavor(&real);
+        let (mut n, mut err) = (0, None);
+        for _ in 0..3 {
+            let read = std::fs::metadata(&real).and_then(|m| Ok((m, std::fs::read(&real)?)));
+            let (was, raw) = match read {
+                Ok(x) => x,
+                Err(e) => {
+                    err = Some(e.to_string());
+                    break;
+                }
+            };
+            let (new, got) = clean_history(&raw, flavor);
+            n = got;
+            err = None;
+            if n == 0 || !apply {
+                break;
+            }
+            match replace_history(&real, &new, &was) {
+                Ok(true) => break,
+                Ok(false) => {
+                    err = Some("清的时候它一直在变（有终端正在写），没动它，稍后再试".to_string());
+                }
+                Err(e) => {
+                    err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(e) = err {
+            files.push(json!({"path": tilde_path(&p), "error": e}));
+        } else if n > 0 {
+            files.push(json!({"path": tilde_path(&p), "removed": n}));
+            total += n;
+        }
+    }
+    json!({"files": files, "removed": total, "applied": apply})
+}
+
+/// 清完命令历史以后：缓存的环境检测里 history_keys 那一项换成现在的（不重跑整套检测），评分变了就记一笔。没变就什么都不写。
+pub fn refresh_history_keys(store: &Store) {
+    let now = json!(history_keys());
+    let same = |d: &Value| {
+        d["region"]["env"]
+            .get("history_keys")
+            .is_none_or(|v| *v == now)
+    };
+    // 先不加锁看一眼
+    if store.load().map(|d| same(&d)).unwrap_or(true) {
+        return;
+    }
+    if let Ok(_g) = store.lock() {
+        if let Ok(mut d) = store.load() {
+            if !same(&d) {
+                d["region"]["env"]["history_keys"] = now;
+                let _ = store.save(&mut d);
+            }
+        }
+    }
+    note_risk(store);
 }
 
 /// 钩子命令给人看的名字：跳过解释器（python3、node、bash…）、选项和 X=1 这样的变量，取第一个真正的程序 / 脚本的文件名。
@@ -4802,7 +5137,7 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
     (
         "history_key",
         "warn",
-        "命令历史里留着 Claude 的密钥（sk-ant- 开头）",
+        "命令历史里留着 Claude 的密钥（sk-ant- 开头的，或者直接写进环境变量的）",
     ),
     (
         "perm_bypass",
@@ -4927,7 +5262,7 @@ const RISK_METHODS: &[(&[&str], &str, &str, &str, &str)] = &[
     (&["creds_perm", "config_perm"], "凭据 / 配置文件的权限", "measured", "env",
      "看 Claude Code 的凭据文件（.credentials.json）和 ~/.claude.json 的文件权限：这台电脑上别的用户也读得到时提醒。只看不改；Windows 不看，macOS 上登录存在钥匙串里时没有凭据文件。"),
     (&["history_key"], "命令历史里的密钥", "measured", "env",
-     "读 bash、zsh、fish、PowerShell 的命令历史文件（每个只看最后 4 MB），数有几行长得像 Anthropic 的密钥（sk-ant- 开头）。只记文件名和行数，不保存密钥。"),
+     "读 bash、zsh、fish、PowerShell 的命令历史文件（每个只看最后 4 MB），数有几行长得像 Anthropic 的密钥（sk-ant- 开头），或者把 Key 直接写进了 ANTHROPIC_API_KEY、ANTHROPIC_AUTH_TOKEN、CLAUDE_CODE_OAUTH_TOKEN（中转的 Key 靠这个认；$变量 这类引用不算）。只记文件名和行数，不保存密钥。要清掉：点这一条下面的“清掉这几条命令”，或者运行 cam history --clean。"),
     (&["perm_bypass"], "不问就执行", "measured", "env",
      "看 Claude Code 的用户设置（settings.json、settings.local.json）和系统统一设置里 permissions.defaultMode 是不是 bypassPermissions。项目里的设置和启动参数不看。"),
     (&["panel_lan", "proxy_lan"], "对局域网开着的端口", "measured", "env",
