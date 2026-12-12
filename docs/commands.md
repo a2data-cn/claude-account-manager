@@ -446,6 +446,18 @@ cam env clean --purge --apply
 cam env clean --restore
 ```
 
+全部清掉，一次做完（卸载 Claude Code、卸载 Claude 桌面版、配置搬到备份、清掉中转设置，最后列出还剩什么）。先看清单，不改任何东西：
+
+```bash
+cam env clean --all
+```
+
+确认了再动手（会再问一次；不想被问加 `-y`）：
+
+```bash
+cam env clean --all --apply
+```
+
 一键清理第三方中转、API Key 这类设置和多装的 `claude`（列出要改什么，问一句再改）：
 
 ```bash

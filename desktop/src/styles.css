@@ -463,6 +463,10 @@ details.src[open] summary::before { content: "▾"; }
 .ecard .purge-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-right: auto; }  /* 彻底清理、恢复：放左边，和“确认清理”分开 */
 .ecard .purge-box { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--hot); border-radius: var(--radius); background: color-mix(in srgb, var(--hot) 6%, transparent); }
 .ecard .purge-box h4 { margin: 0 0 6px; color: var(--hot); }
+.wipe-plan { max-height: 52vh; overflow: auto; text-align: left; font-size: 13px; }
+.wipe-plan p { margin: 8px 0 4px; }
+.wipe-plan ul { margin: 0 0 8px; padding-left: 18px; }
+.wipe-plan li { margin: 3px 0; overflow-wrap: anywhere; }
 .ecard .purge-box p, .ecard .purge-box ul { margin: 6px 0; font-size: 13px; }
 /* 还有 claude 开着，按钮点不了：在按钮正上方写明原因、是哪几个、怎么办 */
 .ecard .purge-run { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--warn-soft); }

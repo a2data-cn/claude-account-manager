@@ -334,7 +334,9 @@ class CamTest(unittest.TestCase):
         os.environ["CAM_NO_KEYCHAIN"] = "1"
         os.environ["CAM_NO_NOTIFY"] = "1"  # 不弹真的系统通知；要测的地方单独换掉
         os.environ["NO_COLOR"] = "1"
-        for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "XDG_CACHE_HOME"):
+        os.environ["CAM_TEST_REGISTRY"] = ""  # 不读、不删这台电脑真的注册表（Windows）
+        # XDG_* 指着这台电脑真的目录：清理、卸载的用例只许动临时主目录里的
+        for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "OneDrive"):
             os.environ.pop(k, None)
         os.environ["CAM_TEST_PS_PROFILES"] = "1"  # PowerShell 配置只看临时主目录，不读注册表里“文档”的真实位置
         os.environ["CAM_TEST_PS_SYSTEM"] = ""  # 所有用户共用的 PowerShell 配置：不看本机真的
@@ -7647,7 +7649,7 @@ foreach ($dark in @($false, $true)) {{
             self.assertEqual(r["desktop_uninstall"], cam.IS_MAC or cam.IS_WIN)
             self.assertEqual(any("cam desktop uninstall" in x["advice"] for x in r["cam"]), cam.IS_MAC or cam.IS_WIN)
             for want in ("钥匙串里还有“Claude Safe Storage”",
-                         "注册表里还有 Claude 留下的：HKCU\\Software\\Classes\\claude",
+                         "注册表里还有名字带 Claude / Anthropic 的：HKCU\\Software\\Classes\\claude",
                          "Windows 用户环境变量里还有：CLAUDE_CODE_MAX_OUTPUT_TOKENS（", "Windows 系统环境变量里还有：ANTHROPIC_LOG（"):
                 self.assertTrue(any(t.startswith(want) for t in man), (want, man))
             self.assertTrue(any("钥匙串里还有 Claude Code 的登录" in x["text"] for x in r["cam"]))
@@ -7951,6 +7953,442 @@ foreach ($dark in @($false, $true)) {{
             # 查不了商店包：说一声，不当成没有
             with mock.patch.object(cam, "desktop_appx_packages", lambda: None):
                 self.assertTrue(any("没查成" in n for n in cam.desktop_program_targets()[1]))
+
+    def test_purge_also_moves_side_backups_old_config_dirs_and_the_browser_manifest(self):
+        """彻底清理还会搬走：~/.claude.json 旁边的 .bak-… / .corrupted… 备份、老版本和别的装法用过的 ~/.config/claude、
+        ~/.config/claude-code、~/.cache/claude-code、Claude Code 的浏览器集成在浏览器里登记的清单；恢复时都放回原处。
+        名字像但不是的（~/.config/claude-discord 这类机器人的配置、桌面版登记的清单）不动。"""
+        cam = self.cam
+        home, j = self.tmp, os.path.join
+        moved = [j(home, ".claude.json.backup"), j(home, ".claude.json.bak-20261201"), j(home, ".claude.json.corrupted.1765000000"),
+                 j(home, ".config", "claude", "settings.json"), j(home, ".config", "claude-code", "x.json"), j(home, ".cache", "claude-code", "c.bin")]
+        kept = [j(home, ".claude.jsonx"), j(home, ".config", "claude-discord", "access.json"), j(home, ".config", "claude-feishu", "a.json")]
+        hosts = cam.browser_host_dirs()  # Windows 上是空的：清单登记在注册表里
+        if hosts:
+            self.assertTrue(all(h.startswith(home) for h in hosts), hosts)
+            moved.append(j(hosts[0], cam.CC_NATIVE_HOST + ".json"))
+            kept += [j(hosts[0], cam.DESKTOP_NATIVE_HOST + ".json"), j(hosts[-1], "com.example.other.json")]
+        for i, x in enumerate(moved + kept):
+            write(x, f"content-{i}")
+        self.login("at-A1", "rt-A1", "uuid-A", "a@x.com")
+        self.assertEqual(self.run_cam("import", "--label", "A"), 0)
+        store = cam.Store()
+        listed = [m["path"] for m in cam.env_purge_view(store)["move"]]
+        tops = {cam.short_path(x) for x in moved[:3] + [j(home, ".config", "claude"), j(home, ".config", "claude-code"), j(home, ".cache", "claude-code")] + moved[6:]}
+        self.assertTrue(tops <= set(listed), (tops - set(listed), listed))
+        self.assertFalse(any("claude-discord" in x or "claude-feishu" in x or cam.DESKTOP_NATIVE_HOST in x for x in listed), listed)
+        code, out = self.run_cam_out("env", "clean", "--purge")  # 不是交互终端：只列
+        self.assertEqual(code, 0, out)
+        self.assertIn(".claude.json.bak-20261201", out)
+        self.assertTrue(all(os.path.isfile(x) for x in moved))
+        dest = cam.env_purge(store)
+        self.assertEqual([x for x in moved if os.path.lexists(x)], [])
+        self.assertFalse(os.path.lexists(j(home, ".config", "claude")) or os.path.lexists(j(home, ".cache", "claude-code")))
+        for i, x in enumerate(kept, len(moved)):
+            with open(x, encoding="utf-8") as f:
+                self.assertEqual(f.read(), f"content-{i}")
+        names = [n for _, n in cam._read_json_quiet(j(dest, "purge.json"))["moved"]]
+        self.assertEqual(len(names), len(set(names)))  # 备份里不重名
+        r = cam.env_purge_restore(store)
+        self.assertEqual(r["failed"], [])
+        for i, x in enumerate(moved):
+            with open(x, encoding="utf-8") as f:
+                self.assertEqual(f.read(), f"content-{i}")
+
+    def test_purge_saves_the_api_key_keychain_item_before_deleting_it(self):
+        """macOS 钥匙串里除了登录还可能有一条“Claude Code”（用 API Key 登录时存的 Key）：彻底清理先把它存进备份再删，
+        恢复时放回去；读不出来（弹窗里点了拒绝）就不删。清单、残留检查里只说有这一条，不带内容。"""
+        cam = self.cam
+        self.login("at-A1", "rt-A1", "uuid-A", "a@x.com")
+        self.assertEqual(self.run_cam("import", "--label", "A"), 0)
+        store = cam.Store()
+        kc = {"items": {cam.KEYCHAIN_API_KEY: "sk-ant-api03-KEYCHAIN-SECRET"}, "deleted": [], "wrote": []}
+        fakes = {"keychain_has": lambda service: service in kc["items"],
+                 "keychain_read_raw": lambda service: kc["items"].get(service) if kc.get("readable", True) else None,
+                 "keychain_delete": lambda service=cam.KEYCHAIN_SERVICE: (kc["deleted"].append(service), kc["items"].pop(service, None)),
+                 "keychain_write_raw": lambda service, value: (kc["wrote"].append(service), kc["items"].update({service: value})),
+                 # 残留检查别的部分不看这台电脑真的
+                 "_desktop_candidates": lambda: [], "win_registry_leftovers": lambda: [], "win_credential_leftovers": lambda: [],
+                 "win_env_values": lambda system=False: {}, "desktop_appx_packages": lambda: [], "win_service_exists": lambda name: False}
+        with contextlib.ExitStack() as stack:
+            for k, v in fakes.items():
+                stack.enter_context(mock.patch.object(cam, k, v))
+            stack.enter_context(mock.patch.object(cam, "use_keychain", lambda: False))  # 登录还是走文件，只测那一条
+            view = cam.env_purge_view(store)
+            self.assertTrue(view["keychain_key"])
+            left = cam.env_leftovers(store)
+            self.assertTrue(any("钥匙串里还有“Claude Code”这一条" in x["text"] for x in left["cam"]), left["cam"])
+            self.assertNotIn("KEYCHAIN-SECRET", json.dumps([view, left], ensure_ascii=False))
+            kc["readable"] = False  # 读不出来：不删
+            dest = cam.env_purge(store)
+            self.assertEqual((kc["deleted"], os.path.lexists(os.path.join(dest, cam.PURGE_KEY_FILE))), ([], False))
+            cam.env_purge_restore(store)
+            kc["readable"] = True
+            dest = cam.env_purge(store)
+            self.assertEqual(kc["deleted"], [cam.KEYCHAIN_API_KEY])
+            self.assertEqual(cam._read_json_quiet(os.path.join(dest, cam.PURGE_KEY_FILE))["value"], "sk-ant-api03-KEYCHAIN-SECRET")
+            if os.name != "nt":
+                self.assertEqual(os.stat(os.path.join(dest, cam.PURGE_KEY_FILE)).st_mode & 0o077, 0)
+            self.assertFalse(cam.env_purge_view(store)["keychain_key"])
+            with mock.patch.object(cam, "use_keychain", lambda: True), mock.patch.object(cam, "keychain_read", lambda service=None: None), \
+                    mock.patch.object(cam, "keychain_write", lambda obj: None):
+                r = cam.env_purge_restore(store)
+            self.assertEqual(kc["wrote"], [cam.KEYCHAIN_API_KEY])
+            self.assertEqual(kc["items"][cam.KEYCHAIN_API_KEY], "sk-ant-api03-KEYCHAIN-SECRET")
+            self.assertTrue(any("用 API Key 登录时存的那一条" in x for x in r["restored"]), r)
+            self.assertNotIn("KEYCHAIN-SECRET", json.dumps(r, ensure_ascii=False))
+
+    @unittest.skipIf(os.name == "nt", "假的 claude 和假的包管理器是 shell 脚本和符号链接，按 macOS / Linux 摆")
+    def test_uninstall_knows_pnpm_yarn_and_bun_installs_and_removes_the_link_handler(self):
+        """pnpm / yarn / bun 全局装的官方包：按各自放的位置认出来（位置是实际装了一遍看的），用它们自己的卸载命令卸；
+        装它的工具找不到时不乱卸、说清楚。一份都不剩时顺手删掉 Claude Code 登记的 claude-cli:// 链接处理程序。"""
+        cam = self.cam
+        home, j = self.tmp, os.path.join
+        pkg = j("node_modules", "@anthropic-ai", "claude-code")
+        self.assertEqual(cam.pkg_manager_of(j(home, ".config", "yarn", "global", pkg, "cli.js")), "yarn")
+        self.assertEqual(cam.pkg_manager_of(j(home, ".bun", "install", "global", pkg, "cli.js")), "bun")
+        self.assertEqual(cam.pkg_manager_of("C:\\Users\\me\\AppData\\Local\\Yarn\\Data\\global\\node_modules\\@anthropic-ai\\claude-code\\cli.js"), "yarn")
+        self.assertIsNone(cam.pkg_manager_of(j(home, ".nvm", "versions", "node", "v22", "lib", pkg, "cli.js")))            # npm 装的
+        self.assertIsNone(cam.pkg_manager_of(j(home, "Library", "pnpm", "nodejs", "22.1.0", "lib", pkg, "cli.js")))        # pnpm 管的 Node 里用 npm 装的
+        self.assertIsNone(cam.pkg_manager_of(j(home, ".config", "yarn", "global", "node_modules", "other-claude", "cli.js")))  # 别的包
+        tools, pnpm_bin, ybin, bbin = j(home, "tools"), j(home, ".local", "share", "pnpm", "bin"), j(home, ".yarn", "bin"), j(home, ".bun", "bin")
+        handler = cam.url_handler_paths
+        hpath = (j(home, "Applications", cam.URL_HANDLER_APP, "Contents", "Info.plist") if cam.IS_MAC
+                 else j(home, ".local", "share", "applications", cam.URL_HANDLER_DESKTOP))
+        log = j(home, "calls.log")
+
+        def lay():
+            target = j(home, ".local", "share", "pnpm", "global", "v11", "abc123", pkg, "cli.js")
+            write(target, "#!/usr/bin/env node\n")
+            stub(pnpm_bin, "claude", "# 很长的启动脚本\n" + "# x\n" * 2500 + f'# cmd-shim-target={target}\nexec node "{target}" "$@"')  # 目标写在 4 KB 以后
+            for bindir, real in ((ybin, j(home, ".config", "yarn", "global", pkg, "cli.js")), (bbin, j(home, ".bun", "install", "global", pkg, "cli.js"))):
+                write(real, "#!/bin/sh\necho '2.1.0 (Claude Code)'\n")
+                os.chmod(real, 0o755)
+                os.makedirs(bindir, exist_ok=True)
+                if not os.path.lexists(j(bindir, "claude")):
+                    os.symlink(real, j(bindir, "claude"))
+            write(hpath, "handler")
+        for name, shim in (("pnpm", j(pnpm_bin, "claude")), ("yarn", j(ybin, "claude")), ("bun", j(bbin, "claude"))):
+            stub(tools, name, f'echo "{name} $*" >> "{log}"\nrm -f "{shim}"')
+        lay()
+        self.assertEqual(cam.pkg_manager_of(j(pnpm_bin, "claude")), "pnpm")
+        path = os.pathsep.join([pnpm_bin, ybin, bbin, tools, "/usr/bin", "/bin"])
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            ts = cam.uninstall_targets()
+            self.assertEqual([(t["kind"], t["auto"]) for t in ts], [("pnpm 装的", True), ("yarn 装的", True), ("bun 装的", True)])
+            self.assertEqual([t["cmd"][1:] for t in ts], [["remove", "-g", "@anthropic-ai/claude-code"], ["global", "remove", "@anthropic-ai/claude-code"],
+                                                          ["remove", "-g", "@anthropic-ai/claude-code"]])
+            self.assertEqual(len(handler()), 1)
+            self.assertTrue(any("链接的处理程序" in x for x in cam.uninstall_extras_text(cam.uninstall_extras())))
+            r = cam.env_uninstall()
+            self.assertEqual((r["failed"], r["manual"], r["left"]), ([], [], []), r)
+            with open(log, encoding="utf-8") as f:
+                self.assertEqual(f.read().splitlines(), ["pnpm remove -g @anthropic-ai/claude-code", "yarn global remove @anthropic-ai/claude-code",
+                                                         "bun remove -g @anthropic-ai/claude-code"])
+            self.assertEqual(handler(), [])  # 一份都不剩：链接处理程序也删了
+            self.assertTrue(any("链接的处理程序" in x for x in r["done"]), r["done"])
+        # 装它的工具不在了：不替人卸，说清楚；还剩着一份，链接处理程序留着
+        lay()
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([pnpm_bin, "/usr/bin", "/bin"])}), mock.patch.object(cam.shutil, "which", lambda name, **kw: None):
+            (t,) = cam.uninstall_targets()
+            self.assertEqual((t["kind"], t["auto"]), ("pnpm 装的", False))
+            self.assertIn("找不到 pnpm 命令", t["how"])
+            r = cam.env_uninstall()
+            self.assertEqual((r["done"], len(r["manual"]), len(r["left"])), ([], 1, 1))
+            self.assertEqual(len(handler()), 1)
+            left = cam.env_leftovers(cam.Store())
+            self.assertTrue(any("pnpm 装的" in x["text"] for x in left["manual"]), left["manual"])
+        # 程序都没了、只剩链接处理程序：残留检查里归到 cam 能清的
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join([j(home, "empty"), "/usr/bin", "/bin"])}):
+            left = cam.env_leftovers(cam.Store())
+            self.assertTrue(any("链接的处理程序还在" in x["text"] for x in left["cam"]), left["cam"])
+
+    def test_desktop_uninstall_on_mac_also_clears_what_the_old_list_missed(self):
+        """卸载桌面版（macOS 的摆法）还会清掉：~/Library/Caches/Claude、helper 的偏好设置、按程序标识放的日志、Cookies、崩溃报告、
+        开机启动项（删之前先让它停下）、桌面版在浏览器里登记的清单；按程序标识放在 Application Support、WebKit 下面的算数据，搬进备份、能搬回来。
+        Claude Code 登记的清单、别的程序的崩溃报告不动。"""
+        cam = self.cam
+        home, j, bid = self.tmp, os.path.join, self.cam.DESKTOP_BUNDLE_ID
+        lib = j(home, "Library")
+        app, data_dir = j(home, "Applications", "Claude.app"), j(lib, "Application Support", "Claude")
+        chrome = j(lib, "Application Support", "Google", "Chrome", "NativeMessagingHosts")
+        junk = [j(lib, "Caches", "Claude", "c.bin"), j(lib, "Application Support", "Caches", bid, "u.bin"), j(lib, "Preferences", bid + ".helper.plist"),
+                j(lib, "Logs", bid, "main.log"), j(lib, "HTTPStorages", bid + ".binarycookies"), j(lib, "Cookies", bid + ".binarycookies"),
+                j(lib, "Logs", "DiagnosticReports", "Claude-2026-12-01-101010.ips"), j(lib, "LaunchAgents", bid + ".plist"),
+                j(chrome, cam.DESKTOP_NATIVE_HOST + ".json")]
+        more_data = [j(lib, "Application Support", bid, "state.json"), j(lib, "WebKit", bid, "WebsiteData", "x.db")]
+        kept = [j(chrome, cam.CC_NATIVE_HOST + ".json"), j(lib, "Logs", "DiagnosticReports", "Claude Helper-2026-12-01.ips"),
+                j(lib, "Logs", "DiagnosticReports", "Clauded-2026.ips"), j(lib, "LaunchAgents", "com.example.other.plist")]
+        write(j(app, "Contents", "Info.plist"), "plist")
+        write(j(data_dir, "Cookies"), "COOKIE-SECRET")
+        for x in junk + more_data + kept:
+            write(x, "x")
+        store, unloaded = cam.Store(), []
+        fakes = {"IS_MAC": True, "_desktop_candidates": lambda: [app], "_quit_claude_desktop": lambda: None, "_desktop_pids": lambda: [],
+                 "keychain_has": lambda service: False, "desktop_appx_packages": lambda: [], "win_service_exists": lambda name: False,
+                 "win_registry_leftovers": lambda: [], "win_credential_leftovers": lambda: [], "win_env_values": lambda system=False: {},
+                 "desktop_agents_unload": lambda paths: unloaded.extend(paths)}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, {"CAM_CLAUDE_DESKTOP_DATA": data_dir, "LOCALAPPDATA": j(home, "AppData", "Local")}))
+            for k, v in fakes.items():
+                stack.enter_context(mock.patch.object(cam, k, v))
+            v = cam.desktop_uninstall_view(store)
+            tops = [j(lib, "Caches", "Claude"), j(lib, "Application Support", "Caches", bid), j(lib, "Logs", bid)] + junk[2:3] + junk[4:]
+            self.assertEqual(sorted(v["junk"]), sorted(cam.short_path(x) for x in tops))
+            self.assertEqual(sorted(v["data"]), sorted(cam.short_path(x) for x in [data_dir, j(lib, "Application Support", bid), j(lib, "WebKit", bid)]))
+            self.assertNotIn(cam.CC_NATIVE_HOST, json.dumps(v, ensure_ascii=False))
+            left = cam.env_leftovers(store)  # 残留检查和卸载用的是同一份清单
+            self.assertTrue(any("Claude 桌面版的数据还在" in x["text"] and "Caches/Claude" in x["text"].replace("\\", "/") for x in left["cam"]), left["cam"])
+            r = cam.desktop_uninstall(store)
+            self.assertEqual((r["failed"], r["left"]), ([], []), r)
+            self.assertEqual(unloaded, [j(lib, "LaunchAgents", bid + ".plist")])
+            self.assertEqual([x for x in tops + [app, data_dir] + [os.path.dirname(more_data[0]), j(lib, "WebKit", bid)] if os.path.lexists(x)], [])
+            self.assertTrue(all(os.path.isfile(x) for x in kept))
+            self.assertEqual(len(os.listdir(r["backup"])), 4)  # 三个数据目录 + desktop.json
+            u = cam.desktop_uninstall_undo(store)
+            self.assertEqual(len(u["restored"]), 3)
+            self.assertTrue(all(os.path.isfile(x) for x in more_data) and os.path.isfile(j(data_dir, "Cookies")))
+
+    def test_desktop_uninstall_on_windows_clears_shortcuts_registry_and_the_leftover_service(self):
+        """Windows 上卸载桌面版还会收掉：安装器留在桌面、开始菜单、启动文件夹的快捷方式（只删确实指向桌面版的，自己建的同名快捷方式不动）、
+        %LOCALAPPDATA%\\Claude（搬进备份）、注册表里它登记的几项（只动当前用户的）、卸完还留着的 CoworkVMService（要管理员确认）。
+        这里用假的文件夹、假的注册表和假的命令，不碰真的。"""
+        cam = self.cam
+        home, j = self.tmp, os.path.join
+        local, roaming = j(home, "AppData", "Local"), j(home, "AppData", "Roaming")
+        sq, menu = j(local, "AnthropicClaude"), j(roaming, "Microsoft", "Windows", "Start Menu", "Programs")
+        target = "C:\\Users\\me\\AppData\\Local\\AnthropicClaude\\claude.exe"
+        mine = [j(home, "Desktop", "Claude.lnk"), j(menu, "Claude.lnk"), j(menu, "Startup", "Claude.lnk")]
+        other = j(menu, "Anthropic", "Claude.lnk")  # 自己建的：指向网页
+        for x, body in zip(mine, (b"L\x00" + target.encode("utf-16-le"), b"L\x00" + target.encode("ascii"), b"L\x00" + target.upper().encode("utf-16-le"))):
+            os.makedirs(os.path.dirname(x), exist_ok=True)
+            with open(x, "wb") as f:
+                f.write(body)
+        os.makedirs(os.path.dirname(other))
+        with open(other, "wb") as f:
+            f.write(b"L\x00" + "https://claude.ai".encode("utf-16-le"))
+        write(j(sq, "Update.exe"), "exe")
+        write(j(roaming, "Claude", "config.json"), "{}")
+        write(j(local, "Claude", "state.json"), "{}")
+        self.assertTrue(cam.lnk_points_to_claude(mine[0]) and cam.lnk_points_to_claude(mine[1]) and not cam.lnk_points_to_claude(other))
+        self.assertFalse(cam.lnk_points_to_claude(j(home, "nowhere.lnk")))
+        reg = [{"key": "HKCU\\Software\\Classes\\claude", "what": "claude:// 链接的关联"},
+               {"key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "value": "com.squirrel.AnthropicClaude.claude", "what": "开机启动"}]
+        state, calls, admin = {"reg": list(reg), "svc": True}, [], []
+
+        def fake_reg(*args):
+            calls.append(list(args))
+            state["reg"] = [it for it in state["reg"] if not (it["key"] == args[1] and (it.get("value") is None or it.get("value") in args))]
+            return 0, ""
+
+        def fake_admin(ops, workdir):
+            admin.append(ops)
+            self.assertTrue(os.path.isdir(workdir))
+            state["svc"] = False
+            return [None]
+
+        def fake_run(cmd, **kw):
+            calls.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        fakes = {"IS_WIN": True, "IS_MAC": False, "desktop_appx_packages": lambda: [], "_quit_claude_desktop": lambda: None, "_desktop_pids": lambda: [],
+                 "_desktop_candidates": lambda: [j(sq, "claude.exe")], "keychain_has": lambda service: False,
+                 "win_claude_registry": lambda owner: list(state["reg"]) if owner == "desktop" else [], "_reg_exe": fake_reg,
+                 "win_service_exists": lambda name: state["svc"], "admin_ops_run": fake_admin}
+        store = cam.Store()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, {"LOCALAPPDATA": local, "APPDATA": roaming}))
+            os.environ.pop("CAM_CLAUDE_DESKTOP_DATA", None)
+            for k, v in fakes.items():
+                stack.enter_context(mock.patch.object(cam, k, v))
+            stack.enter_context(mock.patch.object(cam.subprocess, "run", fake_run))
+            if os.name != "nt":  # 别的系统上装成 Windows 跑：文件锁用的 msvcrt 给一个什么都不做的
+                stack.enter_context(mock.patch.object(cam, "msvcrt", types.SimpleNamespace(
+                    locking=lambda *a: None, LK_NBLCK=2, LK_LOCK=1, LK_UNLCK=0), create=True))
+            v = cam.desktop_uninstall_view(store)
+            self.assertEqual(sorted(v["junk"]), sorted(cam.short_path(x) for x in mine))
+            self.assertEqual(sorted(v["data"]), sorted(cam.short_path(x) for x in (j(roaming, "Claude"), j(local, "Claude"))))
+            self.assertEqual(v["registry"], ["HKCU\\Software\\Classes\\claude",
+                                             "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run 里的 com.squirrel.AnthropicClaude.claude"])
+            self.assertEqual(v["service"], "CoworkVMService")
+            r = cam.desktop_uninstall(store)
+            self.assertEqual((r["failed"], r["manual"]), ([], []), r)
+            self.assertEqual([x for x in mine + [sq, j(roaming, "Claude"), j(local, "Claude")] if os.path.lexists(x)], [])
+            self.assertTrue(os.path.isfile(other))
+            self.assertIn(["delete", "HKCU\\Software\\Classes\\claude", "/f"], calls)
+            self.assertIn(["delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "com.squirrel.AnthropicClaude.claude", "/f"], calls)
+            self.assertEqual(admin, [[{"op": "svc_del", "name": "CoworkVMService"}]])
+            self.assertTrue(any("CoworkVMService" in x for x in r["done"]) and any("注册表" in x for x in r["done"]), r["done"])
+            # 管理员那一步没给权限：照实说，告诉人怎么自己删
+            write(j(roaming, "Claude", "config.json"), "{}")
+            state["svc"] = True
+            with mock.patch.object(cam, "admin_ops_run", lambda ops, workdir: ["没给管理员权限（Windows 弹窗里点了“否”）"]), \
+                    mock.patch.object(cam, "_desktop_candidates", lambda: []):
+                r = cam.desktop_uninstall(store)
+            self.assertTrue(any("sc.exe delete CoworkVMService" in x and "没给管理员权限" in x for x in r["manual"]), r)
+        # 管理员那一步只认这一个服务名；不是当前用户的注册表项不删
+        self.assertEqual(cam._admin_do([{"op": "svc_del", "name": "Spooler"}], self.tmp), ["不是 cam 会动的服务，没动"])
+        with mock.patch.object(cam, "_reg_exe", fake_reg):
+            done, failed = cam.win_registry_delete([{"key": "HKLM\\Software\\Classes\\claude", "what": "x"}, {"key": "HKCU\\Environment", "what": "x"}])
+        self.assertEqual((done, len(failed)), ([], 2))
+
+    @unittest.skipIf(os.name == "nt", "假的 claude 是 shell 脚本和符号链接，官方安装器的位置按 macOS / Linux 摆")
+    def test_wipe_everything_in_one_go_then_restore(self):
+        """全部清掉（cam env clean --all、面板的“全部清掉…”）：先列清单、不动手；确认后卸载 Claude Code、把配置搬进备份、清掉中转设置，
+        最后带一份残留检查。哪一步没成照实记，后面的照做；搬走的能恢复；有 claude 开着时不做；名字像但不是的不动。"""
+        cam = self.cam
+        home, j = self.tmp, os.path.join
+        share, bindir = j(home, ".local", "share", "claude"), j(home, ".local", "bin")
+        hpath = (j(home, "Applications", cam.URL_HANDLER_APP, "Contents", "Info.plist") if cam.IS_MAC
+                 else j(home, ".local", "share", "applications", cam.URL_HANDLER_DESKTOP))
+
+        def install():
+            write(j(share, "versions", "2.1.0"), "#!/bin/sh\necho '2.1.0 (Claude Code)'\n")
+            os.chmod(j(share, "versions", "2.1.0"), 0o755)
+            os.makedirs(bindir, exist_ok=True)
+            if not os.path.lexists(j(bindir, "claude")):
+                os.symlink(j(share, "versions", "2.1.0"), j(bindir, "claude"))
+            write(hpath, "handler")
+        install()
+        write(j(home, ".zshrc"), "export ANTHROPIC_BASE_URL=https://relay.example.com\n")
+        write(j(home, ".claude.json.bak-1"), "{}")
+        write(j(home, ".config", "claude-discord", "access.json"), "{}")
+        self.login("at-A1", "rt-A1", "uuid-A", "a@x.com")
+        self.assertEqual(self.run_cam("import", "--label", "A"), 0)
+        empty = j(home, "empty-bin")
+        os.makedirs(empty)
+        env = {"PATH": os.pathsep.join([empty, "/usr/bin", "/bin"]), "CAM_MANAGED_SETTINGS": "", "CAM_CLAUDE_DESKTOP_DATA": j(home, "no-desktop")}
+        fakes = {"_desktop_candidates": lambda: [], "_desktop_pids": lambda: [], "keychain_has": lambda service: False,
+                 "desktop_appx_packages": lambda: [], "win_service_exists": lambda name: False}
+        cfg, prog_bin = j(home, ".claude"), j(bindir, "claude")
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, env))
+            for k, v in fakes.items():
+                stack.enter_context(mock.patch.object(cam, k, v))
+            store = cam.Store()
+            plan = cam.env_wipe_plan(store)
+            self.assertFalse(plan["nothing"])
+            self.assertIsNone(plan["desktop"])
+            self.assertEqual([(t["kind"], t["auto"]) for t in plan["cc"]], [("原生", True)])
+            self.assertTrue(any("链接的处理程序" in x for x in plan["cc_extras"]), plan["cc_extras"])
+            self.assertTrue(any(m["path"].endswith(".claude.json.bak-1") for m in plan["purge"]["move"]))
+            self.assertTrue(any("ANTHROPIC_BASE_URL" in f["text"] for f in plan["purge"]["env"]))
+            self.assertNotIn("claude-discord", json.dumps(plan, ensure_ascii=False))
+            # 不加 --apply 只列；非交互环境不带 -y 不动手；--all 不和别的清理选项混用
+            code, out = self.run_cam_out("env", "clean", "--all")
+            self.assertEqual(code, 0, out)
+            for want in ("全部清掉", "1. Claude Code 程序", "2. Claude Code 的配置", ".claude.json.bak-1", "不动的", "没有改任何东西"):
+                self.assertIn(want, out)
+            self.assertNotEqual(self.run_cam("env", "clean", "--all", "--apply"), 0)
+            self.assertNotEqual(self.run_cam("env", "clean", "--all", "--purge"), 0)
+            self.assertTrue(os.path.isdir(cfg) and os.path.lexists(prog_bin) and os.path.isfile(hpath))
+            with mock.patch.object(cam, "running_claude_processes", lambda: [(1, "claude")]), self.assertRaises(cam.CamError):
+                cam.env_wipe(store)
+            self.assertTrue(os.path.isdir(cfg) and os.path.lexists(prog_bin))
+            # 一步没成（程序删不掉）：照实记，后面的照做，残留检查里还列着它
+            with mock.patch.object(cam, "remove_path", mock.Mock(side_effect=PermissionError(13, "Permission denied"))):
+                r = cam.env_wipe(store)
+            steps = {x["key"]: x for x in r["steps"]}
+            self.assertEqual([x["key"] for x in r["steps"]], [k for k, _ in cam.ENV_WIPE_STEPS])
+            self.assertEqual((steps["cc"]["ok"], steps["desktop"]["ok"], steps["purge"]["ok"], steps["sweep"]["ok"], steps["check"]["ok"]),
+                             (False, None, True, None, True))
+            self.assertTrue(steps["cc"]["failed"] and os.path.lexists(prog_bin) and not os.path.exists(cfg))
+            self.assertTrue(any("Claude Code 程序还在" in x["text"] for x in r["leftovers"]["cam"]), r["leftovers"]["cam"])
+            self.assertTrue(r["purge_backup"] and r["desktop_backup"] is None)
+            self.assertEqual(cam.env_purge_restore(store)["failed"], [])
+            self.assertTrue(os.path.isdir(cfg))
+            # 命令行一次做完
+            code, out = self.run_cam_out("env", "clean", "--all", "--apply", "-y")
+            self.assertEqual(code, 0, out)
+            for want in ("✓ 卸载 Claude Code", "链接的处理程序", "配置搬到了", "ANTHROPIC_BASE_URL", "还剩这些", "cam env clean --restore"):
+                self.assertIn(want, out)
+            self.assertEqual([x for x in (cfg, prog_bin, share, hpath, j(home, ".claude.json"), j(home, ".claude.json.bak-1")) if os.path.lexists(x)], [])
+            self.assertTrue(os.path.isfile(j(home, ".config", "claude-discord", "access.json")))
+            with open(j(home, ".zshrc"), encoding="utf-8") as f:
+                self.assertTrue(f.read().startswith("#"))
+            self.assertTrue(any(a["label"] == "A" for a in self.data()["accounts"]))  # 账号还在 cam 里，能切回来
+            code, out = self.run_cam_out("env", "clean", "--all")  # 清完再看：只剩不用清的
+            self.assertEqual(code, 0, out)
+            self.assertIn("不用清", out)
+            self.assertEqual(self.run_cam("env", "clean", "--restore"), 0)
+            self.assertTrue(os.path.isdir(cfg) and os.path.isfile(j(home, ".claude.json.bak-1")))
+            with open(j(home, ".zshrc"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "export ANTHROPIC_BASE_URL=https://relay.example.com\n")
+
+    def test_windows_registry_items_are_told_apart_and_only_the_users_own_are_deleted(self):
+        """Windows 注册表里 Claude 登记的几项（只看当前用户的 HKCU）：桌面版的（claude:// 关联、浏览器里登记的清单、卸载列表里它那一条、
+        开机启动的那个值）和 Claude Code 的（claude-cli:// 关联、它的浏览器集成登记的清单）分开认；名字像但不是的不算。
+        这里用假的注册表；测试里平时一律不读不删真的（CAM_TEST_REGISTRY）。"""
+        cam = self.cam
+        un, run = cam.WIN_UNINSTALL_KEY, cam.WIN_RUN_KEY
+        keys = {"Software\\Classes\\claude": [], "Software\\Classes\\claude-cli": [], "Software\\Anthropic": [],
+                "Software\\Google\\Chrome\\NativeMessagingHosts\\" + cam.DESKTOP_NATIVE_HOST: [],
+                "Software\\Microsoft\\Edge\\NativeMessagingHosts\\" + cam.CC_NATIVE_HOST: [],
+                un: [], un + "\\AnthropicClaude": [("DisplayName", "Claude"), ("Publisher", "Anthropic PBC")],
+                un + "\\ClaudeCode": [("DisplayName", "Claude Code"), ("Publisher", "Anthropic PBC")],
+                un + "\\Other": [("DisplayName", "Claude"), ("Publisher", "Someone Else")],
+                un + "\\Notes": [("DisplayName", "Claudette Notes"), ("Publisher", "Anthropic fans")],
+                run: [("com.squirrel.AnthropicClaude.claude", '"C:\\Users\\me\\AppData\\Local\\AnthropicClaude\\Update.exe" --processStart claude.exe'),
+                      ("OneDrive", '"C:\\Program Files\\OneDrive\\OneDrive.exe" /background'), ("Num", 1)]}
+
+        def subkeys(sub):
+            if sub not in keys:
+                return None
+            return sorted({k[len(sub) + 1:].split("\\")[0] for k in keys if k.startswith(sub + "\\")})
+        self.assertEqual(cam.win_claude_registry("desktop"), [])  # 测试里不读真的
+        with mock.patch.object(cam, "IS_WIN", True), mock.patch.dict(sys.modules, {"winreg": types.SimpleNamespace()}), \
+                mock.patch.object(cam, "_hkcu_subkeys", subkeys), mock.patch.object(cam, "_hkcu_values", lambda sub: list(keys.get(sub, []))), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("CAM_TEST_REGISTRY")
+            desk = cam.win_claude_registry("desktop")
+            self.assertEqual([(it["key"], it.get("value")) for it in desk],
+                             [("HKCU\\Software\\Classes\\claude", None),
+                              ("HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\" + cam.DESKTOP_NATIVE_HOST, None),
+                              ("HKCU\\" + un + "\\AnthropicClaude", None), ("HKCU\\" + run, "com.squirrel.AnthropicClaude.claude")])
+            self.assertEqual([it["key"] for it in cam.win_claude_registry("code")],
+                             ["HKCU\\Software\\Classes\\claude-cli", "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\" + cam.CC_NATIVE_HOST])
+            self.assertEqual([it["key"] for it in cam.win_claude_registry("shared")], ["HKCU\\Software\\Anthropic"])
+            calls = []
+
+            def fake_reg(*args):
+                calls.append(list(args))
+                return (1, "拒绝访问。") if "claude-cli" in args[1] else (0, "")
+            with mock.patch.object(cam, "_reg_exe", fake_reg):
+                done, failed = cam.win_registry_delete(desk + cam.win_claude_registry("code")[:1], export_dir=self.tmp)
+            self.assertEqual(len(done), 4)
+            self.assertEqual(failed, [{"path": "注册表 HKCU\\Software\\Classes\\claude-cli", "error": "删之前没能先导出一份，没删（拒绝访问。）"}])
+            self.assertEqual(calls[0], ["export", "HKCU\\Software\\Classes\\claude", os.path.join(self.tmp, "registry-0.reg"), "/y"])
+            self.assertEqual(calls[1], ["delete", "HKCU\\Software\\Classes\\claude", "/f"])
+            self.assertIn(["delete", "HKCU\\" + run, "/v", "com.squirrel.AnthropicClaude.claude", "/f"], calls)  # 开机启动只删那一个值，不导出
+            self.assertFalse(any(c[0] == "delete" and "claude-cli" in c[1] for c in calls))  # 没导出成的不删
+
+    @unittest.skipUnless(os.name == "nt", "只在 Windows 上用真的 reg.exe 跑一遍，动的是临时建的一项")
+    def test_windows_registry_delete_really_works_on_a_scratch_key(self):
+        """真的 reg.exe：在 HKCU\\Software 下面临时建一项（名字带进程号），读得出来、导出一份、整项删掉；再建一项只删其中一个值。"""
+        import winreg
+        cam = self.cam
+        sub = f"Software\\CamTest-{os.getpid()}"
+        try:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, sub + "\\Child") as k:
+                winreg.SetValueEx(k, "x", 0, winreg.REG_SZ, "1")
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, sub) as k:
+                winreg.SetValueEx(k, "keep", 0, winreg.REG_SZ, "a")
+                winreg.SetValueEx(k, "drop", 0, winreg.REG_SZ, "b")
+            self.assertEqual(cam._hkcu_subkeys(sub), ["Child"])
+            self.assertEqual(sorted(cam._hkcu_values(sub)), [("drop", "b"), ("keep", "a")])
+            self.assertIsNone(cam._hkcu_subkeys(sub + "\\Nope"))
+            with mock.patch.dict(os.environ):
+                os.environ.pop("CAM_TEST_REGISTRY")
+                done, failed = cam.win_registry_delete([{"key": "HKCU\\" + sub, "value": "drop", "what": "测试"}])
+                self.assertEqual((len(done), failed), (1, []))
+                self.assertEqual(cam._hkcu_values(sub), [("keep", "a")])
+                done, failed = cam.win_registry_delete([{"key": "HKCU\\" + sub, "what": "测试"}], export_dir=self.tmp)
+                self.assertEqual((len(done), failed), (1, []))
+            self.assertIsNone(cam._hkcu_subkeys(sub))
+            self.assertGreater(os.path.getsize(os.path.join(self.tmp, "registry-0.reg")), 0)
+        finally:
+            for x in (sub + "\\Child", sub):
+                with contextlib.suppress(OSError):
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, x)
 
     def test_appeal_draft_only_says_what_cam_knows_or_the_person_picked(self):
         """申诉怎么写（cam appeal、面板的“写申诉…”）：把 claude.ai/restricted 申诉表两格的英文写好，带中文意思。
@@ -11920,6 +12358,8 @@ class ShellScriptTest(unittest.TestCase):
                 path = os.path.join(dirpath, name)
                 with open(path, encoding="utf-8") as f:
                     for n, line in enumerate(f, 1):
+                        if line.lstrip().startswith("#"):  # 整行是注释，不会被展开
+                            continue
                         if re.search(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", line):
                             bad.append(f"{os.path.relpath(path, ROOT)}:{n}: {line.strip()}")
         self.assertEqual(bad, [], "变量名后面紧跟中文要写成 ${NAME}，不然 macOS 的 bash 3.2 报 unbound variable")

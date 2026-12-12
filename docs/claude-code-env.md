@@ -9,11 +9,13 @@
 ## 卸载
 
 ```bash
-cam env uninstall          # 卸载本机的 Claude Code：先列出每一份（官方原生 / npm / Homebrew）和怎么卸，确认后卸；配置（~/.claude）不动
+cam env uninstall          # 卸载本机的 Claude Code：先列出每一份（官方原生 / npm / pnpm / yarn / bun / Homebrew / winget）和怎么卸，确认后卸；配置（~/.claude）不动
 cam env uninstall --reinstall   # 卸完再用官方安装器装一份（不依赖 Node.js；npm、Node 出问题时用这个）
 ```
 
 - 官方安装器装的：删掉 `~/.local/bin/claude` 和 `~/.local/share/claude`（Windows 上是 `%USERPROFILE%\.local\bin\claude.exe` 和 `%USERPROFILE%\.local\share\claude`），连安装器另外留下的两个小文件夹 `~/.local/state/claude`（版本锁）、`~/.cache/claude`（下载新版本用的）一起删（官方的卸载说明没提这两个；里面有别的东西时不动）；程序已经不在了（手动删过、卸到一半）、这几个文件夹还留着的，也列出来、能卸；npm 装的：用 `npm uninstall -g --prefix <那一份的目录>` 指明是哪一份；Homebrew 装的：`brew uninstall --cask claude-code`；第三方包装和看不出怎么装的不替你卸，说在哪
+- pnpm、yarn、bun 全局装的官方包按它们各自放的位置认（pnpm 的启动脚本在 `<PNPM_HOME>/bin` 或 `<PNPM_HOME>` 下面，yarn 的在 `~/.yarn/bin`，bun 的在 `~/.bun/bin`），用它们自己的命令卸（`pnpm remove -g`、`yarn global remove`、`bun remove -g`）；装它的那个工具已经不在了就不替你卸，告诉你怎么办。Homebrew 装的按路径认是 `claude-code` 还是 `claude-code@latest`。Windows 上 winget 装的用 `winget uninstall --id Anthropic.ClaudeCode`
+- 本机一份 Claude Code 都不剩时，顺手删掉它自己登记的 `claude-cli://` 链接处理程序（Linux 是 `~/.local/share/applications/claude-code-url-handler.desktop`，macOS 是 `~/Applications/Claude Code URL Handler.app`，Windows 是注册表 `HKCU\Software\Classes\claude-cli` 和它的浏览器集成在各个浏览器下面登记的那一项）。这些程序没了就是空指的，重装后 Claude Code 会自己再登记
 - 有 `claude` 在运行时不卸（`--force` 照做）。管理面板环境页的“Claude Code 版本”卡片上也有“卸载…”“重新安装（官方）”（没装时是“安装”），点了先列出来再确认
 - 环境页最下面有“常用命令”折叠栏：cam 和 Claude Code 的安装、升级、卸载、清理命令，还有一组 Anthropic 官方的写法（不经过 cam：`curl -fsSL https://claude.ai/install.sh | bash` / Windows 的 `irm https://claude.ai/install.ps1 | iex`、npm、Homebrew、`claude update`、`claude doctor`），按这台电脑的系统给，点一下就复制
 
@@ -25,8 +27,8 @@ cam env leftovers --json   # 给脚本用（只有路径和名字）
 ```
 
 - 分三块列出来：
-  - cam 能清的，每条写着用哪条命令：还在的 Claude Code 程序（`cam env uninstall`）、配置 `~/.claude` 和 `~/.claude.json`（`cam env clean --purge --apply`）、macOS 钥匙串里的登录、还没清的中转 / API Key 设置（`cam env fix --all`）、彻底清理留下的备份（`cam env clean --drop-backups --apply`）；macOS 和 Windows 上还有 Claude 桌面版的程序和数据（`cam desktop uninstall`，见下面“卸载 Claude 桌面版”）、卸载桌面版时搬走的数据备份
-  - 要你自己删的，cam 只列出来、不动：编辑器里的 Claude Code 插件（VS Code、Cursor、Windsurf 这一类和 JetBrains 的；插件还装着的话 `~/.claude` 会被它重新建出来）、cam 卸不了的那部分 Claude 桌面版（Linux 上的、看不出怎么装的，和它别处的数据）、macOS 钥匙串里的 `Claude Safe Storage`、Windows 注册表里的 `claude://` 链接关联、Windows 服务 `CoworkVMService`（桌面版的 Cowork 功能装的，cam 不动系统服务）、一键清理不管的那些名字带 ANTHROPIC / CLAUDE 的环境变量（Windows 用户和系统的）、shell / PowerShell 配置文件里还提到 claude / anthropic 的行（别名这类）、Windows 凭据管理器里名字带 claude / anthropic 的条目、不是官方装的 claude
+  - cam 能清的，每条写着用哪条命令：还在的 Claude Code 程序（`cam env uninstall`）、配置 `~/.claude` 和 `~/.claude.json`（`cam env clean --purge --apply`）、macOS 钥匙串里的登录和用 API Key 登录时存 Key 的那一条、Claude Code 登记的 `claude-cli://` 链接处理程序、还没清的中转 / API Key 设置（`cam env fix --all`）、彻底清理留下的备份（`cam env clean --drop-backups --apply`）；macOS 和 Windows 上还有 Claude 桌面版的程序和数据（`cam desktop uninstall`，见下面“卸载 Claude 桌面版”）、卸载桌面版时搬走的数据备份；Windows 上还有注册表里 Claude 登记的几项（只看当前用户的 `HKCU`：链接关联、浏览器里登记的清单、卸载列表、开机启动）、桌面版已经不在了还留着的 `CoworkVMService` 服务
+  - 要你自己删的，cam 只列出来、不动：编辑器里的 Claude Code 插件（VS Code、Cursor、Windsurf 这一类和 JetBrains 的；插件还装着的话 `~/.claude` 会被它重新建出来）、cam 卸不了的那部分 Claude 桌面版（Linux 上的、看不出怎么装的，和它别处的数据）、macOS 钥匙串里的 `Claude Safe Storage`、Windows 注册表里 cam 认不出是谁的、名字带 Claude / Anthropic 的项、一键清理不管的那些名字带 ANTHROPIC / CLAUDE 的环境变量（Windows 用户和系统的）、shell / PowerShell 配置文件里还提到 claude / anthropic 的行（别名这类）、Windows 凭据管理器里名字带 claude / anthropic 的条目、不是官方装的 claude
   - 没查的：浏览器里 claude.ai、claude.com、anthropic.com 的网站数据（Chrome 打开 `chrome://settings/content/all`、Edge 打开 `edge://settings/content/all` 搜 claude 和 anthropic 删掉；Safari 在 设置 → 隐私 → 管理网站数据），各个项目文件夹里的 `.claude/`、`CLAUDE.md`、`.mcp.json`（写在项目里的设置，跟着项目走）
 - 只给路径和名字：配置文件里那一行写的什么、环境变量的值都不显示（里面可能有密钥）
 - cam 自己保存的账号登录（`~/.claude-accounts`）是 cam 的数据，不算残留，最后提一句有几个号；不想留某个号用 `cam rm 名字 --logout`
@@ -48,11 +50,13 @@ cam desktop uninstall --drop-backups   # 把搬走的数据备份删掉，删了
   2. 数据整个搬到 cam 的 `env-backups/<时间>-desktop/`：登录、MCP 配置 `claude_desktop_config.json`、对话缓存。macOS 是 `~/Library/Application Support/Claude`；Windows 是 `%APPDATA%\Claude`，商店版的在 `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude`
   3. 卸程序：macOS 删 `Claude.app`（先把它整个改个名字再删：改不动就原样不动，不会删到一半留下半个打不开的程序；改成了但有文件删不掉，会写出剩在哪）；Windows 上老的安装器装的（`%LOCALAPPDATA%\AnthropicClaude`）跑它自己的 `Update.exe --uninstall -s`，商店包用 `Remove-AppxPackage`（只卸当前用户的这一份）；看不出怎么装的不替你卸，告诉你到“设置 → 应用”里卸
   4. 程序没卸成：把第 2 步搬走的数据放回原处，桌面版还能照常用，并写明没成的原因
-  5. 卸成了：macOS 上再删缓存、日志、偏好设置（`~/Library/Caches`、`Logs`、`Preferences` 里它的那几样，能再生）
+  5. 卸成了：再删能再生的零碎。macOS 上是缓存、日志、偏好设置、Cookies、崩溃报告（`~/Library` 下面 `Caches`、`Logs`、`Preferences`、`HTTPStorages`、`Cookies`、`Saved Application State`、`Logs/DiagnosticReports` 里它的那几样）、开机启动项（`~/Library/LaunchAgents` 里它的 plist，删之前先让它停下）、它在各个浏览器里登记的清单（`NativeMessagingHosts/com.anthropic.claude_browser_extension.json`）；Windows 上是安装器留在桌面、开始菜单、“启动”文件夹的 `Claude.lnk`（只删确实指向 `AnthropicClaude` 的，自己建的同名快捷方式不动）
+  6. 程序都卸掉了（Windows）：注册表里它登记的几项也删掉，只动当前用户的（`HKCU`）：`claude://` 链接关联、各个浏览器下面登记的清单、卸载列表里它那一条、开机启动里指向它的那个值；企业策略那一支（`Policies`）不动。Cowork 功能装的 `CoworkVMService` 服务卸完还在的话也删掉（它留着可能让桌面版重装失败）：要管理员权限，会弹一次“是否允许此应用对你的设备进行更改”，点了“否”就不删，告诉你怎么自己删
+  - 数据除了第 2 步那几处，Windows 上的 `%LOCALAPPDATA%\Claude`、macOS 上按程序标识放的 `~/Library/Application Support/com.anthropic.claudefordesktop` 和 `~/Library/WebKit/com.anthropic.claudefordesktop` 也整个搬进备份（里面是什么说不准，搬走不删，能搬回来）
 - 不动的：
   - cam 给各账号单独开的桌面版配置（`~/.claude-accounts/desktop-profiles`），是 cam 的数据，重装桌面版后还能接着用
   - macOS 钥匙串里的 `Claude Safe Storage`（桌面版给登录加密用的钥匙，cam 里各账号的桌面版登录可能靠它解密）。要连它一起删加 `--keychain`（面板的确认框里有一个勾），删了那些号可能要重新登录
-  - Windows 的系统服务和注册表：还在的话残留检查会列出来
+  - 注册表里所有用户共用的那部分（`HKLM`）、企业策略（`Policies`）、所有用户共用的快捷方式：cam 只动当前用户自己的
   - Claude Code 命令行和 `~/.claude`；账号和聊天记录（在 Anthropic 的服务器上）
 - cam 里用默认数据目录的桌面版账号：数据搬走后这个号还在 cam 里，但要重新登录（清单里会写是哪个号）
 - 卸完 cam 里不再有“桌面版正在用的号”，所以原来那个号也能移除了
@@ -76,13 +80,17 @@ cam env clean                      # 预演：列出将删除的缓存和大小�
 cam env clean --apply              # 删除可以重新生成的缓存（cache、statsig、shell-snapshots、debug 等）
 cam env clean --logout --apply     # 同时退出 Claude Code 登录
 cam env clean --purge --apply      # 把整个 Claude Code 配置移到备份目录，相当于全新安装
+cam env clean --all                # 全部清掉（卸载 Claude Code + 卸载桌面版 + 彻底清理）要动什么：只列，不改任何东西
+cam env clean --all --apply        # 确认后一次做完，最后列出还剩什么
 ```
 
 - 默认只删一份固定名单里的缓存。会话记录（`projects/`）、`settings.json`、`CLAUDE.md`、commands / agents / skills / plugins、`~/.claude.json` 里的项目配置、cam 自己的数据目录都不动
 - `--logout` 退出前先把当前账号的最新凭据存进 cam，之后 `cam switch` 能切回来；退出前的登录状态另外备份在 `backups/`
-- `--purge` 不删除，而是把 `~/.claude/`、`~/.claude.json`、老版本留在它旁边的 `.claude.json.backup`、系统缓存目录里的 `claude-cli-nodejs`（MCP 服务器的日志这类；Windows 在 `AppData\Local` 下面）（macOS 还有钥匙串里的登录）整个移到 `~/.claude-accounts/env-backups/<时间>-purge/`。要么整个搬走、要么一点不动：先改名（失败隔一秒再试几次），Windows 上目录里有文件开着改不了名时，先完整复制一份再删原来的（git 的只读文件去掉只读再删）；删到一半碰到真被锁住的文件（Claude 桌面版、编辑器插件、杀毒软件开着），就把删掉的补回去、原样恢复，告诉你是哪个文件，要恢复运行 `cam env clean --restore`（现在那份改名留着，加 `.before-restore-时间`；挪不开时把备份复制回去，不删东西）。这一步会带走会话记录和设置，所以会再确认一次（`-y` 跳过）
+- `--all` 是“全部清掉”：想连程序一起卸干净再重装时用，不用分三处点。按顺序做 `cam env uninstall`（卸载每一份 Claude Code）、`cam desktop uninstall`（卸载桌面版，数据搬到备份）、`--purge`（当前登录先存进 cam，配置搬到备份，别处的中转设置清掉）、收尾（Windows 上两样程序都不在了，注册表里说不准是谁的 `HKCU\Software\Anthropic` 导出一份再删），最后自动跑一遍残留检查，把还剩的、要你自己处理的列出来。每一步用的就是各自那条命令的做法：哪一步没成照实写，后面的照做；搬走的配置和桌面版数据都能放回去（`cam env clean --restore`、`cam desktop uninstall --undo`）。有 `claude` 开着时不做。不动的：cam 自己的数据（各账号的登录都在，重装后 `cam switch` 就能切回来）、各个项目文件夹里的 `.claude/`、编辑器里的 Claude Code 插件、浏览器里的网站数据（后两样会在最后列出来）。面板上在“彻底清理…”的确认框里：“全部清掉（连程序一起卸）…”，点了先给清单，确认了才动，做的时候有进度卡
+- `--purge` 不删除，而是把 `~/.claude/`、`~/.claude.json`、它旁边的 `.claude.json.backup`、`.claude.json.bak-…`、`.claude.json.corrupted…`（Claude Code 自己留的备份、读坏时改名留下的那份）、老版本和别的装法用过的 `~/.config/claude`、`~/.config/claude-code`、`~/.cache/claude-code`（名字写死，`~/.config` 下面别的 `claude-xxx` 不碰）、Claude Code 的浏览器集成在各个浏览器里登记的清单（`NativeMessagingHosts/com.anthropic.claude_code_browser_extension.json`）、系统缓存目录里的 `claude-cli-nodejs`（MCP 服务器的日志这类；Windows 在 `AppData\Local` 下面）（macOS 还有钥匙串里的登录，和用 API Key 登录时存 Key 的那一条“Claude Code”：内容先存进备份，恢复时放回去；读不出来就不删）整个移到 `~/.claude-accounts/env-backups/<时间>-purge/`。要么整个搬走、要么一点不动：先改名（失败隔一秒再试几次），Windows 上目录里有文件开着改不了名时，先完整复制一份再删原来的（git 的只读文件去掉只读再删）；删到一半碰到真被锁住的文件（Claude 桌面版、编辑器插件、杀毒软件开着），就把删掉的补回去、原样恢复，告诉你是哪个文件，要恢复运行 `cam env clean --restore`（现在那份改名留着，加 `.before-restore-时间`；挪不开时把备份复制回去，不删东西）。这一步会带走会话记录和设置，所以会再确认一次（`-y` 跳过）
 - 搬完配置，`--purge` 接着把别处还留着的中转设置也清掉，和 `cam env fix --all` 一样（环境变量、shell / PowerShell 配置文件、托管设置，包括一键清理默认不动的那几项；Windows 上要管理员权限的几项弹一次确认），先列出来再确认，改之前都备份；`--restore` 时一起改回去
 - 有 `claude` 正在运行时拒绝执行，先退出它们，或加 `--force`
+- 没装 cam 的电脑：仓库的 `extras/cleanup/` 里有两个不依赖 cam 的清理脚本（macOS 一个、Windows 一个），拷过去就能用，用法见那个文件夹里的 `README.md`
 
 ## 一键清理：第三方中转、API Key 这类设置（cam env fix）
 

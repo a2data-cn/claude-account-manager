@@ -5,6 +5,7 @@
 - 脚本版 `scripts/cam.py`：只用 Python 3.8+ 标准库，命令行 `cam`，`cam serve` 提供网页面板 `web/panel.html`
 - 桌面版 `desktop/`：Tauri + React，核心逻辑在 `desktop/src-tauri/engine`（Rust，和 cam.py 对应），内置同一个网页面板
 - macOS 菜单栏插件 `extras/swiftbar/`
+- 独立清理脚本 `extras/cleanup/`：给没装 cam 的电脑用，不依赖 cam，没有自动测试。Windows 那个是 GBK 编码、CRLF 换行，改的时候不要转成 UTF-8
 - 数据都在 `~/.claude-accounts/`（`CAM_HOME` 可改），格式和流程见 `docs/DESIGN.md`，用户说明见 `README.md`（三步上手和文档目录）和 `docs/` 下各份（`commands.md` 是命令速查）
 
 ## 在新电脑上装

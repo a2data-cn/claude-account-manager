@@ -476,6 +476,10 @@ details.src[open] summary::before { content: "▾"; }
 .ecard .purge-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-right: auto; }  /* 彻底清理、恢复：放左边，和“确认清理”分开 */
 .ecard .purge-box { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--hot); border-radius: var(--radius); background: color-mix(in srgb, var(--hot) 6%, transparent); }
 .ecard .purge-box h4 { margin: 0 0 6px; color: var(--hot); }
+.wipe-plan { max-height: 52vh; overflow: auto; text-align: left; font-size: 13px; }
+.wipe-plan p { margin: 8px 0 4px; }
+.wipe-plan ul { margin: 0 0 8px; padding-left: 18px; }
+.wipe-plan li { margin: 3px 0; overflow-wrap: anywhere; }
 .ecard .purge-box p, .ecard .purge-box ul { margin: 6px 0; font-size: 13px; }
 /* 还有 claude 开着，按钮点不了：在按钮正上方写明原因、是哪几个、怎么办 */
 .ecard .purge-run { margin: 10px 0 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--warn-soft); }
@@ -2080,6 +2084,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   let envFix = null, envFixRes = null, envFixBusy = false, envFixAvail = false, envFixAll = false;
   // 彻底清理（同 cam env clean --purge）：整个 Claude Code 配置移进备份目录，相当于重装；能恢复。放在一键清理卡片里，要再确认一次
   let purge = null, purgeAsk = false, purgeBusy = false, purgeRes = null;
+  let wipeRes = null;  // “全部清掉”做完的结果（POST /api/env-wipe）：每一步成没成、还剩什么
   // 备份怎么处理（确认框里的两个勾选，默认都不勾）：purgeDrop 同时删掉以前留下的备份；purgeNoBackup 这次的也不留。删了恢复不了
   let purgeDrop = false, purgeNoBackup = false;
   // 有 claude 还开着（或者没查出来）时“确认彻底清理”点不了：写清楚是哪几个，隔几秒自己重新查；purgeForce：没查出来、人说已经都退了
@@ -2134,6 +2139,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     : envChecks ? `<div class="cards check-groups">${renderChecks(envChecks)}</div>` : "");
   // 一键清理的卡：能一键改的、官方支持的用法（勾上才改）、要自己处理的；改完换成结果
   function envFixHtml() {
+    if (wipeRes) return wipeHtml();
     if (!envFix && !envFixRes) return purgeRes ? `<div class="cards check-groups"><div class="panel ecard wide"><h3>彻底清理</h3>${purgeHtml()}
       <div class="sec-acts">${purgeRes.backup && !purgeRes.restored ? `<button class="btn quiet" data-act="purge-restore"${purgeBusy ? " disabled" : ""} title="把刚才移走的配置放回去；清理后新生成的那份改名留着">${purgeDoing === "restore" ? "正在恢复…" : "恢复彻底清理前的样子"}</button>` : ""}${leftBtn("残留检查")}<button class="btn quiet" data-act="purge-done"${purgeBusy ? " disabled" : ""}>收起</button></div></div></div>` : "";
     const rows = (xs) => `<ul class="checks">${xs.map((f) => `<li class="${esc(f.level)}"><span class="mark">${CHECK_MARK[f.level] || "说明"}</span><span class="v">${esc(mail(f.text))}${f.admin ? ` <span class="chip" title="Windows 会弹窗要管理员确认，点“是”">要管理员确认</span>` : ""}${f.advice ? `<span class="advice">→ ${esc(f.advice)}</span>` : ""}</span></li>`).join("")}</ul>`;
@@ -2301,9 +2307,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     finally { ccVerBusy = false; render(); }
   }
   async function askCcUninstall(reinstall) {
-    let t = [];
-    try { t = (await api("GET", "/api/claude-uninstall")).targets || []; } catch (err) { toast(err.message, true); return; }
-    const lines = t.map((x) => `· ${x.path}（${x.kind}）\n   ${x.auto ? "→ " : "→ 不替你卸："}${x.how}`).join("\n");
+    let t = [], extras = [];
+    try { const v = await api("GET", "/api/claude-uninstall"); t = v.targets || []; extras = v.extras || []; } catch (err) { toast(err.message, true); return; }
+    const lines = t.map((x) => `· ${x.path}（${x.kind}）\n   ${x.auto ? "→ " : "→ 不替你卸："}${x.how}`).join("\n")
+      + (extras.length && !reinstall ? "\n\n卸完一份都不剩的话，顺手删掉：\n" + extras.map((x) => "· " + x).join("\n") : "");
     const ok = await askConfirm({ title: reinstall ? "重新安装 Claude Code" : "卸载 Claude Code", ok: reinstall ? "卸载并重新安装" : "卸载", danger: true,
       body: `${lines || "没找到 Claude Code"}\n\n配置（~/.claude：会话记录、设置、登录）不动。先退出所有 claude。`
         + (reinstall ? "\n卸完会用官方安装器装一份（不依赖 Node.js），要一两分钟。" : "") });
@@ -2365,9 +2372,68 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <label class="fix-all"><input type="checkbox" data-act="purge-nobackup"${purgeNoBackup ? " checked" : ""}${dis}> 这次也不留备份：清掉的配置直接删除，恢复不了</label>`;
     return `<div class="purge-box"><h4>彻底清理（相当于重装 Claude Code）</h4>
       <p>${purgeNoBackup ? "会把下面这些整个<b>删除，不留备份，恢复不了</b>：" : "会把下面这些整个移到 cam 的备份目录（不删，能恢复）："}</p>
-      <ul>${purge.move.map((m) => `<li>${esc(m.path)}（${esc(sizeText(m.size))}）</li>`).join("")}${purge.keychain ? "<li>钥匙串里的 Claude Code 登录</li>" : ""}</ul>
+      <ul>${purge.move.map((m) => `<li>${esc(m.path)}（${esc(sizeText(m.size))}）</li>`).join("")}${purge.keychain ? "<li>钥匙串里的 Claude Code 登录</li>" : ""}${purge.keychain_key ? "<li>钥匙串里用 API Key 登录时存的那一条（内容先存进备份）</li>" : ""}</ul>
       <p>包括会话记录、设置、CLAUDE.md、插件、MCP 配置。当前登录会先存进 cam，之后在这里点“切换到这个账号”或者运行 claude 重新登录就行。</p>${envs}${backups}${run}
-      <div class="sec-acts"><button class="btn quiet" data-act="purge-cancel"${dis}>取消</button><button class="btn danger-fill" data-act="purge-go"${dis || (blocked ? ` disabled title="还有 claude 开着（或者没查出来）：看上面那一段"` : "")}>${purgeDoing === "purge" ? "正在搬…" : "确认彻底清理"}</button></div></div>`;
+      <div class="sec-acts"><button class="btn quiet" data-act="purge-cancel"${dis}>取消</button><button class="btn danger-fill" data-act="purge-go"${dis || (blocked ? ` disabled title="还有 claude 开着（或者没查出来）：看上面那一段"` : "")}>${purgeDoing === "purge" ? "正在搬…" : "确认彻底清理"}</button></div>
+      <p class="hint">想连程序一起卸干净再重装：“全部清掉”先卸载 Claude Code 和 Claude 桌面版（桌面版的数据搬到备份），再做上面这些，最后列出还剩什么。点了先给你看清单，确认了才动。</p>
+      <div class="sec-acts"><button class="btn quiet danger" data-act="wipe-go"${dis || (blocked ? ` disabled title="还有 claude 开着（或者没查出来）：看上面那一段"` : "")}>${purgeDoing === "wipe" ? "正在清…" : purgeDoing === "wipe-plan" ? "正在查要动什么…" : "全部清掉（连程序一起卸）…"}</button></div></div>`;
+  }
+  // “全部清掉”（GET / POST /api/env-wipe，只有脚本版有）：卸载 Claude Code、卸载桌面版、彻底清理、收尾，最后跑一遍残留检查。
+  // 点了先查要动什么、列给人看；确认了才动，做的时候用一键清理那张进度卡；做完列出每一步的结果和还剩什么
+  async function confirmWipe() {
+    if (purgeBusy) return;
+    let p;
+    purgeBusy = true; purgeDoing = "wipe-plan"; render();
+    try { p = await api("GET", "/api/env-wipe"); } catch (err) { toast(err.message, true); return; } finally { purgeBusy = false; purgeDoing = ""; render(); }
+    if (p.nothing) { toast("这台电脑上没有 Claude Code、Claude 桌面版，也没有它们的配置：不用清"); return; }
+    const ul = (xs) => xs.length ? `<ul>${xs.map((t) => `<li>${t}</li>`).join("")}</ul>` : "";
+    const d = p.desktop, pu = p.purge || {}, parts = [];
+    if ((p.cc || []).length || (p.cc_extras || []).length) parts.push(`<p><b>卸载 Claude Code</b></p>` + ul([
+      ...p.cc.map((t) => `${esc(t.path)}（${esc(t.kind)}）<br>${t.auto ? "→ " : "→ 不替你卸："}${esc(t.how)}`), ...p.cc_extras.map((t) => esc(t) + "：顺手删掉")]));
+    if (d) parts.push(`<p><b>卸载 Claude 桌面版</b></p>` + ul([
+      ...d.program.map((t) => `${esc(t.path)}（${esc(t.kind)}）<br>${t.auto ? "→ " : "→ 不替你卸："}${esc(t.how)}`),
+      ...d.data.map((x) => `${esc(x)}：数据，整个搬到备份，能搬回来`),
+      ...(d.junk.length ? [`缓存、日志、快捷方式这类 ${d.junk.length} 处：直接删（能再生）`] : []),
+      ...(d.registry || []).map((x) => `注册表 ${esc(x)}：删掉`),
+      ...(d.service ? [`Windows 服务 ${esc(d.service)}：卸完还在的话删掉（会弹一次管理员确认）`] : [])]));
+    const cfg = [...(pu.move || []).map((m) => `${esc(m.path)}${m.size ? `（${esc(m.size)}）` : ""}`), ...(pu.keychain ? ["钥匙串里的 Claude Code 登录"] : []),
+      ...(pu.keychain_key ? ["钥匙串里用 API Key 登录时存的那一条"] : []),
+      ...(pu.env || []).map((f) => esc(mail(f.text)) + (f.admin ? "（要管理员确认）" : "")), ...(p.registry || []).map((x) => `注册表 ${esc(x)}：导出一份再删`)];
+    if (cfg.length) parts.push(`<p><b>Claude Code 的配置搬到备份（能恢复），别处的中转设置清掉</b></p>` + ul(cfg));
+    parts.push(`<p><b>不动的</b></p>` + ul((p.keeps || []).map(esc)));
+    const ok = await askConfirm({ title: "全部清掉（卸载程序 + 清配置）", ok: "全部清掉", danger: true, html: true,
+      body: `<div class="wipe-plan"><p>当前登录会先存进 cam，清完重装后点一个号“切换到这个账号”就能接着用。</p>${parts.join("")}</div>` });
+    if (ok) runWipe();
+  }
+  async function runWipe() {
+    if (purgeBusy) return;
+    purgeBusy = true; purgeDoing = "wipe"; clearTimeout(purgeTimer); clearTimeout(purgeRunTimer);
+    const run = fixProgStart("全部清掉", "result");
+    render();
+    let ok = false;
+    try {
+      wipeRes = await api("POST", withRun("/api/env-wipe", run), { confirm: "全部清掉", force: purgeForce }, 0);
+      ok = true;
+      purgeAsk = false; purgeRes = null;
+      const bad = (wipeRes.steps || []).some((x) => x.ok === false);
+      toast(bad ? "清完了，有几项没做成（见下面）" : "已全部清掉", bad);
+      envFix = null; envFixRes = null; checkup = null; leftovers = null;
+      load(); loadCcVer(true);
+    } catch (err) { toast(err.message, true); }
+    finally { await progStop(run, true); purgeBusy = false; purgeDoing = ""; render(); }
+    if (!ok) { purgeRunPoll = 0; recheckRunning(false); }
+  }
+  function wipeHtml() {
+    const r = wipeRes, steps = (r.steps || []).filter((x) => x.key !== "check");
+    const row = (x) => `<li class="${x.ok == null ? "info" : x.ok ? "ok" : "bad"}"><span class="mark">${x.ok == null ? "不用做" : x.ok ? "做完了" : "没做成"}</span><span class="v">${esc(x.title)}${
+      [...x.done.map((t) => "✓ " + t), ...x.failed.map((f) => `✗ ${f.path}：${f.error}`), ...x.manual.map((t) => "要你自己做：" + t)].map((t) => `<span class="advice">${esc(t)}</span>`).join("")}</span></li>`;
+    const left = r.leftovers ? [...(r.leftovers.cam || []), ...(r.leftovers.manual || [])] : null;
+    const rest = left == null ? `<p class="hint">还剩什么这次没查成：点“残留检查”再查一次。</p>`
+      : left.length ? `<h4>还剩这些</h4><ul class="checks">${left.map((x) => `<li class="warn"><span class="mark">${CHECK_MARK.warn}</span><span class="v">${esc(mail(x.text))}<span class="advice">→ ${esc(x.advice)}</span></span></li>`).join("")}</ul>`
+      : `<p>和 Claude 有关的都清掉了。</p>`;
+    return `<div class="cards check-groups"><div class="panel ecard wide"><h3>全部清掉</h3><ul class="checks">${steps.map(row).join("")}</ul>${rest}
+      <p class="hint">要装回来：在“Claude Code 版本”卡片上点安装，装好后点一个号“切换到这个账号”。${r.purge_backup ? `配置的备份在 ${esc(r.purge_backup)}。` : ""}${r.desktop_backup ? `桌面版数据的备份在 ${esc(r.desktop_backup)}（要用回去：这张卡片上的“搬回桌面版数据…”）。` : ""}</p>
+      <div class="sec-acts">${r.purge_backup ? `<button class="btn quiet" data-act="purge-restore"${purgeBusy ? " disabled" : ""} title="把刚才移走的配置放回去；清理后新生成的那份改名留着">${purgeDoing === "restore" ? "正在恢复…" : "恢复彻底清理前的样子"}</button>` : ""}${leftBtn("残留检查")}<button class="btn quiet" data-act="wipe-done"${purgeBusy ? " disabled" : ""}>收起</button></div></div></div>`;
   }
   // 还开着的一个 claude 写成一句：项目（目录）· 从哪个程序里开的 · 多久前开的 · pid；项目看不出来时写它的程序路径
   const procText = (p) => {
@@ -2470,7 +2536,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     try {
       purgeRes = await api("POST", withRun("/api/env-purge", run), body, 0);
       ok = true;
-      purgeAsk = false;
+      purgeAsk = false; wipeRes = null;
       toast((body.restore ? "已恢复彻底清理前的样子" : "已彻底清理") + ((purgeRes.failed || []).length ? `，有 ${purgeRes.failed.length} 项没做成（见下面）` : ""), !!(purgeRes.failed || []).length);
       envFix = null; checkup = null; leftovers = null;
       load();
@@ -2480,7 +2546,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   }
   async function loadEnvFix() {
     if (envFixBusy) return;
-    envFixBusy = true; envFixRes = null; envFixAll = false; purgeAsk = false; purgeRes = null;
+    envFixBusy = true; envFixRes = null; envFixAll = false; purgeAsk = false; purgeRes = null; wipeRes = null;
     const run = fixProgStart("一键清理 · 查清单");
     render();
     let ok = false;
@@ -4317,6 +4383,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
         ${p.data.length && p.default_accounts.length ? li("drop", `cam 里的桌面版账号“${p.default_accounts.join("、")}”用的就是这份数据：搬走后这个号还在 cam 里，但要重新登录`) : ""}
         ${p.junk.length ? li("drop", `缓存、日志、偏好设置直接删（能再生）：${p.junk.join("、")}`) : ""}`}
         ${p.keychain ? li(deskOpt.kc ? "drop" : "keep", deskOpt.kc ? "删掉钥匙串里的“Claude Safe Storage”：cam 里各账号的桌面版登录可能要重新登录" : "不动：钥匙串里的“Claude Safe Storage”（桌面版给登录加密用的钥匙），cam 里各账号的桌面版登录可能靠它解密") : ""}
+        ${(p.registry || []).length ? li("drop", `程序卸掉以后，注册表里它登记的这几项删掉（链接关联、开机启动这类，重装会自己再登记）：${p.registry.join("、")}`) : ""}
+        ${p.service ? li("drop", `程序卸掉以后 Windows 服务 ${p.service} 还在的话删掉（它留着可能让桌面版重装失败）：会弹一次“是否允许此应用对你的设备进行更改”，点“是”`) : ""}
         ${manual.map((t) => li("keep", `cam 不替你卸：${t.path}（${t.kind}）。${t.how}`)).join("")}
         ${p.keeps.map((t) => li("keep", `不动：${t}`)).join("")}
       </ul>
@@ -4643,10 +4711,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const re = e.target.closest("[data-act=recheck]");
     if (re) { runEnvCheck(); return; }
     if (e.target.closest("[data-act=checkup]")) { runCheckup(); return; }
-    if (e.target.closest("[data-act=env-fold]")) { envChecks = null; checkup = null; envProgKept = null; envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; leftovers = null; render(); return; }
+    if (e.target.closest("[data-act=env-fold]")) { envChecks = null; checkup = null; envProgKept = null; envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; wipeRes = null; leftovers = null; render(); return; }
     if (e.target.closest("[data-act=hist-clean]")) { cleanHistory(); return; }
     if (e.target.closest("[data-act=env-fix]")) { loadEnvFix(); return; }
-    if (e.target.closest("[data-act=env-fix-close]")) { envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; render(); return; }
+    if (e.target.closest("[data-act=env-fix-close]")) { envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; wipeRes = null; render(); return; }
     if (e.target.closest("[data-act=env-fix-left-close]")) { leftovers = null; render(); return; }
     if (e.target.closest("[data-act=desk-un]")) { openDesk(); return; }
     if (e.target.closest("[data-act=desk-undo]")) { deskBackup("undo"); return; }
@@ -4667,6 +4735,8 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     if (e.target.closest("[data-act=purge-drop-only]")) { dropPurgeBackups(); return; }
     if (e.target.closest("[data-act=purge-restore]")) { runPurge({ restore: true }); return; }
     if (e.target.closest("[data-act=purge-done]")) { purgeRes = null; render(); return; }
+    if (e.target.closest("[data-act=wipe-go]")) { confirmWipe(); return; }
+    if (e.target.closest("[data-act=wipe-done]")) { wipeRes = null; render(); return; }
     if (e.target.closest("[data-act=cc-recheck]")) { loadCcVer(true); return; }
     const ap = e.target.closest("[data-act=appeal]");
     if (ap) { const a = state.accounts.find((x) => x.id === ap.dataset.id); if (a) openAppeal(a); return; }

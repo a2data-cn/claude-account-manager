@@ -345,6 +345,7 @@ NO_WINDOW = {"creationflags": 0x08000000} if IS_WIN else {}  # CREATE_NO_WINDOW
 BG_FLAGS = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
 
 KEYCHAIN_SERVICE = "Claude Code-credentials"
+KEYCHAIN_API_KEY = "Claude Code"  # 钥匙串里另一条：用 API Key（Console 账号）登录时 Claude Code 把 Key 存在这
 OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 API_BASE = os.environ.get("CAM_API_BASE", "https://api.anthropic.com")
 TOKEN_URLS = [u for u in os.environ.get(
@@ -705,11 +706,28 @@ def keychain_exists():
     return r.returncode == 0
 
 
+def keychain_read_raw(service):
+    """钥匙串里这一条的内容，原样的字符串（不当 JSON 解）；没有、被拒绝、超时都是 None。"""
+    for by_user in (["-a", getpass.getuser()], []):
+        try:
+            r = subprocess.run(["security", "find-generic-password", "-s", service, *by_user, "-w"],
+                               capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if r.returncode == 0:
+            return r.stdout.rstrip("\n") or None
+    return None
+
+
 def keychain_write(obj):
-    payload = json.dumps(obj, separators=(",", ":")).encode().hex()
+    keychain_write_raw(KEYCHAIN_SERVICE, json.dumps(obj, separators=(",", ":")))
+
+
+def keychain_write_raw(service, value):
+    payload = value.encode().hex()
     user = getpass.getuser().replace('"', '')
     # 通过 stdin 交互模式写入，密钥不会出现在进程参数里
-    cmd = f'add-generic-password -U -a "{user}" -s "{KEYCHAIN_SERVICE}" -X {payload}\n'
+    cmd = f'add-generic-password -U -a "{user}" -s "{service}" -X {payload}\n'
     try:
         r = subprocess.run(["security", "-i"], input=cmd, capture_output=True, text=True, timeout=15)
     except subprocess.TimeoutExpired:
@@ -7111,7 +7129,8 @@ def make_handler(store, token):
                     return self._send(200, claude_update_run(store, when_closed=b.get("when_closed") is True, cancel=b.get("cancel") is True))
                 if method == "GET" and parts == ["claude-uninstall"]:  # 卸载前给人看的：每一份在哪、怎么卸
                     return self._send(200, {"targets": [{k: (short_path(v) if k == "path" else v) for k, v in t.items() if k in ("path", "kind", "how", "auto")}
-                                                        for t in uninstall_targets()]})
+                                                        for t in uninstall_targets()],
+                                            "extras": uninstall_extras_text(uninstall_extras())})
                 if method == "POST" and parts == ["claude-uninstall"]:  # {"reinstall"?}：卸载（配置不动），reinstall 时卸完用官方安装器装一份
                     b = self._body()
                     res = env_uninstall()
@@ -7135,6 +7154,22 @@ def make_handler(store, token):
                     if b.get("drop_backups") is True:
                         return self._send(200, desktop_uninstall_drop_backups(store))
                     return self._send(200, desktop_uninstall(store, keep_data=b.get("keep_data") is True, keychain=b.get("keychain") is True))
+                if method == "GET" and parts == ["env-wipe"]:  # “全部清掉”要动什么，只看不改。只有脚本版有
+                    return self._send(200, env_wipe_plan(store))
+                if method == "POST" and parts == ["env-wipe"]:  # {"confirm": "全部清掉", "force"?}：一步一步做完，回每一步的结果和还剩什么
+                    b = self._body()
+                    if b.get("confirm") != WIPE_CONFIRM:
+                        raise CamError(f"要全部清掉请带 confirm: “{WIPE_CONFIRM}”")
+                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    prog = progress_open((q.get("run") or [None])[0]) or NO_PROGRESS
+                    for k, label in ENV_WIPE_STEPS:
+                        prog.add(k, label)
+                    try:
+                        force = b.get("force") is True and isinstance(running_claude_processes(), ProcsUnknown)
+                        res = env_wipe(store, force=force, prog=prog)
+                    finally:
+                        prog.close()
+                    return self._send(200, res)
                 if method == "GET" and parts == ["env-leftovers"]:  # 残留检查：还剩什么和 Claude 有关的，只看不改。只有脚本版有
                     return self._send(200, env_leftovers(store))
                 if method == "GET" and parts == ["env-purge"]:  # 彻底清理要先给人看的：移走哪些、能不能恢复
@@ -10009,6 +10044,13 @@ def _admin_do(ops, workdir):
                     raise CamError("文件刚被别的程序改过，没动（重新清理一次）")
                 with open(data, "rb") as f:
                     write_bytes_atomic(path, f.read())
+            elif kind == "svc_del":
+                if op.get("name") != DESKTOP_SERVICE:
+                    raise CamError("不是 cam 会动的服务，没动")
+                subprocess.run(["sc.exe", "stop", DESKTOP_SERVICE], capture_output=True, timeout=60, stdin=subprocess.DEVNULL, **NO_WINDOW)
+                r = subprocess.run(["sc.exe", "delete", DESKTOP_SERVICE], capture_output=True, timeout=60, stdin=subprocess.DEVNULL, **NO_WINDOW)
+                if r.returncode not in (0, 1060, 1072):  # 1060：已经没有这个服务；1072：已经标成删除，重启后消失
+                    raise CamError(last_line_of(decode_output(r.stdout), decode_output(r.stderr)) or f"sc.exe 的退出码是 {r.returncode}")
             else:
                 raise CamError("不认识的操作")
             out.append(None)
@@ -10795,10 +10837,66 @@ def native_installer_dirs():
     return ok, other
 
 
+CC_PACKAGE = "@anthropic-ai/claude-code"
+PKG_MANAGER_CMDS = {"pnpm": ["remove", "-g", CC_PACKAGE], "yarn": ["global", "remove", CC_PACKAGE], "bun": ["remove", "-g", CC_PACKAGE]}
+WINGET_ID = "Anthropic.ClaudeCode"
+URL_HANDLER_APP, URL_HANDLER_DESKTOP = "Claude Code URL Handler.app", "claude-code-url-handler.desktop"
+
+
+def pkg_manager_of(real):
+    """这份 claude 是不是 pnpm / yarn / bun 全局装的官方包：返回 "pnpm" / "yarn" / "bun"，不是返回 None。按它放在哪认：
+    yarn：~/.yarn/bin/claude 是链接，指到 …/yarn/global/node_modules/@anthropic-ai/claude-code/ 里；
+    bun：~/.bun/bin/claude 是链接，指到 …/.bun/install/global/node_modules/@anthropic-ai/claude-code/ 里；
+    pnpm：<PNPM_HOME>/bin/claude（老版本直接在 <PNPM_HOME> 下）是个启动脚本，里面写着
+    …/pnpm/global/…/node_modules/@anthropic-ai/claude-code/…；Windows 上 yarn 的也是启动脚本（claude.cmd）。"""
+    low = real.replace("\\", "/").lower()
+    pkg = "node_modules/" + CC_PACKAGE
+
+    def which(text):
+        if "/yarn/" in text and "/global/node_modules/" in text:
+            return "yarn"
+        if "/.bun/" in text and "/install/global/node_modules/" in text:
+            return "bun"
+        return "pnpm" if "/pnpm/global/" in text else None
+    if pkg in low:
+        return which(low)
+    if low.endswith(".exe"):
+        return None
+    try:
+        with open(real, "rb") as f:
+            text = f.read(65536).decode("utf-8", "replace").replace("\\", "/").lower()
+    except OSError:
+        return None
+    return which(text) if pkg in text else None
+
+
+def url_handler_paths():
+    """Claude Code 给 claude-cli:// 链接登记的处理程序，现在有的：Linux 是 ~/.local/share/applications 里的一个 .desktop 文件，
+    macOS 是 ~/Applications 里的一个小程序；Windows 上登记在注册表里（见 win_claude_registry）。Claude Code 每次启动会自己再登记。"""
+    h = home()
+    if IS_MAC:
+        return _existing([os.path.join(h, "Applications", URL_HANDLER_APP)])
+    if IS_WIN:
+        return []
+    return _existing([os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(h, ".local", "share"), "applications", URL_HANDLER_DESKTOP)])
+
+
+def uninstall_extras():
+    """本机一份 Claude Code 都不剩时顺手删掉的（它自己登记的，程序没了就是空指的；重装后它会自己再登记）：
+    {"paths": [链接处理程序], "registry": [Windows 注册表里它登记的，见 win_claude_registry]}。"""
+    return {"paths": url_handler_paths(), "registry": win_claude_registry("code")}
+
+
+def uninstall_extras_text(extras):
+    """上面那些，一条一句（给命令行和面板的确认框用）。"""
+    return [f"{short_path(x)}（claude-cli:// 链接的处理程序）" for x in extras["paths"]] + [f"注册表 {it['key']}（{it['what']}）" for it in extras["registry"]]
+
+
 def uninstall_targets():
     """本机每一份 Claude Code 怎么卸：[{"path", "kind", "how", "cmd"（要跑的命令）或 "remove"（要删的路径），"auto"}]。
     官方原生的删程序和 ~/.local/share/claude（官方文档的卸载方法），连安装器留下的两个小文件夹（native_installer_dirs）；
-    npm 的用 npm uninstall --prefix 指明是哪一份；Homebrew 的 brew uninstall；
+    npm 的用 npm uninstall --prefix 指明是哪一份；pnpm / yarn / bun 全局装的用它们自己的卸载命令（pkg_manager_of）；
+    Homebrew 的 brew uninstall（装的是 claude-code 还是 claude-code@latest 按路径认）；Windows 上 winget 装的用 winget uninstall；
     第三方包装和看不出怎么装的不替人卸（auto=False），说怎么办。配置（~/.claude）都不动。
     程序已经不在了（手动删过、卸到一半）、安装器的文件夹还留着的，单独算一份。"""
     out = []
@@ -10807,7 +10905,22 @@ def uninstall_targets():
     side, native = native_installer_dirs()[0], False
     for p, real, kind in claude_installs():
         t = {"path": p, "kind": kind, "auto": False}
-        if kind == "原生":
+        low = real.replace("\\", "/").lower()
+        pm = pkg_manager_of(real) if kind != "原生" else None
+        if pm:
+            tool = shutil.which(pm)
+            t["kind"] = f"{pm} 装的"
+            if tool:
+                t.update(cmd=[tool, *PKG_MANAGER_CMDS[pm]], auto=True, how=f"{pm} {' '.join(PKG_MANAGER_CMDS[pm])}")
+            else:
+                t["how"] = (f"是 {pm} 全局装的，但现在找不到 {pm} 命令，cam 没法替你卸：装回 {pm} 后运行 "
+                            f"{pm} {' '.join(PKG_MANAGER_CMDS[pm])}，或者确认不用了手动删掉 {short_path(p)}")
+        elif IS_WIN and "/winget/packages/" + WINGET_ID.lower() in low:
+            t["kind"] = "winget 装的"
+            if shutil.which("winget"):
+                args = ["uninstall", "--id", WINGET_ID, "--exact", "--silent", "--disable-interactivity"]
+                t.update(cmd=[shutil.which("winget"), *args], auto=True, how="winget " + " ".join(args))
+        elif kind == "原生":
             native = True
             rm = [x for x in (p if (os.path.islink(p) or os.path.normcase(p) == os.path.normcase(native_bin)) else None,
                               share if os.path.isdir(share) else None) if x]
@@ -10820,8 +10933,9 @@ def uninstall_targets():
                 t.update(cmd=[n[0], "uninstall", "-g", "--prefix", n[1], "@anthropic-ai/claude-code"], auto=True,
                          how=f"npm uninstall -g --prefix {short_path(n[1])} @anthropic-ai/claude-code")
         elif kind == "Homebrew" and shutil.which("brew"):
-            t.update(cmd=[shutil.which("brew"), "uninstall", "--cask", "claude-code"], auto=True, how="brew uninstall --cask claude-code")
-        if not t["auto"]:
+            cask = "claude-code@latest" if "/claude-code@latest/" in low else "claude-code"
+            t.update(cmd=[shutil.which("brew"), "uninstall", "--cask", cask], auto=True, how=f"brew uninstall --cask {cask}")
+        if not t["auto"] and "how" not in t:
             t["how"] = ("不是官方装的（或者看不出怎么装的），cam 不替你卸：确认它是什么之后手动删掉 " + short_path(p))
         out.append(t)
     if not native and not os.path.lexists(native_bin):
@@ -10860,7 +10974,19 @@ def env_uninstall(force=False):
             failed.append({"path": short_path(t["path"]), "error": "超时了"})
         except (OSError, CamError) as e:
             failed.append({"path": short_path(t["path"]), "error": str(e) or type(e).__name__})
-    return {"done": done, "failed": failed, "manual": manual, "left": [short_path(p) for p, _, _ in claude_installs()]}
+    left = [short_path(p) for p, _, _ in claude_installs()]
+    if not left:  # 一份都不剩了：它自己登记的链接处理程序、注册表里的几项也没用了
+        extras = uninstall_extras()
+        for x in extras["paths"]:
+            try:
+                remove_path(x)
+                done.append(f"{short_path(x)}：claude-cli:// 链接的处理程序，程序没了就没用了")
+            except OSError as e:
+                failed.append({"path": short_path(x), "error": e.strerror or str(e)})
+        d2, f2 = win_registry_delete(extras["registry"])
+        done += d2
+        failed += f2
+    return {"done": done, "failed": failed, "manual": manual, "left": left}
 
 
 def env_native_install(capture=True):
@@ -10891,6 +11017,8 @@ def cmd_env_uninstall(store, args):
         for t in targets:
             print(f"  · {short_path(t['path'])}（{t['kind']}）")
             print(color(f"     → {t['how']}", "d" if t["auto"] else "y"))
+        for x in uninstall_extras_text(uninstall_extras()):
+            print(color(f"  · 卸完一份都不剩的话，顺手删掉 {x}", "d"))
         print(color("配置（~/.claude：会话记录、设置、登录）不动；要连配置一起清，另外运行 cam env clean --purge --apply", "d"))
     if args.reinstall:
         print(f"卸完再运行 Anthropic 官方安装命令（不依赖 Node.js）：{native_install_cmd()[1]}")
@@ -10983,25 +11111,127 @@ def editor_plugin_leftovers():
 
 
 def desktop_leftover_paths():
-    """Claude 桌面版自己的数据，现在有的 [路径]。cam 给各账号单独开的桌面版配置在 cam 的数据目录里，不算在这。"""
-    h = home()
-    if IS_MAC:
-        lib, bid = os.path.join(h, "Library"), "com.anthropic.claudefordesktop"
-        c = [default_desktop_user_data(), os.path.join(lib, "Caches", bid), os.path.join(lib, "Caches", bid + ".ShipIt"),
-             os.path.join(lib, "HTTPStorages", bid), os.path.join(lib, "Preferences", bid + ".plist"),
-             os.path.join(lib, "Saved Application State", bid + ".savedState"), os.path.join(lib, "Logs", "Claude")]
-    elif IS_WIN:
-        local = os.environ.get("LOCALAPPDATA") or os.path.join(h, "AppData", "Local")
-        c = [default_desktop_user_data(), os.path.join(local, "AnthropicClaude"), os.path.join(local, "Claude")]
-        c += sorted(glob.glob(os.path.join(local, "Packages", "*Claude*")))  # 商店版的数据
-    else:
-        c = [default_desktop_user_data()]
-    seen, out = set(), []
-    for x in c:
-        if os.path.lexists(x) and _norm(x) not in seen:
-            seen.add(_norm(x))
-            out.append(x)
+    """Claude 桌面版自己的数据、缓存这类，现在有的 [路径]（和卸载桌面版时动的是同一份清单，见 desktop_data_dirs、desktop_junk_paths）。
+    cam 给各账号单独开的桌面版配置在 cam 的数据目录里，不算在这。"""
+    c = [default_desktop_user_data()] + desktop_data_dirs() + desktop_junk_paths()
+    if IS_WIN and not IS_MAC:
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(home(), "AppData", "Local")
+        c += [os.path.join(local, "AnthropicClaude")] + sorted(glob.glob(os.path.join(local, "Packages", "*Claude*")))  # 商店版的数据
+    return _existing(c)
+
+
+WIN_BROWSER_REG = (r"Software\Google\Chrome", r"Software\Microsoft\Edge", r"Software\BraveSoftware\Brave-Browser", r"Software\Chromium",
+                   r"Software\Vivaldi", r"Software\Opera Software\Opera Stable", r"Software\ArcBrowser\Arc")
+WIN_UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+WIN_REG_SHARED = r"Software\Anthropic"  # 说不准是谁的：Claude Code 和桌面版都不在了才动，动之前先导出
+
+
+def _hkcu_values(sub):
+    """HKCU\\<sub> 下面的值：[(名字, 内容)]；没有这一项、读不了是空的。"""
+    import winreg  # noqa: PLC0415
+    out = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub) as key:
+            i = 0
+            while True:
+                try:
+                    name, data, _ = winreg.EnumValue(key, i)
+                except OSError:
+                    break
+                out.append((name, data))
+                i += 1
+    except OSError:
+        pass
     return out
+
+
+def _hkcu_subkeys(sub):
+    """HKCU\\<sub> 下面的子项名字；没有这一项返回 None。"""
+    import winreg  # noqa: PLC0415
+    out = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub) as key:
+            i = 0
+            while True:
+                try:
+                    out.append(winreg.EnumKey(key, i))
+                except OSError:
+                    break
+                i += 1
+    except OSError:
+        return None
+    return out
+
+
+def win_claude_registry(owner):
+    """Windows 注册表里（只看当前用户的 HKCU）owner 登记的几项，现在有的：[{"key": "HKCU\\…", "value"?: 只删这一个值, "what": 是什么}]。
+    owner 是 "desktop"（桌面版：claude:// 链接关联、浏览器里登记的清单、卸载列表里它那一条、开机启动的那个值）、
+    "code"（Claude Code：claude-cli:// 链接关联、它的浏览器集成登记的清单）或 "shared"（HKCU\\Software\\Anthropic）。
+    企业策略（Software\\Policies 下面的）不在这，不动。不是 Windows 是空的。
+    测试里设了 CAM_TEST_REGISTRY 就不读本机真的注册表（要测的用例自己把这个函数换掉）。"""
+    if not IS_WIN or "CAM_TEST_REGISTRY" in os.environ:
+        return []
+    try:
+        import winreg  # noqa: F401, PLC0415
+    except ImportError:
+        return []
+    out = []
+
+    def key(sub, what):
+        if _hkcu_subkeys(sub) is not None:
+            out.append({"key": "HKCU\\" + sub, "what": what})
+    if owner == "shared":
+        key(WIN_REG_SHARED, "Anthropic 的程序留下的设置")
+        return out
+    proto, host = ("claude", DESKTOP_NATIVE_HOST) if owner == "desktop" else ("claude-cli", CC_NATIVE_HOST)
+    key("Software\\Classes\\" + proto, f"{proto}:// 链接的关联")
+    for b in WIN_BROWSER_REG:
+        key(f"{b}\\NativeMessagingHosts\\{host}", "浏览器里登记的清单")
+    if owner == "desktop":
+        for name in _hkcu_subkeys(WIN_UNINSTALL_KEY) or []:
+            vals = {k.lower(): v for k, v in _hkcu_values(WIN_UNINSTALL_KEY + "\\" + name) if isinstance(v, str)}
+            shown = vals.get("displayname", "").strip().lower()
+            if (shown == "claude" or shown.startswith("claude ")) and not shown.startswith("claude code") and "anthropic" in vals.get("publisher", "").lower():
+                out.append({"key": f"HKCU\\{WIN_UNINSTALL_KEY}\\{name}", "what": "卸载列表里的那一条"})
+        for name, data in _hkcu_values(WIN_RUN_KEY):
+            if isinstance(data, str) and LNK_MARK.lower() in data.lower():
+                out.append({"key": "HKCU\\" + WIN_RUN_KEY, "value": name, "what": "开机启动"})
+    return out
+
+
+def win_registry_delete(items, export_dir=None):
+    """把 win_claude_registry 给的几项删掉（reg.exe）。export_dir 给了的话，整项删之前先导出成 .reg 放进去（双击它或 reg import 能放回去），
+    导不出来就不删。返回 ([删掉的说明], [{"path", "error"}])。只认 HKCU\\ 开头的。"""
+    done, failed = [], []
+    for i, it in enumerate(items or []):
+        k, v = it.get("key") or "", it.get("value")
+        shown = f"注册表 {k}" + (f" 里的 {v}" if v is not None else "")
+        try:
+            if not k.upper().startswith("HKCU\\SOFTWARE\\"):
+                raise CamError("不是当前用户的注册表项，没动")
+            if v is None and export_dir:
+                dest = os.path.join(export_dir, f"registry-{i}.reg")
+                code, msg = _reg_exe("export", k, dest, "/y")
+                if code != 0:
+                    raise CamError(f"删之前没能先导出一份，没删（{msg or code}）")
+            code, msg = _reg_exe("delete", k, "/f") if v is None else _reg_exe("delete", k, "/v", v, "/f")
+            if code != 0:
+                raise CamError(msg or f"reg.exe 的退出码是 {code}")
+            done.append(f"删掉了{shown}（{it.get('what') or ''}）")
+        except (OSError, subprocess.SubprocessError) as e:
+            failed.append({"path": shown, "error": str(e) or type(e).__name__})
+        except CamError as e:
+            failed.append({"path": shown, "error": str(e)})
+    return done, failed
+
+
+def _reg_exe(*args):
+    """跑一次 reg.exe：(退出码, 最后一行输出)。测试里（CAM_TEST_REGISTRY）不跑真的。"""
+    if "CAM_TEST_REGISTRY" in os.environ:
+        raise CamError("测试里不动本机的注册表")
+    r = subprocess.run(["reg.exe", *args], capture_output=True, timeout=30, stdin=subprocess.DEVNULL, **NO_WINDOW)
+    return r.returncode, last_line_of(decode_output(r.stderr), decode_output(r.stdout))
 
 
 def win_registry_leftovers():
@@ -11102,7 +11332,8 @@ def env_leftovers(store):
 
     def add(group, text, advice):
         group.append({"text": text, "advice": advice})
-    for t in uninstall_targets():
+    cc_targets = uninstall_targets()
+    for t in cc_targets:
         if not t["auto"]:
             add(manual, f"有一份 claude，cam 不替你卸：{short_path(t['path'])}（{t['kind']}）", t["how"])
         elif t["kind"] == NATIVE_GONE:
@@ -11118,6 +11349,9 @@ def env_leftovers(store):
     if kc:
         add(cam, f"钥匙串里还有 Claude Code 的登录（{KEYCHAIN_SERVICE}）",
             "彻底清理会把它一起带走；只想退出登录：cam env clean --logout --apply（登录先存进 cam，能切回来）")
+    if keychain_has(KEYCHAIN_API_KEY):
+        add(cam, f"钥匙串里还有“{KEYCHAIN_API_KEY}”这一条（用 API Key 登录时 Claude Code 存的 Key）",
+            "彻底清理会把它一起带走（先存进备份，恢复时放回去）：cam env clean --purge --apply")
     try:
         plan = env_fix_plan(None, with_cache=False, auto_install=False)
         n = len(plan["fix"]) + len(plan["optional"])
@@ -11164,17 +11398,34 @@ def env_leftovers(store):
         add(cam, f"卸载桌面版时搬走的数据备份还有 {kept_desk} 份（里面有桌面版的登录和 MCP 配置）",
             "要用回去：cam desktop uninstall --undo；确定不要了：cam desktop uninstall --drop-backups，删了搬不回来"
             "（面板：这张卡片上的“搬回桌面版数据…”“删掉桌面版数据备份…”）")
+    svc_orphan = False
     if win_service_exists(DESKTOP_SERVICE):
-        add(manual, f"Windows 服务 {DESKTOP_SERVICE} 还在（桌面版的 Cowork 功能装的）",
-            "cam 不动系统服务。桌面版还装着的话它是正常的；卸载以后还在，有人反馈会让桌面版重装失败，"
-            f"那时用管理员身份打开 PowerShell 运行 sc.exe delete {DESKTOP_SERVICE}")
+        if targets:
+            add(manual, f"Windows 服务 {DESKTOP_SERVICE} 还在（桌面版的 Cowork 功能装的）",
+                "桌面版还装着，它在是正常的；卸载桌面版时 cam 会顺手把它删掉（要管理员权限，会弹一次确认）")
+        else:
+            svc_orphan = can_desk
+            add(cam if can_desk else manual, f"Windows 服务 {DESKTOP_SERVICE} 还在（桌面版的 Cowork 功能装的），桌面版已经不在了",
+                "它留着，有人反馈会让桌面版重装失败。" + desk_cmd + f"（删服务要管理员权限，会弹一次确认；自己删：管理员身份的 PowerShell 里运行 sc.exe delete {DESKTOP_SERVICE}）")
     if keychain_has(DESKTOP_KEYCHAIN):
         add(manual, f"钥匙串里还有“{DESKTOP_KEYCHAIN}”（桌面版给登录加密用的钥匙）",
             "卸载桌面版以后，在“钥匙串访问”里搜它删掉。cam 里各账号的桌面版登录可能也靠它解密，删了那些号可能要重新登录")
-    reg = win_registry_leftovers()
+    reg_desk, reg_code, reg_shared = win_claude_registry("desktop"), win_claude_registry("code"), win_claude_registry("shared")
+    if reg_desk:
+        add(cam, "注册表里还有桌面版登记的：" + "、".join(sorted({it["key"] for it in reg_desk})), desk_cmd)
+    if reg_code:
+        add(cam, "注册表里还有 Claude Code 登记的：" + "、".join(sorted({it["key"] for it in reg_code})),
+            "cam env uninstall：本机一份 Claude Code 都不剩时一起删（还在用就留着，它每次启动会自己再登记）")
+    if reg_shared:
+        add(cam, "注册表里还有 " + "、".join(it["key"] for it in reg_shared), "cam env clean --all：全部清掉时先导出一份再删")
+    known = {it["key"].lower() for it in reg_desk + reg_code + reg_shared}
+    reg = [k for k in win_registry_leftovers() if k.lower() not in known]
     if reg:
-        add(manual, "注册表里还有 Claude 留下的：" + "、".join(reg),
-            "卸载桌面版一般会一起带走；还在的话用注册表编辑器（regedit）找到这几项删掉")
+        add(manual, "注册表里还有名字带 Claude / Anthropic 的：" + "、".join(reg),
+            "cam 认不出是谁的，没动：用注册表编辑器（regedit）打开看一眼，确认没用再删")
+    hs = url_handler_paths()
+    if hs and not cc_targets:
+        add(cam, "claude-cli:// 链接的处理程序还在：" + "、".join(short_path(x) for x in hs), "cam env uninstall")
     user, system = win_env_leftover_names()
     if user:
         add(manual, "Windows 用户环境变量里还有：" + "、".join(user) + "（一键清理不管这几个）",
@@ -11198,7 +11449,7 @@ def env_leftovers(store):
                  "这是 cam 的东西，不算残留；不想留某个号：cam rm 名字 --logout")
     notes.append("卸载、清理只动这台电脑：账号和聊天记录在 Anthropic 的服务器上，不受影响")
     return {"cam": cam, "manual": manual, "notes": notes, "clean": not cam and not manual,
-            "desktop_uninstall": bool(can_desk and (auto or data)),  # 面板上要不要给“卸载桌面版…”
+            "desktop_uninstall": bool(can_desk and (auto or data or reg_desk or svc_orphan)),  # 面板上要不要给“卸载桌面版…”
             "desktop_backups": kept_desk}                            # 要不要给“搬回桌面版数据…”“删掉桌面版数据备份…”
 
 
@@ -11223,6 +11474,217 @@ def cmd_env_leftovers(store, args):
             print(color("  · ", mark) + x["text"])
             print(color(f"     → {x['advice']}", "d"))
     return 0
+
+
+# --------------------------------------------------------------------------- 全部清掉
+# 一次做完：卸载 Claude Code、卸载桌面版、彻底清理配置、收尾，最后跑一遍残留检查。每一步用的还是上面各自的那一套
+# （先存登录、能搬备份的搬备份），只是不用分三处点。哪一步没成照实记，接着做后面的。
+
+ENV_WIPE_STEPS = (
+    ("cc", "卸载 Claude Code"),
+    ("desktop", "卸载 Claude 桌面版（数据搬到备份）"),
+    ("purge", "把 Claude Code 的配置搬到备份，清掉别处的中转设置"),
+    ("sweep", "收尾"),
+    ("check", "检查还剩什么"),
+)
+WIPE_CONFIRM = "全部清掉"
+
+
+def _purge_needed():
+    """彻底清理那一步有没有东西要动。"""
+    try:
+        env = purge_env_items()
+    except CamError:
+        env = [True]  # 清单没查出来：照做，让那一步自己报
+    return bool(purge_targets() or env or (use_keychain() and keychain_exists()) or keychain_has(KEYCHAIN_API_KEY))
+
+
+def env_wipe_plan(store):
+    """“全部清掉”要动什么，只看不改：{"cc": [每一份 Claude Code 怎么卸], "cc_extras": [一份都不剩时顺手删的],
+    "desktop": 卸载桌面版的清单（desktop_uninstall_view；没有桌面版、这个系统不支持是 None）, "purge": 彻底清理的清单（env_purge_view）,
+    "registry": [收尾时导出后删掉的注册表项], "keeps": [不动的], "nothing": 什么都没有,
+    "running" / "procs" / "unknown"：有没有 claude 开着（同 env_purge_running）}。"""
+    cc = [{k: (short_path(v) if k == "path" else v) for k, v in t.items() if k in ("path", "kind", "how", "auto")} for t in uninstall_targets()]
+    extras = uninstall_extras_text(uninstall_extras())
+    desk = desktop_uninstall_view(store) if (IS_MAC or IS_WIN) else None
+    if desk and desk["nothing"]:
+        desk = None
+    purge = env_purge_view(store)
+    shared = [it["key"] for it in win_claude_registry("shared")]
+    keeps = [f"cam 自己的数据（{short_path(store.root)}）：保存的各个账号的登录都在，清完重装后用 cam switch 就能切回来",
+             "搬走的配置和桌面版数据：在 cam 的备份里，cam env clean --restore、cam desktop uninstall --undo 能放回去",
+             "账号和聊天记录：在 Anthropic 的服务器上，不受影响",
+             "各个项目文件夹里的 .claude/、CLAUDE.md、.mcp.json；编辑器里的 Claude Code 插件、浏览器里的网站数据（清完会列出来，要自己删）"]
+    if desk and desk.get("keychain"):
+        keeps.append(f"钥匙串里的“{DESKTOP_KEYCHAIN}”（桌面版给登录加密用的钥匙）：cam 里各账号的桌面版登录可能靠它解密")
+    nothing = not (cc or extras or desk or purge["move"] or purge["env"] or purge["keychain"] or purge["keychain_key"] or shared)
+    return {"cc": cc, "cc_extras": extras, "desktop": desk, "purge": purge, "registry": shared, "keeps": keeps, "nothing": nothing,
+            **{k: purge.get(k) for k in ("running", "procs", "unknown") if k in purge}}
+
+
+def env_wipe(store, force=False, prog=None):
+    """全部清掉（cam env clean --all --apply、面板的“全部清掉…”），一步一步做，哪一步没成照实记、接着做后面的：
+    1. 卸载本机每一份 Claude Code（env_uninstall）；2. 卸载桌面版，数据搬到备份（desktop_uninstall）；
+    3. 彻底清理：当前登录先存进 cam，配置整个搬到备份，别处的中转设置清掉（env_purge）；
+    4. 收尾：两样程序都不在了，注册表里说不准是谁的那一项导出一份再删；5. 跑一遍残留检查。
+    有 claude 在运行（或者看不出来）时拒绝，force 照做。返回 {"steps": [{"key", "title", "ok"（None 是这一步没有要做的）,
+    "done": [说明], "failed": [{"path", "error"}], "manual": [要人自己做的]}], "purge_backup", "desktop_backup"（备份在哪，没有是 None）,
+    "leftovers": 残留检查的结果（没查成是 None）}。"""
+    prog = prog or NO_PROGRESS
+    procs = running_claude_processes()
+    if claude_may_be_running(procs) and not force:
+        raise CamError(running_block(procs) + "：先退出所有 claude 再清，不然文件正被占用，它们还会把配置写回来")
+    titles, steps, out = dict(ENV_WIPE_STEPS), [], {"purge_backup": None, "desktop_backup": None}
+
+    def step(key, ok, done=(), failed=(), manual=()):
+        steps.append({"key": key, "title": titles[key], "ok": ok, "done": list(done), "failed": list(failed), "manual": list(manual)})
+        if ok is None:
+            prog.skip(key, "没有要做的")
+        else:
+            prog.finish(key, ok, "有几项没成")
+
+    def fail(key, what, e):
+        step(key, False, failed=[{"path": what, "error": str(e) or type(e).__name__}])
+    extras = uninstall_extras()
+    if uninstall_targets() or extras["paths"] or extras["registry"]:
+        prog.start("cc")
+        try:
+            r = env_uninstall(force=True)  # 有没有 claude 开着上面已经查过了
+            step("cc", not r["failed"], r["done"], r["failed"], r["manual"])
+        except (CamError, OSError) as e:
+            fail("cc", "Claude Code", e)
+    else:
+        step("cc", None)
+    if (IS_MAC or IS_WIN) and not desktop_uninstall_plan(store)["nothing"]:
+        prog.start("desktop")
+        try:
+            r = desktop_uninstall(store)
+            out["desktop_backup"] = r.get("backup_short")
+            step("desktop", not r["failed"], r["done"], r["failed"], r["manual"])
+        except (CamError, OSError) as e:
+            fail("desktop", "Claude 桌面版", e)
+    else:
+        step("desktop", None)
+    if _purge_needed():
+        prog.start("purge")
+        try:
+            cfg, root = os.path.realpath(claude_config_dir()), os.path.realpath(store.root)
+            if root == cfg or root.startswith(cfg + os.sep):
+                raise CamError(f"cam 的数据目录 {short_path(store.root)} 在 Claude Code 的配置目录里面，不能整个搬走：这一步没做")
+            dest = env_purge(store, force=True)
+            env = purge_env_result(dest)
+            out["purge_backup"] = short_path(dest)
+            step("purge", not env["failed"], [f"当前登录存进了 cam，配置搬到了 {short_path(dest)}"] + env["done"],
+                 [{"path": x["text"], "error": x["error"]} for x in env["failed"]])
+        except (CamError, OSError) as e:
+            fail("purge", "Claude Code 的配置", e)
+    else:
+        step("purge", None)
+    shared = win_claude_registry("shared")
+    if shared:
+        prog.start("sweep")
+        if claude_installs() or desktop_program_targets()[0]:
+            step("sweep", True, manual=["注册表 " + "、".join(it["key"] for it in shared) + " 没动：还有程序没卸掉，可能还在用它"])
+        else:
+            exp = os.path.join(store.root, "env-backups", dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-registry")
+            os.makedirs(exp)
+            done, failed = win_registry_delete(shared, export_dir=exp)
+            if done:
+                done.append(f"删之前导出了一份在 {short_path(exp)}：双击里面的 .reg 文件能放回去")
+            else:
+                _rmtree_quiet(exp)
+            step("sweep", not failed, done, failed)
+    else:
+        step("sweep", None)
+    prog.start("check")
+    try:
+        out["leftovers"] = env_leftovers(store)
+        step("check", True)
+    except (CamError, OSError) as e:
+        out["leftovers"] = None
+        fail("check", "残留检查", e)
+    return {"steps": steps, **out}
+
+
+def cmd_env_wipe(store, args):
+    """cam env clean --all [--apply] [-y] [--force]：先列出要动什么；--apply 才动（不是 -y 的话再问一次）。"""
+    plan = env_wipe_plan(store)
+    if plan["nothing"]:
+        print("这台电脑上没有 Claude Code、Claude 桌面版，也没有它们的配置：不用清。")
+        print(color("想看有没有别的零碎：cam env leftovers", "d"))
+        return 0
+    print(color("全部清掉：卸载 Claude Code、卸载 Claude 桌面版、把配置搬到备份、清掉中转设置。要动这些：", "b"))
+    n = 0
+    if plan["cc"] or plan["cc_extras"]:
+        n += 1
+        print(color(f"\n{n}. Claude Code 程序", "b"))
+        for t in plan["cc"]:
+            print(f"  · {t['path']}（{t['kind']}）")
+            print(color(f"     → {t['how']}", "d" if t["auto"] else "y"))
+        for x in plan["cc_extras"]:
+            print(f"  · {x}")
+    desk = plan["desktop"]
+    if desk:
+        n += 1
+        print(color(f"\n{n}. Claude 桌面版", "b"))
+        for t in desk["program"]:
+            print(f"  · {t['path']}（{t['kind']}）")
+            print(color(f"     → {t['how']}", "d" if t["auto"] else "y"))
+        for x in desk["data"]:
+            print(f"  · {x}（数据：{desk['data_what']}）→ 整个搬到备份，能搬回来")
+        for x in desk["junk"]:
+            print(f"  · {x} → 删掉（缓存、日志这类，能再生）")
+        for x in desk.get("registry") or []:
+            print(f"  · 注册表 {x} → 删掉")
+        if desk.get("service"):
+            print(f"  · Windows 服务 {desk['service']} → 卸完还在的话删掉" + color("  [要管理员确认]", "y"))
+    purge = plan["purge"]
+    if purge["move"] or purge["env"] or purge["keychain"] or purge["keychain_key"]:
+        n += 1
+        print(color(f"\n{n}. Claude Code 的配置（搬到备份，能恢复）", "b"))
+        for m in purge["move"]:
+            print(f"  · {m['path']}" + (f"（{m['size']}）" if m["size"] else ""))
+        if purge["keychain"]:
+            print("  · 钥匙串里的 Claude Code 登录（内容先存进备份）")
+        if purge["keychain_key"]:
+            print(f"  · 钥匙串里的“{KEYCHAIN_API_KEY}”（用 API Key 登录时存的那一条，内容先存进备份）")
+        for f in purge["env"]:
+            print(f"  · {f['text']}" + (color("  [要管理员确认]", "y") if f["admin"] else ""))
+    for x in plan["registry"]:
+        print(f"  · 注册表 {x} → 两样程序都卸掉以后，导出一份再删")
+    print(color("\n不动的：", "b"))
+    for x in plan["keeps"]:
+        print(color(f"  · {x}", "d"))
+    if not args.apply:
+        print(color("\n没有改任何东西。要动手就加 --apply：cam env clean --all --apply", "y"))
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise CamError("非交互环境请加 -y 确认")
+        if not confirm("\n确定全部清掉？"):
+            print("已取消")
+            return 0
+    res = env_wipe(store, force=args.force)
+    bad = False
+    for st in res["steps"]:
+        mark = color("· ", "d") if st["ok"] is None else color("✓ ", "g") if st["ok"] else color("✗ ", "r")
+        print(mark + st["title"] + ("：没有要做的" if st["ok"] is None else ""))
+        for x in st["done"]:
+            print(color("    ✓ ", "g") + x)
+        for x in st["failed"]:
+            bad = True
+            print(color("    ✗ ", "r") + f"{x['path']}：{x['error']}")
+        for x in st["manual"]:
+            print(color("    · ", "y") + x)
+    left = res["leftovers"]
+    if left:
+        rest = left["cam"] + left["manual"]
+        print(color("\n还剩这些：" if rest else "\n✓ 和 Claude 有关的都清掉了", "b" if rest else "g"))
+        for x in rest:
+            print(f"  · {x['text']}")
+            print(color(f"     → {x['advice']}", "d"))
+    print(color("\n要装回来：cam env install；装好后 cam switch 名字 切回原来的号。要把配置放回去：cam env clean --restore", "d"))
+    return 1 if bad else 0
 
 
 # --------------------------------------------------------------------------- 卸载 Claude 桌面版
@@ -11290,25 +11752,86 @@ def win_service_exists(name):
 
 def desktop_data_dirs():
     """桌面版自己的数据目录（登录、MCP 配置、对话缓存），现在有的。卸载时整个搬进备份。
-    Windows 商店包的数据不在 %APPDATA%\\Claude，在它自己的包目录里（Packages\\Claude_…\\LocalCache\\Roaming\\Claude）。"""
+    Windows 商店包的数据不在 %APPDATA%\\Claude，在它自己的包目录里（Packages\\Claude_…\\LocalCache\\Roaming\\Claude）；
+    %LOCALAPPDATA%\\Claude、macOS 上按程序标识放的那两个（Application Support、WebKit 下面的）也算数据：里面是什么说不准，搬走不删。"""
     c = [default_desktop_user_data()]
-    if IS_WIN:
-        pk = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(home(), "AppData", "Local"), "Packages")
+    if IS_MAC:
+        lib = os.path.join(home(), "Library")
+        c += [os.path.join(lib, "Application Support", DESKTOP_BUNDLE_ID), os.path.join(lib, "WebKit", DESKTOP_BUNDLE_ID)]
+    elif IS_WIN:
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(home(), "AppData", "Local")
+        pk = os.path.join(local, "Packages")
         with contextlib.suppress(OSError):
             c += [os.path.join(pk, n, "LocalCache", "Roaming", "Claude") for n in sorted(os.listdir(pk)) if DESKTOP_APPX_DIR.match(n)]
+        c.append(os.path.join(local, "Claude"))
     return [x for x in _existing(c) if os.path.isdir(x) and not os.path.islink(x)]
 
 
-def desktop_junk_paths():
-    """桌面版留下的缓存、日志、偏好设置（能再生，不放进备份，卸载时直接删），现在有的。只有 macOS 上它们单独放。"""
+DESKTOP_AGENTS = (DESKTOP_BUNDLE_ID, DESKTOP_BUNDLE_ID + ".helper")  # 桌面版可能登记的开机启动项（~/Library/LaunchAgents/<名字>.plist）
+LNK_MARK = "AnthropicClaude"  # 安装器建的快捷方式都指向 %LOCALAPPDATA%\AnthropicClaude 里的程序
+
+
+def desktop_launch_agents():
+    """macOS：桌面版登记的开机启动项，现在有的 [plist 路径]。"""
     if not IS_MAC:
         return []
+    return _existing(os.path.join(home(), "Library", "LaunchAgents", n + ".plist") for n in DESKTOP_AGENTS)
+
+
+def lnk_points_to_claude(path):
+    """这个快捷方式（.lnk）是不是指向安装器装的桌面版：文件里写着目标路径（单字节一份、UTF-16 一份），找里面有没有 AnthropicClaude。
+    读不了、太大（快捷方式只有几 KB）都算不是：名字叫 Claude 但指向别处的（自己建的网页快捷方式这类）不动。"""
+    try:
+        if os.path.getsize(path) > 1024 * 1024:
+            return False
+        with open(path, "rb") as f:
+            raw = f.read().lower()
+    except OSError:
+        return False
+    mark = LNK_MARK.lower()
+    return mark.encode() in raw or mark.encode("utf-16-le") in raw
+
+
+def desktop_shortcuts():
+    """Windows：安装器在桌面、开始菜单、“启动”文件夹留下的 Claude 快捷方式，现在有的、确实指向桌面版的。只看当前用户自己的。"""
+    if not IS_WIN:
+        return []
+    h = home()
+    menu = os.path.join(os.environ.get("APPDATA") or os.path.join(h, "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs")
+    c = [os.path.join(d, "Desktop", "Claude.lnk") for d in (h, os.environ.get("OneDrive") or "") if d]
+    c += [os.path.join(menu, "Claude.lnk"), os.path.join(menu, "Anthropic", "Claude.lnk"), os.path.join(menu, "Anthropic PBC", "Claude.lnk"),
+          os.path.join(menu, "Startup", "Claude.lnk")]
+    return [x for x in _existing(c) if os.path.isfile(x) and lnk_points_to_claude(x)]
+
+
+def desktop_junk_paths():
+    """桌面版留下的缓存、日志、偏好设置、开机启动项、快捷方式、浏览器里登记的清单（能再生，不放进备份，卸载时直接删），现在有的。"""
+    if not IS_MAC:
+        return desktop_shortcuts() if IS_WIN else []
+    hosts = browser_host_manifests(DESKTOP_NATIVE_HOST)
     lib, bid = os.path.join(home(), "Library"), DESKTOP_BUNDLE_ID
-    c = [os.path.join(lib, "Caches", bid), os.path.join(lib, "Caches", bid + ".ShipIt"), os.path.join(lib, "HTTPStorages", bid),
-         os.path.join(lib, "Preferences", bid + ".plist"), os.path.join(lib, "Saved Application State", bid + ".savedState"),
-         os.path.join(lib, "Logs", "Claude")]
+    c = [os.path.join(lib, "Caches", bid), os.path.join(lib, "Caches", bid + ".ShipIt"), os.path.join(lib, "Caches", "Claude"),
+         os.path.join(lib, "Application Support", "Caches", bid),
+         os.path.join(lib, "HTTPStorages", bid), os.path.join(lib, "HTTPStorages", bid + ".binarycookies"),
+         os.path.join(lib, "Cookies", bid + ".binarycookies"),
+         os.path.join(lib, "Preferences", bid + ".plist"), os.path.join(lib, "Preferences", bid + ".helper.plist"),
+         os.path.join(lib, "Saved Application State", bid + ".savedState"),
+         os.path.join(lib, "Logs", "Claude"), os.path.join(lib, "Logs", bid)]
     c += sorted(glob.glob(os.path.join(lib, "Preferences", "ByHost", bid + "*.plist")))
-    return _existing(c)
+    for ext in ("ips", "crash", "diag"):  # 崩溃报告：进程名就叫 Claude 的（Claude-日期….ips）
+        c += sorted(glob.glob(os.path.join(lib, "Logs", "DiagnosticReports", "Claude-*." + ext)))
+    return _existing(c + desktop_launch_agents() + hosts)
+
+
+def desktop_agents_unload(paths):
+    """macOS：删开机启动项之前先让它停下（launchctl bootout），不然删了文件它这次登录里还在跑。只对 DESKTOP_AGENTS 里的名字做，失败不管。"""
+    if not IS_MAC:
+        return
+    for x in paths:
+        label = os.path.basename(x)[:-len(".plist")]
+        if label in DESKTOP_AGENTS:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
 
 
 def win_squirrel_dir():
@@ -11358,11 +11881,13 @@ def desktop_uninstall_plan(store):
         running = None
     accs = [a for a in store.load().get("accounts") or [] if a.get("kind") == "claude_desktop"]
     data, junk = desktop_data_dirs(), desktop_junk_paths()
+    reg, svc = win_claude_registry("desktop"), bool(win_service_exists(DESKTOP_SERVICE))
     return {"supported": IS_MAC or IS_WIN, "targets": targets, "notes": notes, "running": running, "data": data, "junk": junk,
+            "registry": reg, "service": svc,
             "keychain": keychain_has(DESKTOP_KEYCHAIN),
             "accounts": {"default": [a.get("label") or a["id"] for a in accs if a.get("desktop_profile") == "default"],
                          "own": sum(1 for a in accs if a.get("desktop_profile") != "default")},
-            "nothing": not targets and not data and not junk}
+            "nothing": not targets and not data and not junk and not reg and not svc}
 
 
 def desktop_uninstall_keeps(store, plan, keep_data=False, keychain=False):
@@ -11450,7 +11975,7 @@ def desktop_uninstall(store, keep_data=False, keychain=False):
         targets, notes = desktop_program_targets()
         data = [] if keep_data else desktop_data_dirs()
         junk = [] if keep_data else desktop_junk_paths()
-        if not targets and not data and not junk:
+        if not targets and not data and not junk and not win_claude_registry("desktop") and not win_service_exists(DESKTOP_SERVICE):
             raise CamError("没找到 Claude 桌面版，也没有它的数据，不用卸载")
         try:
             _quit_claude_desktop()
@@ -11502,6 +12027,7 @@ def desktop_uninstall(store, keep_data=False, keychain=False):
         elif moved:
             done.append(f"数据搬到了备份：{'、'.join(short_path(src) for src, _ in moved)}")
         if not failed:
+            desktop_agents_unload([x for x in junk if x in desktop_launch_agents()])
             for x in junk:
                 _rmtree_quiet(x)
                 (failed.append({"path": short_path(x), "error": "没删掉（有程序开着里面的文件）"}) if os.path.lexists(x)
@@ -11512,6 +12038,15 @@ def desktop_uninstall(store, keep_data=False, keychain=False):
                 (failed.append({"path": f"钥匙串里的“{DESKTOP_KEYCHAIN}”", "error": "没删掉：在“钥匙串访问”里搜它手动删"})
                  if keychain_has(DESKTOP_KEYCHAIN) else done.append(f"删掉了钥匙串里的“{DESKTOP_KEYCHAIN}”"))
         left = [short_path(a) for a in _existing(_desktop_candidates())] + [full for full, _ in desktop_appx_packages() or []]
+        if not failed and not left:  # 程序都卸掉了：注册表里它登记的几项、还留着的 Cowork 服务也收掉
+            d2, f2 = win_registry_delete(win_claude_registry("desktop"))
+            done += d2
+            failed += f2
+            if win_service_exists(DESKTOP_SERVICE):
+                err = desktop_service_remove(store)
+                (manual.append(f"Windows 服务 {DESKTOP_SERVICE} 没删成（{err}）：它留着可能让桌面版重装失败，"
+                               f"用管理员身份打开 PowerShell 运行 sc.exe delete {DESKTOP_SERVICE}")
+                 if err else done.append(f"删掉了 Windows 服务 {DESKTOP_SERVICE}（桌面版的 Cowork 功能装的）"))
         if not left:  # 桌面版没了：cam 里不再有“桌面版正在用的号”，不然那个号移除不了
             with store.lock():
                 d = store.load()
@@ -11521,6 +12056,16 @@ def desktop_uninstall(store, keep_data=False, keychain=False):
         _DESKTOP_STATUS.update(t=0.0, v=None)
         return {"done": done, "failed": failed, "manual": manual, "backup": bdir, "backup_short": short_path(bdir) if bdir else None,
                 "backup_size": human_size(path_size(bdir) or 0) if bdir else None, "put_back": put_back, "left": left}
+
+
+def desktop_service_remove(store):
+    """Windows：把桌面版留下的 CoworkVMService 服务停掉、删掉（要管理员权限，弹一次确认）。返回 None（删掉了）或没删成的原因。"""
+    work = os.path.join(store.root, "env-backups", dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-service")
+    os.makedirs(work)
+    try:
+        return admin_ops_run([{"op": "svc_del", "name": DESKTOP_SERVICE}], work)[0]
+    finally:
+        _rmtree_quiet(work)
 
 
 def desktop_uninstall_backups(store):
@@ -11593,6 +12138,8 @@ def desktop_uninstall_view(store):
     return {"supported": p["supported"], "nothing": p["nothing"], "running": p["running"],
             "program": [{"path": short_path(t["path"]), "kind": t["kind"], "how": t["how"], "auto": t["auto"]} for t in p["targets"]],
             "data": [short_path(x) for x in p["data"]], "data_what": DESKTOP_DATA_WHAT, "junk": [short_path(x) for x in p["junk"]],
+            "registry": [it["key"] + (f" 里的 {it['value']}" if it.get("value") is not None else "") for it in p["registry"]],
+            "service": DESKTOP_SERVICE if p["service"] else None,
             "keychain": bool(p["keychain"]), "default_accounts": p["accounts"]["default"], "notes": p["notes"],
             "keeps": desktop_uninstall_keeps(store, p, keychain=True),  # 钥匙串那一条面板跟着勾选自己写
             "backups": len(desktop_uninstall_backups(store)),
@@ -11751,17 +12298,67 @@ def claude_cache_dir():
     return os.path.join(base, "claude-cli-nodejs")
 
 
+CLAUDE_JSON_SIDE = (".backup", ".bak", ".corrupted")  # ~/.claude.json 旁边 Claude Code 自己留的备份、读坏时改名留下的那份
+CC_NATIVE_HOST = "com.anthropic.claude_code_browser_extension"  # Claude Code 的浏览器集成在各个浏览器里登记的名字
+DESKTOP_NATIVE_HOST = "com.anthropic.claude_browser_extension"  # 桌面版登记的那个
+BROWSER_DIRS_MAC = ("Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "Microsoft Edge",
+                    "BraveSoftware/Brave-Browser", "Vivaldi", "com.operasoftware.Opera", "Arc/User Data")
+BROWSER_DIRS_LINUX = ("google-chrome", "google-chrome-beta", "chromium", "microsoft-edge", "BraveSoftware/Brave-Browser",
+                      "vivaldi", "opera")
+
+
+def browser_host_dirs():
+    """Chrome 这一类浏览器放“本机程序清单”的文件夹（NativeMessagingHosts），当前用户自己的那几个。
+    Windows 上清单登记在注册表里（见 win_claude_registry），不在这。"""
+    if IS_MAC:
+        base, names = os.path.join(home(), "Library", "Application Support"), BROWSER_DIRS_MAC
+    elif IS_WIN:
+        return []
+    else:
+        base, names = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home(), ".config"), BROWSER_DIRS_LINUX
+    return [os.path.join(base, *n.split("/"), "NativeMessagingHosts") for n in names]
+
+
+def browser_host_manifests(host):
+    """各个浏览器里登记的这份清单（<名字>.json），现在有的。"""
+    return _existing(os.path.join(d, host + ".json") for d in browser_host_dirs())
+
+
+def purge_extra_paths():
+    """彻底清理另外搬走的几样，现在有的：老版本、别的装法用过的 ~/.config/claude、~/.config/claude-code、~/.cache/claude-code，
+    Claude Code 的浏览器集成在各个浏览器里登记的清单（指向 ~/.claude 里的程序，配置搬走后就是空指的）。
+    名字都是写死的：~/.config 下面别的 claude-xxx（聊天机器人的配置这类）不碰；正好是桌面版数据目录的（Linux 上的 ~/.config/Claude
+    在不分大小写的盘上和 ~/.config/claude 是同一个）也不碰。"""
+    h = home()
+    c = [os.path.join(h, ".config", "claude"), os.path.join(h, ".config", "claude-code"), os.path.join(h, ".cache", "claude-code")]
+    desk = default_desktop_user_data()
+
+    def is_desktop(x):
+        try:
+            return os.path.samefile(x, desk)
+        except OSError:
+            return False
+    return [x for x in _existing(c) if not is_desktop(x)] + browser_host_manifests(CC_NATIVE_HOST)
+
+
 def purge_targets():
     """彻底清理整个搬走的：[(原来的位置, 备份里叫什么)]，现在有的才算。~/.claude、~/.claude.json，
-    老版本留在它旁边的 .claude.json.backup 这类，系统缓存目录里的 claude-cli-nodejs。"""
+    它旁边的 .claude.json.backup、.claude.json.bak-…、.claude.json.corrupted… 这类，系统缓存目录里的 claude-cli-nodejs，
+    再加 purge_extra_paths 那几样。"""
     cfg, cj = claude_config_dir(), claude_json_file()
     out = [(cfg, "claude-config"), (cj, "claude.json")]
-    side = os.path.basename(cj) + ".backup"
+    side = tuple(os.path.basename(cj) + x for x in CLAUDE_JSON_SIDE)
     with contextlib.suppress(OSError):
         out += [(os.path.join(os.path.dirname(cj), n), n.lstrip(".")) for n in sorted(os.listdir(os.path.dirname(cj)))
                 if n.startswith(side)]
     out.append((claude_cache_dir(), "claude-cli-nodejs"))
-    return [(p, n) for p, n in out if os.path.lexists(p)]
+    out += [(x, f"extra-{i}-{os.path.basename(x)}") for i, x in enumerate(purge_extra_paths())]
+    seen, res = set(), []
+    for x, n in out:
+        if os.path.lexists(x) and _norm(x) not in seen:
+            seen.add(_norm(x))
+            res.append((x, n))
+    return res
 
 
 def _under(p, roots):
@@ -11797,7 +12394,7 @@ def purge_env_result(dest):
 
 
 @_sizes_paused
-def _env_purge_move(store, kc=None, prog=None):
+def _env_purge_move(store, kc=None, prog=None, kc_key=None):
     """彻底清理（调用方已经确认过、存好了当前登录）：
     1. purge_targets 里的整个移进 env-backups/<时间>-purge/（要么都搬走、要么一点不动），macOS 钥匙串里的登录先存进去再删；
     2. 再把别处还留着的中转设置清掉（_purge_env）。
@@ -11834,6 +12431,11 @@ def _env_purge_move(store, kc=None, prog=None):
     if kc:  # 文件都搬好了再动钥匙串
         write_json_atomic(os.path.join(dest, "keychain.json"), kc, private=True)
         keychain_delete()
+    if kc_key:  # 存 API Key 的那一条：也先存进备份（恢复时放回去）再删
+        write_json_atomic(os.path.join(dest, PURGE_KEY_FILE), {"service": KEYCHAIN_API_KEY, "value": kc_key}, private=True)
+        with contextlib.suppress(CamError):
+            keychain_delete(KEYCHAIN_API_KEY)
+        meta["keychain_key"] = True
     mark_logged_out(store)
     prog.start("env")
     env = _purge_env(store, prog)
@@ -11843,6 +12445,7 @@ def _env_purge_move(store, kc=None, prog=None):
     return dest
 
 
+PURGE_KEY_FILE = "keychain-key.json"  # 彻底清理时钥匙串里存 API Key 的那一条存在备份里的这个文件
 PURGE_RENAME_TRIES = 3  # 整个改名失败时隔一秒再试几次（杀毒软件、索引服务扫描时的临时占用一般一两秒就过去）
 
 
@@ -11958,7 +12561,8 @@ def env_purge_view(store, wait=None, sizes_only=False):
         last = next(((d, m) for d, m in backups if not (m or {}).get("restored_at")), None)
         procs = running_claude_processes()
         rest = {"env": [{"text": f["text"], "admin": needs_admin(f)} for f in purge_env_items()],
-                "keychain": use_keychain() and keychain_exists(), "restore_at": (last[1] or {}).get("at") if last else None,
+                "keychain": use_keychain() and keychain_exists(), "keychain_key": bool(keychain_has(KEYCHAIN_API_KEY)),
+                "restore_at": (last[1] or {}).get("at") if last else None,
                 **env_purge_running(procs)}
     sizes = sizes_soon(items, max(0, end - time.monotonic()))
     tsz, bsz = sizes[:len(targets)], sizes[len(targets):]
@@ -11990,13 +12594,14 @@ def env_purge(store, force=False, prog=None):
         kc = keychain_read()
         if not kc and keychain_exists():
             raise CamError("钥匙串里有 Claude Code 的登录，但读取失败（被拒绝或超时）。为了不丢掉最新的登录，这次什么都没改")
+    kc_key = keychain_read_raw(KEYCHAIN_API_KEY) if keychain_has(KEYCHAIN_API_KEY) else None  # 读不出来（弹窗里点了拒绝）就不删它
     prog.start("save")
     with store.lock():
         data = store.load()
         snapshot_live(store, data)  # 先把当前账号的最新 token 存好，以后 cam switch 能切回来
         store.save(data)
     prog.finish("save")
-    return _env_purge_move(store, kc, prog)
+    return _env_purge_move(store, kc, prog, kc_key)
 
 
 def env_purge_backups(store):
@@ -12093,6 +12698,8 @@ def env_purge_restore(store, force=False):
     for src, dst in pairs:
         if not os.path.lexists(src):
             continue
+        with contextlib.suppress(OSError):  # 原来所在的文件夹后来没了（浏览器卸了这类）：先建回来
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
         # 同样只用改名；现在那份挪不开（有文件被占用），或者备份搬不回去，就把备份里的复制回去：缺的补上、同名的用备份盖掉，
         # 不删任何东西，备份留着
         if os.path.lexists(dst):
@@ -12117,6 +12724,10 @@ def env_purge_restore(store, force=False):
             write_json_atomic(os.path.join(d, f"keychain-before-restore-{stamp}.json"), cur, private=True)
         keychain_write(kc)
         restored.append("钥匙串里的 Claude Code 登录")
+    kk = _read_json_quiet(os.path.join(d, PURGE_KEY_FILE))
+    if kk.get("service") == KEYCHAIN_API_KEY and isinstance(kk.get("value"), str) and kk["value"] and use_keychain():
+        keychain_write_raw(KEYCHAIN_API_KEY, kk["value"])
+        restored.append(f"钥匙串里的“{KEYCHAIN_API_KEY}”（用 API Key 登录时存的那一条）")
     failed, notes = [], []
     fb = (m or {}).get("fix_backup")
     if fb and os.path.isdir(fb):  # 第二步清掉的中转设置也改回去
@@ -12557,7 +13168,11 @@ def env_plan_view(store, plan):
 
 
 def cmd_env_clean(store, args):
-    """分层清理。默认只预演；--apply 才执行。会话记录、设置、CLAUDE.md、插件和 cam 自己的数据永远不动（--purge 除外）。"""
+    """分层清理。默认只预演；--apply 才执行。会话记录、设置、CLAUDE.md、插件和 cam 自己的数据永远不动（--purge、--all 除外）。"""
+    if getattr(args, "wipe_all", False):
+        if args.restore or args.purge or args.logout or getattr(args, "drop_backups", False) or getattr(args, "no_backup", False):
+            raise CamError("--all 单独用（它已经包括彻底清理）；要恢复用 cam env clean --restore")
+        return cmd_env_wipe(store, args)
     if args.restore:
         r = env_purge_restore(store, force=args.force)
         for x in r["restored"]:
@@ -12607,6 +13222,8 @@ def cmd_env_clean(store, args):
             print(f"  {p}（{human_size(path_size(p))}）")
         if use_keychain():
             print("  钥匙串里的 Claude Code 登录（内容先存进备份）")
+        if keychain_has(KEYCHAIN_API_KEY):
+            print(f"  钥匙串里的“{KEYCHAIN_API_KEY}”（用 API Key 登录时存的那一条，内容先存进备份）")
         print("包括会话记录、项目设置、CLAUDE.md、插件——相当于全新安装。已保存的账号凭据会先存进 cam，以后能切回来。")
         env_items = purge_env_items()
         if env_items:
@@ -12649,7 +13266,8 @@ def cmd_env_clean(store, args):
             snapshot_live(store, data)  # 先把当前账号的最新 token 存好
             store.save(data)
     if args.purge:
-        dest = _env_purge_move(store, kc)
+        kc_key = keychain_read_raw(KEYCHAIN_API_KEY) if keychain_has(KEYCHAIN_API_KEY) else None
+        dest = _env_purge_move(store, kc, kc_key=kc_key)
         print(color(f"✓ 已移到 {dest}", "g"))
         env = purge_env_result(dest)
         for x in env["done"]:
@@ -19445,6 +20063,8 @@ def main(argv=None):
     e.add_argument("--drop-backups", action="store_true",
                    help="把以前彻底清理留下的备份删掉（删了恢复不了）；可以和 --purge 一起用，也可以单独用")
     e.add_argument("--no-backup", action="store_true", help="和 --purge 一起用：这次清掉的配置也不留备份，直接删除（恢复不了）")
+    e.add_argument("--all", dest="wipe_all", action="store_true",
+                   help="全部清掉：卸载 Claude Code、卸载桌面版、配置搬到备份、清中转设置，最后列出还剩什么（先列清单，加 --apply 才动）")
     e = esub.add_parser("admin-job", help="（cam 弹出管理员确认后自己调用的，不用手动运行）")
     e.add_argument("job")
     e = esub.add_parser("fix", help="一键清理：第三方中转、API Key 这类设置，多装的几份，旧版本，缓存（先列出来，确认了才改）")
