@@ -2682,6 +2682,108 @@ class CamTest(unittest.TestCase):
         self.assertEqual(list(state()), ["s1"])
         cam.hook_event(ev("SessionEnd"))
         self.assertFalse(os.path.exists(cam.session_state_path()))
+        # 顺便记下会话带着哪几样让它不走订阅登录的环境变量：只记名字，值不进文件；还有它是从哪儿开的
+        none = {**{k: "" for k in cam.SESSION_SECRET_ENV}, "CLAUDE_CODE_ENTRYPOINT": ""}  # 跑测试的环境里可能本来就带着
+        with mock.patch.dict(os.environ, none):
+            cam.hook_event(ev("UserPromptSubmit", "s3"))
+        rec = state()["s3"]
+        self.assertEqual((rec["env"], rec["entry"]), ([], ""))
+        with mock.patch.dict(os.environ, {**none, "ANTHROPIC_API_KEY": "sk-ant-api03-SECRET-KEY-VALUE",
+                                          "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-SECRET-TOKEN", "ANTHROPIC_BASE_URL": "https://relay.example",
+                                          "CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            cam.hook_event(ev("Stop", "s3"))
+        rec = state()["s3"]
+        self.assertEqual((rec["env"], rec["entry"]), (["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"], "sdk-cli"))  # 空的不算
+        with open(cam.session_state_path(), encoding="utf-8") as f:
+            raw = f.read()
+        self.assertNotIn("SECRET", raw)
+        self.assertNotIn("relay.example", raw)
+
+    def test_sessions_know_key_logins_from_the_hook(self):
+        """macOS / Windows 读不到别的进程的环境变量：会话用的是 Key 还是订阅登录，按钩子记的那几样环境变量认。
+        ANTHROPIC_AUTH_TOKEN 一定用；ANTHROPIC_API_KEY 在脚本里一定用，人在终端里用时看 Claude Code 记的回答
+        （.claude.json 的 customApiKeyResponses，只数条数）：没同意过就还是订阅登录，照旧按启动时间认是哪个号。"""
+        import datetime as dt
+        cam = self.cam
+        now = time.time()
+        iso = lambda secs: dt.datetime.fromtimestamp(now - secs, dt.timezone.utc).isoformat()  # noqa: E731
+        table = [(p, "C:\\bin\\claude.exe", "claude.exe", "claude", int(now - 3600)) for p in (301, 302, 303, 304, 305)]
+        procs = [(p, c) for p, _, _, c, _ in table]
+        rec = lambda pid, env, entry: {"state": "idle", "last_ts": now - 30, "pids": [pid], "cwd": "", "transcript": "",  # noqa: E731
+                                       **({} if env is None else {"env": env, "entry": entry})}
+        write(cam.session_state_path(), json.dumps({"sessions": {
+            "s-token": rec(301, ["ANTHROPIC_AUTH_TOKEN"], "cli"), "s-script": rec(302, ["ANTHROPIC_API_KEY"], "sdk-cli"),
+            "s-asked": rec(303, ["ANTHROPIC_API_KEY"], "cli"), "s-old-hook": rec(304, None, None),
+            "s-plain": rec(305, [], "cli")}}))
+        data = {"accounts": [{"id": "a1", "kind": "claude_code", "label": "个人号"}, {"id": "b1", "kind": "claude_code", "label": "工作号"}],
+                "active": {"claude_code": "a1"}, "switch_log": [{"at": iso(10000), "id": "b1"}, {"at": iso(600), "id": "a1"}]}
+
+        def answers(approved, rejected):
+            cam._KEY_ANSWERS.clear()
+            write(cam.claude_json_file(), json.dumps({"customApiKeyResponses": {"approved": approved, "rejected": rejected},
+                                                      "oauthAccount": {"emailAddress": "x@example.com"}}))
+
+        def rows():
+            return {r["pid"]: (r["login"], r["account"]) for r in cam.sessions_view(data)["sessions"]}
+        cam._ACTIVITY["rates"] = {}
+        with mock.patch.object(cam, "IS_WIN", True), mock.patch.object(cam, "proc_root", lambda: None), \
+                mock.patch.object(cam, "windows_processes", lambda max_age=0: table), \
+                mock.patch.object(cam, "running_claude_processes", lambda: procs), \
+                mock.patch.object(cam, "claude_activity", return_value=False):
+            cam._KEY_ANSWERS.clear()  # 还没有 .claude.json：没问过
+            got = rows()
+            self.assertEqual(got[301], ("api_key", None))
+            self.assertEqual(got[302], ("api_key", None))
+            self.assertEqual(got[303], (None, "工作号"))  # 终端里、没同意过：还是订阅登录，一小时前登录的是工作号
+            self.assertEqual(got[304], (None, "工作号"))  # 老钩子没记：照旧
+            self.assertEqual(got[305], (None, "工作号"))
+            answers([], ["TAIL-OF-REJECTED-KEY"])
+            self.assertEqual(rows()[303], (None, "工作号"))
+            answers(["TAIL-OF-APPROVED-KEY"], [])
+            self.assertEqual(rows()[303], ("api_key", None))
+            answers(["TAIL-OF-APPROVED-KEY"], ["TAIL-OF-REJECTED-KEY"])
+            self.assertEqual(rows()[303], ("api_key_maybe", None))
+            view = cam.sessions_view(data)
+            texts = {r["pid"]: r["login_text"] for r in view["sessions"]}
+            self.assertIn("API Key", texts[301])
+            self.assertIn("/status", texts[303])
+            self.assertIsNone(texts[305])
+            self.assertNotIn("TAIL-OF", json.dumps(view, ensure_ascii=False))
+            write(cam.claude_json_file(), "{ 写了一半")
+            cam._KEY_ANSWERS.clear()
+            self.assertEqual(rows()[303], ("api_key_maybe", None))  # 读不了：不猜
+
+    def test_linux_sessions_combine_proc_and_hook_for_key_logins(self):
+        """Linux：/proc 里看得到启动时就带着的环境变量，写在 settings.json 的 env 里的看不到，靠钩子记的补上；
+        带着 API Key 但在终端里没同意用的，还是本机登录（切号时要算它一个）。"""
+        cam = self.cam
+        now = time.time()
+        cfg = cam.claude_config_dir()
+        self._fake_proc(401, ["claude"], {"PATH": "/bin"}, cwd="/w/relay", age=600)  # key 写在 settings.json 里
+        self._fake_proc(402, ["claude"], {"ANTHROPIC_API_KEY": "sk-ant-api03-SECRET"}, cwd="/w/declined", age=600)
+        self._fake_proc(403, ["claude", "-p", "x"], {"ANTHROPIC_API_KEY": "sk-ant-api03-SECRET"}, cwd="/w/script", age=600)
+        self._fake_proc(404, ["claude"], {"ANTHROPIC_API_KEY": "sk-ant-api03-SECRET"}, cwd="/w/unknown", age=600)
+        for pid, entry in ((402, "cli"), (403, "sdk-cli")):
+            write(os.path.join(cfg, "sessions", f"{pid}.json"), json.dumps(
+                {"pid": pid, "sessionId": f"sid-{pid}", "cwd": "/w", "startedAt": int((now - 600) * 1000), "entrypoint": entry}))
+        write(cam.claude_json_file(), json.dumps({"customApiKeyResponses": {"approved": [], "rejected": ["TAIL"]}}))
+        write(cam.session_state_path(), json.dumps({"sessions": {
+            "s-relay": {"state": "idle", "last_ts": now - 5, "pids": [401], "cwd": "/w/relay", "transcript": "",
+                        "env": ["ANTHROPIC_AUTH_TOKEN"], "entry": "cli"}}}))
+        cam._KEY_ANSWERS.clear()
+        sessions = {s["pid"]: s for s in cam.claude_sessions()}
+        self.assertEqual({p: s["login"] for p, s in sessions.items()},
+                         {401: "machine", 402: "machine", 403: "api_key", 404: "api_key_maybe"})
+        self.assertEqual(sessions[402]["env"], ["ANTHROPIC_API_KEY"])
+        self.assertNotIn("SECRET", json.dumps(sessions))
+        cam._ACTIVITY["rates"] = {}
+        cam.running_claude_processes = self._real_procs
+        with mock.patch.object(cam, "claude_activity", return_value=False):
+            rows = {r["pid"]: r["login"] for r in cam.sessions_view({"accounts": [], "active": {}})["sessions"]}
+        self.assertEqual(rows, {401: "api_key", 402: "machine", 403: "api_key", 404: "api_key_maybe"})
+        # 切号时“还有谁拿着旧登录”：没同意用 Key 的那个算，脚本里用 Key 的不算，看不出的算
+        released = (__import__("datetime").datetime.now(__import__("datetime").timezone.utc)).isoformat()
+        self.assertEqual(cam.pending_holders({"released_at": released}), 3)
 
     def test_match_sessions_without_cwd_guesses_by_recent_activity(self):
         """Windows 看不出进程的工作目录：先按钩子记的 pid 对，剩下的钩子记录按最近有动静的先后分给没对上的进程，标 guess；
@@ -10566,6 +10668,8 @@ class SharedFixtureTest(unittest.TestCase):
             self.assertEqual({k: got.get(k) for k in ("cwd", "secs", "sid", "state")}, c["expect"], c["name"])
         for c in fx["attention_merge"]:
             self.assertEqual(cam.attention_merge(c["hook"], c["waiting"]), c["expect"], c["name"])
+        for c in fx["login"]:
+            self.assertEqual(cam.session_login_env(c["has"], c["entry"], c["approved"], c["rejected"]), c["expect"], c["name"])
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
         for c in fx["transcripts"]:

@@ -3,7 +3,7 @@
 use cam_engine::alerts::due_alerts;
 use cam_engine::api::{account_health, apply_manual, days_left_at};
 use cam_engine::api::{fill_incident_exits, incident_exit_view, INCIDENT_REGION_KEYS};
-use cam_engine::claude::{attention_merge, identify, identity_agrees};
+use cam_engine::claude::{attention_merge, identify, identity_agrees, session_login_env};
 use cam_engine::desktop_app::{login_state, version_from_path};
 use cam_engine::health::{
     addr_special, auth_item, der_issuer, exit_note, net_fingerprint_of, note_account_region,
@@ -1163,6 +1163,21 @@ fn session_cases() {
     for c in cases(&fx, "attention_merge") {
         let got = attention_merge(c["hook"].clone(), c["waiting"].as_u64().unwrap());
         assert_eq!(got, c["expect"], "{}", c["name"]);
+    }
+    for c in cases(&fx, "login") {
+        let has: Vec<&str> = c["has"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let got = session_login_env(
+            &has,
+            c["entry"].as_str(),
+            c["approved"].as_u64(),
+            c["rejected"].as_u64(),
+        );
+        assert_eq!(json!(got), c["expect"], "{}", c["name"]);
     }
     for c in cases(&fx, "project_dir") {
         assert_eq!(

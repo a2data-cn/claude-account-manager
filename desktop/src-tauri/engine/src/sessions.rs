@@ -4,7 +4,7 @@
 
 use super::claude::{
     claude_config_dir, fake_sessions, list_claude_processes, recent_cpu_rates, session_ages,
-    ACTIVE_WINDOW_SECS, CPU_BUSY, PROCESS_LIST_TIMEOUT,
+    session_login, ACTIVE_WINDOW_SECS, CPU_BUSY, PROCESS_LIST_TIMEOUT, SESSION_SECRET_ENV,
 };
 use super::store::*;
 use serde_json::{json, Map, Value};
@@ -798,6 +798,10 @@ struct ProcInfo {
     login: Option<String>,
     sid: Option<String>,
     state: Option<&'static str>,
+    /// 认登录用的几样（见 claude::SessionSeen、refine_login）：启动时带着的环境变量名字、它自己的配置目录、Claude Code 记的入口
+    env: Vec<&'static str>,
+    config: Option<PathBuf>,
+    entry: Option<String>,
 }
 
 /// Claude Code（新版）给每个正在跑的会话记的 <配置目录>/sessions/<pid>.json 里用得上的几项
@@ -809,6 +813,8 @@ pub struct RegistryEntry {
     pub started: Option<f64>,
     /// 状态换成会话页的说法（registry_state）
     pub state: Option<&'static str>,
+    /// 从哪儿开的（entrypoint：cli、sdk-cli…）：认登录用，见 claude::session_login_env
+    pub entry: Option<String>,
 }
 
 /// Claude Code 自己在 sessions/<pid>.json 里记的状态 → 会话页的状态。shell 是这一轮答完了、后台还挂着命令
@@ -848,6 +854,7 @@ pub fn registry_entry(v: &Value, pid: u32) -> Option<RegistryEntry> {
             .get("status")
             .and_then(Value::as_str)
             .and_then(registry_state),
+        entry: txt("entrypoint").map(|e| e.chars().take(40).collect()),
     })
 }
 
@@ -874,6 +881,9 @@ fn merge_registry(i: &mut ProcInfo, e: &RegistryEntry, now: f64) {
     }
     if e.state.is_some() {
         i.state = e.state;
+    }
+    if i.entry.is_none() {
+        i.entry.clone_from(&e.entry);
     }
 }
 
@@ -957,8 +967,7 @@ fn proc_info_os(procs: &[(u32, String)]) -> HashMap<u32, ProcInfo> {
                     cwd: f.cwd,
                     secs: f.secs,
                     login: f.login,
-                    sid: None,
-                    state: None,
+                    ..ProcInfo::default()
                 };
             }
         }
@@ -976,10 +985,13 @@ fn proc_info_os(procs: &[(u32, String)]) -> HashMap<u32, ProcInfo> {
         return out;
     }
     let pids: Vec<u32> = procs.iter().map(|(p, _)| *p).collect();
-    for (pid, (secs, login)) in session_ages(&pids) {
+    for (pid, seen) in session_ages(&pids) {
         if let Some(i) = out.get_mut(&pid) {
-            i.secs = secs;
-            i.login = login;
+            i.secs = seen.secs;
+            i.login = seen.login;
+            i.env = seen.env;
+            i.config = seen.config;
+            i.entry = seen.entry;
         }
     }
     if Path::new("/proc/self").exists() {
@@ -1337,9 +1349,47 @@ fn login_text(login: &str) -> Option<&'static str> {
     match login {
         "own_token" => Some("用自己的号（CLAUDE_CODE_OAUTH_TOKEN），切号不影响"),
         "api_key" => Some("用 API Key（环境变量），不走订阅登录，切号不影响"),
+        "api_key_maybe" => {
+            Some("环境变量里有 API Key，看不出这个会话用没用它（在会话里运行 /status 能看到）")
+        }
         "config_dir" => Some("用单独的配置目录（CLAUDE_CONFIG_DIR），切号不影响"),
         "unknown" => Some("读不到它的环境变量，看不出用的哪个登录"),
         _ => None,
+    }
+}
+
+/// 系统看出来的（inf）加上钩子记的那几样环境变量（rec：session-state.json 里这个会话的那条，"env" 是名字、"entry" 是入口）：
+/// 这个会话用的哪种登录。钩子没记（老钩子、还没发过第一条消息）就是系统看出来的那个；macOS / Windows 上系统看不出，是 None。
+/// 和 cam.py 的 refine_login 一致。
+fn refine_login(inf: &ProcInfo, rec: Option<&Value>) -> Option<String> {
+    let Some(env) = rec.and_then(|r| r.get("env")).and_then(Value::as_array) else {
+        return inf.login.clone();
+    };
+    let mut has = inf.env.clone();
+    for name in SESSION_SECRET_ENV {
+        if env.iter().any(|v| v.as_str() == Some(name)) && !has.contains(&name) {
+            has.push(name);
+        }
+    }
+    let hooked = rec
+        .and_then(|r| r.get("entry"))
+        .and_then(Value::as_str)
+        .filter(|e| !e.is_empty());
+    let entry = inf.entry.as_deref().filter(|e| !e.is_empty()).or(hooked);
+    if let Some(via) = session_login(&has, entry, inf.config.as_deref()) {
+        return Some(via.to_string());
+    }
+    // 钩子看到的比 /proc 全：/proc 那边当它在用 Key、其实没同意用的，退回配置目录 / 本机登录
+    match inf.login.as_deref() {
+        Some("api_key" | "api_key_maybe" | "own_token") => Some(
+            if inf.config.is_some() {
+                "config_dir"
+            } else {
+                "machine"
+            }
+            .to_string(),
+        ),
+        _ => inf.login.clone(),
     }
 }
 
@@ -1462,7 +1512,7 @@ fn session_rows(
             let model = meta.as_ref().and_then(|x| x.model.clone());
             let (win, exact) = context_window(model.as_deref());
             let used = meta.as_ref().and_then(|x| x.context_used);
-            let login = inf.login.clone();
+            let login = refine_login(&inf, m.rec.as_ref());
             let acc_id = match (&owner_of, login.as_deref()) {
                 (Some(f), None | Some("machine") | Some("unknown")) => {
                     started.and_then(f).or_else(|| only_cc.clone())

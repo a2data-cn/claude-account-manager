@@ -549,47 +549,205 @@ pub fn etime_secs(text: &str) -> Option<i64> {
     Some(total * 3600 + mins * 60 + secs)
 }
 
-/// 会话自己带登录的环境变量：只看有没有，值不读出来。与 cam.py 的 SESSION_SECRET_ENV 一致
-const SESSION_OWN_TOKEN_ENV: &[u8] = b"CLAUDE_CODE_OAUTH_TOKEN";
-const SESSION_API_KEY_ENV: [&[u8]; 2] = [b"ANTHROPIC_API_KEY", b"ANTHROPIC_AUTH_TOKEN"];
+/// 让会话不走订阅登录的几样环境变量：只看有没有，值不读出来。与 cam.py 的 SESSION_SECRET_ENV 一致。
+/// cam 的钩子（cam.py）是会话自己起的，带着它的环境变量，写 session-state.json 时也记下这几样有没有（"env"）
+pub const SESSION_SECRET_ENV: [&str; 3] = [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+];
 
-/// 一个 claude 会话用的是哪个登录（/proc/<pid>/environ 的内容，读不到传 None）：own_token（自带 token）、api_key、
-/// config_dir（别的配置目录）、machine（本机登录）、unknown。环境变量只看有没有，值当场丢掉；CLAUDE_CONFIG_DIR 的值
-/// 只用来和本机的配置目录（mine，已经解析过符号链接）比。与 cam.py 的 claude_sessions 里的判断一致。
-fn session_login(environ: Option<&[u8]>, mine: &Path) -> &'static str {
-    let Some(raw) = environ else {
-        return "unknown";
+/// 会话带着的那几样环境变量（has：SESSION_SECRET_ENV 里的名字）让它用的哪种登录：api_key / api_key_maybe / own_token；
+/// 都不是返回 None（接着看配置目录、本机登录）。先后按 Claude Code 自己的规矩（官方文档的 Authentication precedence）：
+/// - ANTHROPIC_AUTH_TOKEN：一定用
+/// - ANTHROPIC_API_KEY：脚本里（entry 不是 cli，比如 claude -p 的 sdk-cli）一定用；人在终端里用（cli）时 Claude Code 先问一次
+///   用不用，回答记在 .claude.json 的 customApiKeyResponses 里。approved / rejected 是同意过的、拒绝过的各有几条（读不了是 None）：
+///   一条同意过的都没有 → 没在用，接着往下看；只有同意过的 → 在用；两样都有、或者读不了 → api_key_maybe（看不出这一个是哪种）。
+///   entry 看不出来（None、空串）时不知道问没问过：没有拒绝过的算在用，有就是 api_key_maybe
+/// - CLAUDE_CODE_OAUTH_TOKEN：own_token
+///
+/// 只看名字和条数，不读值。和 cam.py 的 session_login_env 一致（tests/shared/sessions.json 的 login）。
+pub fn session_login_env(
+    has: &[&str],
+    entry: Option<&str>,
+    approved: Option<u64>,
+    rejected: Option<u64>,
+) -> Option<&'static str> {
+    let got = |k: &str| has.contains(&k);
+    if got("ANTHROPIC_AUTH_TOKEN") {
+        return Some("api_key");
+    }
+    if got("ANTHROPIC_API_KEY") {
+        let entry = entry.filter(|e| !e.is_empty());
+        if entry.is_some_and(|e| e != "cli") {
+            return Some("api_key");
+        }
+        let (Some(yes), Some(no)) = (approved, rejected) else {
+            return Some("api_key_maybe");
+        };
+        if no == 0 && (yes > 0 || entry.is_none()) {
+            return Some("api_key");
+        }
+        if yes > 0 || entry.is_none() {
+            return Some("api_key_maybe");
+        }
+    }
+    if got("CLAUDE_CODE_OAUTH_TOKEN") {
+        return Some("own_token");
+    }
+    None
+}
+
+/// .claude.json 的路径 → ((修改时间, 大小), (同意过几条, 拒绝过几条))：这个文件可以很大，没变就不重读
+type KeyAnswers = HashMap<PathBuf, ((Option<std::time::SystemTime>, u64), (u64, u64))>;
+static KEY_ANSWERS: Mutex<Option<KeyAnswers>> = Mutex::new(None);
+
+/// Claude Code 问“用不用环境变量里的这个 API Key”时记下的回答各有几条：(同意过的, 拒绝过的)；文件读不了是 (None, None)，
+/// 没有这个文件、没问过是 (0, 0)。cfg_dir 是会话自己的配置目录（没有就是本机的）。只数条数，不看内容（里面是 Key 的末尾 20 位）。
+/// 和 cam.py 的 api_key_answers 一致。
+pub fn api_key_answers(cfg_dir: Option<&Path>) -> (Option<u64>, Option<u64>) {
+    let path = match cfg_dir {
+        Some(d) => d.join(".claude.json"),
+        None => claude_json_file(),
     };
-    let (mut own, mut key, mut dir) = (false, false, None);
+    let md = match fs::metadata(&path) {
+        Ok(md) => md,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Some(0), Some(0)),
+        Err(_) => return (None, None),
+    };
+    let mark = (md.modified().ok(), md.len());
+    let mut g = KEY_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = g.get_or_insert_with(HashMap::new);
+    if let Some((m, out)) = cache.get(&path) {
+        if *m == mark {
+            return (Some(out.0), Some(out.1));
+        }
+    }
+    // Claude Code 正在写、写坏了：读不了，不猜
+    let Some(v) = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return (None, None);
+    };
+    let count = |k: &str| {
+        v.get("customApiKeyResponses")
+            .and_then(|r| r.get(k))
+            .and_then(Value::as_array)
+            .map_or(0, |a| a.len() as u64)
+    };
+    let out = (count("approved"), count("rejected"));
+    if cache.len() > 50 {
+        cache.clear();
+    }
+    cache.insert(path, (mark, out));
+    (Some(out.0), Some(out.1))
+}
+
+/// session_login_env，用得上那两个条数时才去读 .claude.json（绝大多数会话不带 Key，到不了这一步）。和 cam.py 的 session_login 一致
+pub(crate) fn session_login(
+    has: &[&str],
+    entry: Option<&str>,
+    cfg_dir: Option<&Path>,
+) -> Option<&'static str> {
+    let asked = entry.is_none_or(|e| e.is_empty() || e == "cli");
+    let need =
+        has.contains(&"ANTHROPIC_API_KEY") && !has.contains(&"ANTHROPIC_AUTH_TOKEN") && asked;
+    let (yes, no) = if need {
+        api_key_answers(cfg_dir)
+    } else {
+        (Some(0), Some(0))
+    };
+    session_login_env(has, entry, yes, no)
+}
+
+/// Claude Code 自己记的这个会话是从哪儿开的（<配置目录>/sessions/<pid>.json 的 entrypoint：cli、sdk-cli…），没记、读不了是 None
+fn registry_entrypoint(pid: u32, cfg_dir: &Path) -> Option<String> {
+    let v: Value = fs::read_to_string(cfg_dir.join("sessions").join(format!("{pid}.json")))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())?;
+    if v.get("pid").and_then(Value::as_u64) != Some(u64::from(pid)) {
+        return None;
+    }
+    v.get("entrypoint")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(|e| e.chars().take(40).collect())
+}
+
+/// 一个 claude 进程系统看得出的：已经运行了多少秒、用的哪个登录，再加认登录用的几样（给会话页和钩子记的合起来再认一次）
+#[derive(Clone, Default, Debug)]
+pub(crate) struct SessionSeen {
+    pub(crate) secs: Option<f64>,
+    /// own_token / api_key / api_key_maybe / config_dir / machine / unknown；看不出（macOS、Windows）是 None
+    pub(crate) login: Option<String>,
+    /// 它启动时带着的 SESSION_SECRET_ENV 里的名字
+    pub(crate) env: Vec<&'static str>,
+    /// 它自己的配置目录（就是本机的那个时是 None）
+    pub(crate) config: Option<PathBuf>,
+    /// Claude Code 记的入口（只在带着 ANTHROPIC_API_KEY 时去读）
+    pub(crate) entry: Option<String>,
+}
+
+/// /proc/<pid>/environ 里用得上的：带着 SESSION_SECRET_ENV 里的哪几样（只看有没有，值当场丢掉），和它自己的配置目录
+/// （CLAUDE_CONFIG_DIR 的值只用来和本机的配置目录 mine 比，mine 已经解析过符号链接；就是本机的那个时是 None）。
+/// 与 cam.py 的 _session_env 和 claude_sessions 里的判断一致。
+fn session_env(raw: &[u8], mine: &Path) -> (Vec<&'static str>, Option<PathBuf>) {
+    let (mut has, mut dir) = (Vec::new(), None);
     for kv in raw.split(|b| *b == 0) {
         let (k, v) = match kv.iter().position(|b| *b == b'=') {
             Some(i) => (&kv[..i], &kv[i + 1..]),
             None => (kv, &kv[kv.len()..]),
         };
-        if k == SESSION_OWN_TOKEN_ENV {
-            own |= !v.is_empty();
-        } else if SESSION_API_KEY_ENV.contains(&k) {
-            key |= !v.is_empty();
+        if let Some(name) = SESSION_SECRET_ENV.iter().find(|n| n.as_bytes() == k) {
+            if !v.is_empty() && !has.contains(name) {
+                has.push(*name);
+            }
         } else if k == b"CLAUDE_CONFIG_DIR" {
             dir = Some(String::from_utf8_lossy(v).into_owned());
         }
     }
-    let elsewhere = dir.filter(|d| !d.is_empty()).is_some_and(|d| {
-        let p = match d.strip_prefix('~') {
-            Some("") => home_dir(),
-            Some(rest) if rest.starts_with('/') => home_dir().join(&rest[1..]),
-            _ => PathBuf::from(&d),
+    let config = dir
+        .filter(|d| !d.is_empty())
+        .map(|d| {
+            real_path(match d.strip_prefix('~') {
+                Some("") => home_dir(),
+                Some(rest) if rest.starts_with('/') => home_dir().join(&rest[1..]),
+                _ => PathBuf::from(&d),
+            })
+        })
+        .filter(|p| p != mine);
+    (has, config)
+}
+
+/// 一个 claude 会话系统看得出的登录（/proc/<pid>/environ 的内容，读不到传 None）：own_token（自带 token）、api_key、
+/// api_key_maybe、config_dir（别的配置目录）、machine（本机登录）、unknown。规则见 session_login_env。
+fn session_seen(pid: u32, environ: Option<&[u8]>, mine: &Path) -> SessionSeen {
+    let Some(raw) = environ else {
+        return SessionSeen {
+            login: Some("unknown".into()),
+            ..SessionSeen::default()
         };
-        real_path(p) != mine
-    });
-    if own {
-        "own_token"
-    } else if key {
-        "api_key"
-    } else if elsewhere {
-        "config_dir"
+    };
+    let (env, config) = session_env(raw, mine);
+    let entry = if env.contains(&"ANTHROPIC_API_KEY") {
+        registry_entrypoint(pid, config.as_deref().unwrap_or(mine))
     } else {
-        "machine"
+        None
+    };
+    let login =
+        session_login(&env, entry.as_deref(), config.as_deref()).unwrap_or(if config.is_some() {
+            "config_dir"
+        } else {
+            "machine"
+        });
+    SessionSeen {
+        secs: None,
+        login: Some(login.to_string()),
+        env,
+        config,
+        entry,
     }
 }
 
@@ -605,14 +763,21 @@ fn proc_start_secs(stat: &str) -> Option<f64> {
     Some(ticks as f64 / PROC_TICKS_PER_SEC)
 }
 
-/// 这些 claude 进程各自 (已经运行了多少秒, 用的哪个登录)，看不出来的是 None。Linux 读 /proc，登录方式也看得出；
+/// 这些 claude 进程各自已经运行了多少秒、用的哪个登录（SessionSeen），看不出来的是 None。Linux 读 /proc，登录方式也看得出；
 /// macOS 用 ps 的 etime，只有运行时长；Windows 什么都看不出。与 cam.py 的 claude_sessions / _ps_etimes 对应。
-pub(crate) fn session_ages(pids: &[u32]) -> HashMap<u32, (Option<f64>, Option<String>)> {
+pub(crate) fn session_ages(pids: &[u32]) -> HashMap<u32, SessionSeen> {
     if let Some(fake) = fake_sessions() {
         return fake
             .unwrap_or_default()
             .into_iter()
-            .map(|f| (f.pid, (f.secs, f.login)))
+            .map(|f| {
+                let seen = SessionSeen {
+                    secs: f.secs,
+                    login: f.login,
+                    ..SessionSeen::default()
+                };
+                (f.pid, seen)
+            })
             .collect();
     }
     let mut out = HashMap::new();
@@ -626,12 +791,12 @@ pub(crate) fn session_ages(pids: &[u32]) -> HashMap<u32, (Option<f64>, Option<St
         let mine = real_path(claude_config_dir());
         for &pid in pids {
             let dir = Path::new("/proc").join(pid.to_string());
-            let login = session_login(fs::read(dir.join("environ")).ok().as_deref(), &mine);
+            let mut seen = session_seen(pid, fs::read(dir.join("environ")).ok().as_deref(), &mine);
             let started = fs::read(dir.join("stat"))
                 .ok()
                 .and_then(|raw| proc_start_secs(&String::from_utf8_lossy(&raw)));
-            let secs = uptime.zip(started).map(|(up, st)| (up - st).max(0.0));
-            out.insert(pid, (secs, Some(login.to_string())));
+            seen.secs = uptime.zip(started).map(|(up, st)| (up - st).max(0.0));
+            out.insert(pid, seen);
         }
     } else {
         let list: Vec<String> = pids.iter().map(u32::to_string).collect();
@@ -641,7 +806,11 @@ pub(crate) fn session_ages(pids: &[u32]) -> HashMap<u32, (Option<f64>, Option<St
             let f: Vec<&str> = line.split_whitespace().collect();
             if let [pid, etime] = f[..] {
                 if let Ok(pid) = pid.parse::<u32>() {
-                    out.insert(pid, (etime_secs(etime).map(|x| x as f64), None));
+                    let seen = SessionSeen {
+                        secs: etime_secs(etime).map(|x| x as f64),
+                        ..SessionSeen::default()
+                    };
+                    out.insert(pid, seen);
                 }
             }
         }
@@ -670,11 +839,11 @@ pub fn pending_holders(p: &Value) -> Option<usize> {
     let pids: Vec<u32> = procs.iter().map(|(pid, _)| *pid).collect();
     let info = session_ages(&pids);
     let holds = |pid: &u32| match info.get(pid) {
-        Some((secs, login)) => {
+        Some(seen) => {
             !matches!(
-                login.as_deref(),
+                seen.login.as_deref(),
                 Some("own_token" | "api_key" | "config_dir")
-            ) && !secs.is_some_and(|age| age < since)
+            ) && !seen.secs.is_some_and(|age| age < since)
         }
         None => true,
     };
@@ -2032,25 +2201,38 @@ mod session_tests {
     }
 
     #[test]
-    fn session_login_only_looks_at_which_variables_are_set() {
+    fn session_env_only_looks_at_which_variables_are_set() {
         let mine = std::env::temp_dir().join(format!("cam-engine-cfg-{}", new_id()));
         let env = |pairs: &[&str]| pairs.join("\0").into_bytes();
-        let login = |raw: &[u8]| session_login(Some(raw), &mine);
-        assert_eq!(session_login(None, &mine), "unknown"); // environ 读不到
+        let seen = |raw: &[u8]| session_seen(1, Some(raw), &mine);
+        let login = |raw: &[u8]| seen(raw).login.unwrap();
+        // environ 读不到
+        assert_eq!(
+            session_seen(1, None, &mine).login.as_deref(),
+            Some("unknown")
+        );
         assert_eq!(login(&env(&["PATH=/usr/bin", "HOME=/home/me"])), "machine");
         assert_eq!(login(b""), "machine");
         assert_eq!(
             login(&env(&["PATH=/usr/bin", "CLAUDE_CODE_OAUTH_TOKEN=x"])),
             "own_token"
         );
+        // 没有 .claude.json、入口看不出：没拒绝过，算在用
         assert_eq!(login(&env(&["ANTHROPIC_API_KEY=x"])), "api_key");
         assert_eq!(login(&env(&["ANTHROPIC_AUTH_TOKEN=x"])), "api_key");
-        // 两样都有：自带 token 的优先
+        // 两样都有：Claude Code 先用 Key（没拒绝过）
         assert_eq!(
             login(&env(&["ANTHROPIC_API_KEY=x", "CLAUDE_CODE_OAUTH_TOKEN=x"])),
-            "own_token"
+            "api_key"
         );
-        // 设了但是空的不算
+        // 设了但是空的不算；值不留下
+        let got = seen(&env(&[
+            "CLAUDE_CODE_OAUTH_TOKEN=",
+            "ANTHROPIC_API_KEY=sk-ant-SECRET",
+            "ANTHROPIC_AUTH_TOKEN=",
+        ]));
+        assert_eq!(got.env, vec!["ANTHROPIC_API_KEY"]);
+        assert!(!format!("{got:?}").contains("SECRET"));
         assert_eq!(
             login(&env(&["CLAUDE_CODE_OAUTH_TOKEN=", "ANTHROPIC_API_KEY="])),
             "machine"
@@ -2058,11 +2240,65 @@ mod session_tests {
         // 配置目录就是本机这个：本机登录；别的目录：各用各的
         let same = format!("CLAUDE_CONFIG_DIR={}", mine.display());
         assert_eq!(login(&env(&[&same])), "machine");
+        let other = seen(&env(&["CLAUDE_CONFIG_DIR=/somewhere/else/claude"]));
+        assert_eq!(other.login.as_deref(), Some("config_dir"));
         assert_eq!(
-            login(&env(&["CLAUDE_CONFIG_DIR=/somewhere/else/claude"])),
-            "config_dir"
+            other.config.as_deref(),
+            Some(Path::new("/somewhere/else/claude"))
         );
         assert_eq!(login(&env(&["CLAUDE_CONFIG_DIR="])), "machine");
+    }
+
+    #[test]
+    fn key_sessions_follow_the_use_this_key_answer() {
+        // 会话自己的配置目录里的 .claude.json 和 sessions/<pid>.json：终端里问过、没同意用的不算在用 Key
+        let dir = std::env::temp_dir().join(format!("cam-engine-key-{}", new_id()));
+        fs::create_dir_all(dir.join("sessions")).unwrap();
+        let mine = std::env::temp_dir().join(format!("cam-engine-cfg-{}", new_id()));
+        let raw = format!(
+            "ANTHROPIC_API_KEY=sk-ant-SECRET\0CLAUDE_CONFIG_DIR={}",
+            dir.display()
+        )
+        .into_bytes();
+        let entry = |pid: u32, e: &str| {
+            fs::write(
+                dir.join("sessions").join(format!("{pid}.json")),
+                json!({"pid": pid, "entrypoint": e}).to_string(),
+            )
+            .unwrap();
+        };
+        let answers = |yes: &[&str], no: &[&str]| {
+            fs::write(
+                dir.join(".claude.json"),
+                json!({"customApiKeyResponses": {"approved": yes, "rejected": no}}).to_string(),
+            )
+            .unwrap();
+        };
+        let login = |pid: u32| session_seen(pid, Some(&raw), &mine).login.unwrap();
+        entry(7, "cli");
+        entry(8, "sdk-cli");
+        fs::write(dir.join("sessions").join("9.json"), "{\"pid\": 1}").unwrap(); // 别的进程留下的
+        assert_eq!(api_key_answers(Some(&dir)), (Some(0), Some(0)));
+        assert_eq!(login(7), "config_dir"); // 正问着，还没同意
+        assert_eq!(login(8), "api_key"); // 脚本里一定用
+        assert_eq!(login(9), "api_key"); // 入口看不出、没拒绝过
+        answers(&[], &["tail-of-a-rejected-key"]);
+        assert_eq!(api_key_answers(Some(&dir)), (Some(0), Some(1)));
+        assert_eq!(login(7), "config_dir");
+        assert_eq!(login(8), "api_key");
+        assert_eq!(login(9), "api_key_maybe");
+        answers(&["tail-of-an-approved-key"], &[]);
+        assert_eq!(login(7), "api_key");
+        answers(
+            &["tail-of-an-approved-key", "x"],
+            &["tail-of-a-rejected-key"],
+        );
+        assert_eq!(api_key_answers(Some(&dir)), (Some(2), Some(1)));
+        assert_eq!(login(7), "api_key_maybe");
+        fs::write(dir.join(".claude.json"), "{ half written").unwrap();
+        assert_eq!(api_key_answers(Some(&dir)), (None, None));
+        assert_eq!(login(7), "api_key_maybe");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

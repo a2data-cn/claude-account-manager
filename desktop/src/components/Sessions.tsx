@@ -18,7 +18,9 @@ const CATS: [Cat, string, string][] = [
   ["images", "图片", "var(--c6)"],
   ["other", "其他（估算）", "var(--c4)"],
 ];
-const LOGIN: Record<string, string> = { own_token: "自带的号", api_key: "API Key", config_dir: "单独的配置目录", unknown: "看不出用的哪个号" };
+const LOGIN: Record<string, string> = {
+  own_token: "自带的号", api_key: "API Key", api_key_maybe: "可能在用 API Key", config_dir: "单独的配置目录", unknown: "看不出用的哪个号",
+};
 const FILTERS: [string, string][] = [["all", "全部"], ["files", "读过的文件"], ["tools", "工具结果"], ["images", "图片"], ["chat", "对话"]];
 const COLOR = Object.fromEntries(CATS.map(([k, , c]) => [k, c])) as Record<Cat, string>;
 const CNAME = Object.fromEntries(CATS.map(([k, n]) => [k, n])) as Record<Cat, string>;

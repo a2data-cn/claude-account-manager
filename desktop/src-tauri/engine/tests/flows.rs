@@ -4757,6 +4757,96 @@ fn vault_routes_encrypt_passwords_and_require_unlock_and_mail_configuration() {
 }
 
 #[test]
+fn sessions_know_key_logins_from_the_hook() {
+    // macOS / Windows 读不到别的进程的环境变量：会话用的是 Key 还是订阅登录，按 cam 的钩子记的那几样环境变量认。
+    // ANTHROPIC_AUTH_TOKEN 一定用；ANTHROPIC_API_KEY 在脚本里一定用，人在终端里用时看 Claude Code 记的回答（只数条数）：
+    // 没同意过就还是订阅登录，照旧按启动时间认是哪个号。对应 test_cam.py 的 test_sessions_know_key_logins_from_the_hook
+    let e = Env::new();
+    let now = chrono::Utc::now().timestamp() as f64;
+    fake_sessions("301:3600,302:3600,303:3600,304:3600,305:3600");
+    let cam = e.root.join("cam");
+    std::fs::create_dir_all(&cam).unwrap();
+    let rec = |pid: u64, env: Option<&[&str]>, entry: &str| {
+        let mut r = json!({"state": "idle", "last_ts": now - 30.0, "pids": [pid], "cwd": "", "transcript": ""});
+        if let Some(env) = env {
+            r["env"] = json!(env);
+            r["entry"] = json!(entry);
+        }
+        r
+    };
+    std::fs::write(
+        cam.join("session-state.json"),
+        json!({"sessions": {
+            "s-token": rec(301, Some(&["ANTHROPIC_AUTH_TOKEN"]), "cli"),
+            "s-script": rec(302, Some(&["ANTHROPIC_API_KEY"]), "sdk-cli"),
+            "s-asked": rec(303, Some(&["ANTHROPIC_API_KEY"]), "cli"),
+            "s-old-hook": rec(304, None, ""),
+            "s-plain": rec(305, Some(&[]), "cli")}})
+        .to_string(),
+    )
+    .unwrap();
+    let store = Store::new();
+    let mut d = store.load().unwrap();
+    d["accounts"] = json!([{"id": "a1", "kind": "claude_code", "label": "个人号"}, {"id": "b1", "kind": "claude_code", "label": "工作号"}]);
+    d["active"] = json!({"claude_code": "a1"});
+    d["switch_log"] = json!([{"at": ago(10000), "id": "b1"}, {"at": ago(600), "id": "a1"}]);
+    store.save(&mut d).unwrap();
+    let claude_json = e.root.join("claude/.claude.json");
+    let answers = |yes: &[&str], no: &[&str]| {
+        std::fs::create_dir_all(claude_json.parent().unwrap()).unwrap();
+        std::fs::write(
+            &claude_json,
+            json!({"customApiKeyResponses": {"approved": yes, "rejected": no},
+                   "oauthAccount": {"emailAddress": "x@example.com"}})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let view = || route(&store, "GET", "/api/sessions", &Value::Null).1;
+    let row = |pid: u64| {
+        let v = view();
+        let r = v["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["pid"] == pid)
+            .unwrap()
+            .clone();
+        (r["login"].clone(), r["account"].clone())
+    };
+    let _ = std::fs::remove_file(&claude_json); // 还没有 .claude.json：没问过
+    assert_eq!(row(301), (json!("api_key"), Value::Null));
+    assert_eq!(row(302), (json!("api_key"), Value::Null));
+    // 终端里、没同意过：还是订阅登录，一小时前登录的是工作号
+    assert_eq!(row(303), (Value::Null, json!("工作号")));
+    assert_eq!(row(304), (Value::Null, json!("工作号"))); // 老钩子没记：照旧
+    assert_eq!(row(305), (Value::Null, json!("工作号")));
+    answers(&[], &["TAIL-OF-REJECTED-KEY"]);
+    assert_eq!(row(303), (Value::Null, json!("工作号")));
+    answers(&["TAIL-OF-APPROVED-KEY"], &[]);
+    assert_eq!(row(303), (json!("api_key"), Value::Null));
+    answers(&["TAIL-OF-APPROVED-KEY"], &["TAIL-OF-REJECTED-KEY"]);
+    assert_eq!(row(303), (json!("api_key_maybe"), Value::Null));
+    let v = view();
+    let text = |pid: u64| {
+        v["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["pid"] == pid)
+            .unwrap()["login_text"]
+            .clone()
+    };
+    assert!(text(301).as_str().unwrap().contains("API Key"));
+    assert!(text(303).as_str().unwrap().contains("/status"));
+    assert_eq!(text(305), Value::Null);
+    assert!(!v.to_string().contains("TAIL-OF"));
+    std::fs::write(&claude_json, "{ half written").unwrap();
+    assert_eq!(row(303), (json!("api_key_maybe"), Value::Null)); // 读不了：不猜
+    fake_sessions("");
+}
+
+#[test]
 fn sessions_page_matches_processes_and_reads_transcripts() {
     // 会话页：进程对上会话（钩子记的 pid → 工作目录 → 那个目录里最新的记录），读出状态、模型、几轮、上下文；组成只给还在跑的
     // 会话；/api/state 里数几个在回答、几个等你确认；消息内容不出现在返回里。对应 test_cam.py 的 test_sessions_view

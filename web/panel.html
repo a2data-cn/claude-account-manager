@@ -3769,7 +3769,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   const SS_STATE = { busy: ["在回答", "busy"], waiting: ["等你确认", "wait"], idle: ["空闲", ""] };
   const SS_HEALTH = { ok: ["健康", "ss-ok", ""], high: ["快满了", "ss-warn", "warn"], full: ["很满", "ss-hot", "hot"] };
   const SS_CATS = [["chat", "对话", "var(--c2)"], ["files", "读过的文件", "var(--c3)"], ["tools", "工具结果", "var(--c1)"], ["images", "图片", "var(--c6)"], ["other", "其他（估算）", "var(--c4)"]];
-  const SS_LOGIN = { own_token: "自带的号", api_key: "API Key", config_dir: "单独的配置目录", unknown: "看不出用的哪个号" };
+  const SS_LOGIN = { own_token: "自带的号", api_key: "API Key", api_key_maybe: "可能在用 API Key", config_dir: "单独的配置目录", unknown: "看不出用的哪个号" };
   const ssWho = (r) => r.account ? mail(r.account) : SS_LOGIN[r.login] || "看不出用的哪个号";
   const SS_FILTERS = [["all", "全部"], ["files", "读过的文件"], ["tools", "工具结果"], ["images", "图片"], ["chat", "对话"]];
   let ssView = null, ssDetail = null, ssSel = null, ssFilter = "all", ssAll = false, ssTimer = null, ssLoading = false;

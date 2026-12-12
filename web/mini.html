@@ -816,7 +816,7 @@ button { font: inherit; color: inherit; }
   let sess = null, sessErr = false;
   const SSTATE = { busy: ["在回答", "busy"], waiting: ["等你确认", "wait"], idle: ["空闲", ""] };
   const SHEALTH = { ok: ["健康", ""], high: ["快满了", "warn"], full: ["很满", "hot"] };
-  const SLOGIN = { own_token: "自带的号", api_key: "API Key", config_dir: "单独的配置目录" };
+  const SLOGIN = { own_token: "自带的号", api_key: "API Key", api_key_maybe: "可能在用 API Key", config_dir: "单独的配置目录" };
   const ktok = (n) => n == null ? "–" : n >= 1e6 ? Math.round(n / 1e5) / 10 + "M" : n >= 1e3 ? Math.round(n / 100) / 10 + "K" : String(n);
   function sessionsHtml() {
     if (!sess) return `<div class="tile glass empty">${sessErr ? "没读到正在运行的会话，稍后会自动再试" : "正在看这台电脑上的 Claude Code…"}</div>`;

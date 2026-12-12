@@ -53,6 +53,10 @@ SESSION_STATE_FILE = "session-state.json"
 SESSION_STATE_KEEP = 3 * 86400  # 秒：这么久没事件的记录（会话被强关、SessionEnd 没来）写的时候顺手删掉
 HOOK_STATE = {"UserPromptSubmit": "busy", "Stop": "idle", "PermissionRequest": "waiting", "SessionEnd": None}
 HOOK_RESUME_EVENTS = ("PostToolUse", "PostToolUseFailure", "PermissionDenied")  # 等你确认 → 答过了，接着跑
+# 让会话不走订阅登录的几样环境变量。钩子是会话自己起的，带着它的环境变量：写上面那条记录时顺便记下这几样有没有
+# （"env"，只记名字，不读值）和它是从哪儿开的（"entry"），会话页拿它认“这个会话用的是 Key 还是订阅登录”（session_login_env）。
+# macOS / Windows 上读不到别的进程的环境变量，只有这一个办法；Linux 上 /proc 里看不到写在 settings.json 的 env 里的，也靠它补上
+SESSION_SECRET_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
 
 def home() -> str:
@@ -183,7 +187,9 @@ def _note_session_state(event, name, sid, now):
             rec.setdefault("first_ts", now)
             rec.update(state=new, last_ts=now, pids=_hook_pids() or rec.get("pids") or [],
                        cwd=str(event.get("cwd") or rec.get("cwd") or ""),
-                       transcript=str(event.get("transcript_path") or rec.get("transcript") or ""))
+                       transcript=str(event.get("transcript_path") or rec.get("transcript") or ""),
+                       env=[k for k in SESSION_SECRET_ENV if os.environ.get(k)],
+                       entry=str(os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "")[:40])
             sessions[sid] = rec
         path = session_state_path()
         if not sessions:
@@ -5710,6 +5716,8 @@ def merge_registry(info, e, now):
         out["sid"] = e["sid"]
     if e.get("state"):
         out["state"] = e["state"]
+    if e.get("entry") and not out.get("entry"):
+        out["entry"] = e["entry"]
     return out
 
 
@@ -5721,10 +5729,13 @@ def claude_session_registry(pids):
     out = {}
     for pid in pids:
         try:
-            e = registry_entry(read_json(os.path.join(d, f"{pid}.json"), None), pid)
+            v = read_json(os.path.join(d, f"{pid}.json"), None)
+            e = registry_entry(v, pid)
         except (CamError, OSError, ValueError):  # Claude Code 正在写，读到一半
             e = None
         if e:
+            if isinstance(v.get("entrypoint"), str) and v["entrypoint"].strip():  # 从哪儿开的（cli、sdk-cli…）：认登录用，见 session_login_env
+                e["entry"] = v["entrypoint"].strip()[:40]
             out[pid] = e
     return out
 
@@ -5748,7 +5759,7 @@ def _proc_info_os(procs):
     if proc_root():
         for s in claude_sessions() or []:
             if s["pid"] in out:
-                out[s["pid"]] = {"cwd": s["cwd"], "secs": s["secs"], "bot": s["bot"], "login": s["login"]}
+                out[s["pid"]] = {k: s[k] for k in ("cwd", "secs", "bot", "login", "env", "config", "entry")}
         return out
     if IS_WIN:
         # 和 running_claude_processes 共用一次进程表；有了运行时长，才能按切换记录认出会话用的是哪个号
@@ -5943,7 +5954,7 @@ def _session_rows(procs, data=None, detail=False):
             model = (meta or {}).get("model")
             win, exact = context_window(model)
             used = (meta or {}).get("context_used")
-            login = inf.get("login")
+            login = refine_login(inf, rec)
             acc_id = None
             if login in (None, "machine", "unknown") and owner_of:
                 acc_id = (owner_of(started) if started else None) or only_cc
@@ -17157,10 +17168,10 @@ def exc_brief(limit=6):
     where = " < ".join(f"{os.path.basename(fr.filename)}:{fr.lineno} {fr.name}"
                        for fr in reversed(traceback.extract_tb(tb)[-limit:]))
     return f"{et.__name__ if et else '?'}: {ev}" + (f"（{where}）" if where else "")
-SESSION_SECRET_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")  # 只看有没有，不读值
 SESSION_INFO_ENV = ("TMUX", "FEISHU_SESSION", "DINGTALK_SESSION", "DISCORD_STATE_DIR", "CLAUDE_CONFIG_DIR")
 LOGIN_TEXT = {"machine": "本机登录，切号会跟着换", "own_token": "用自己的号（CLAUDE_CODE_OAUTH_TOKEN），切号不影响",
               "api_key": "用 API Key（环境变量），不走订阅登录，切号不影响",
+              "api_key_maybe": "环境变量里有 API Key，看不出这个会话用没用它（在会话里运行 /status 能看到）",
               "config_dir": "用单独的配置目录（CLAUDE_CONFIG_DIR），切号不影响",
               "unknown": "读不到它的环境变量，看不出用的哪个登录"}
 PLAN_NAME = {"pro": "Pro", "max": "Max", "team": "Team", "enterprise": "Enterprise", "free": "Free", "api": "API"}
@@ -17434,6 +17445,98 @@ def bot_label(bot, name):
     return bot_name(bot) + ("主会话" if name == "main" else f" {name}")
 
 
+def session_login_env(has, entry, approved, rejected):
+    """会话带着的那几样环境变量（has：SESSION_SECRET_ENV 里的名字）让它用的哪种登录：api_key / api_key_maybe / own_token；
+    都不是返回 None（接着看配置目录、本机登录）。先后按 Claude Code 自己的规矩（官方文档的 Authentication precedence）：
+
+    - ANTHROPIC_AUTH_TOKEN：一定用
+    - ANTHROPIC_API_KEY：脚本里（entry 不是 cli，比如 claude -p 的 sdk-cli）一定用；人在终端里用（cli）时 Claude Code 先问一次
+      用不用，回答记在 .claude.json 的 customApiKeyResponses 里。approved / rejected 是同意过的、拒绝过的各有几条（读不了是 None）：
+      一条同意过的都没有 → 没在用，接着往下看；只有同意过的 → 在用；两样都有、或者读不了 → api_key_maybe（看不出这一个是哪种）。
+      entry 看不出来（None）时不知道问没问过：没有拒绝过的算在用，有就是 api_key_maybe
+    - CLAUDE_CODE_OAUTH_TOKEN：own_token
+
+    只看名字和条数，不读值。和 Rust 版 claude::session_login_env 一致（tests/shared/sessions.json 的 login）。"""
+    has = set(has or ())
+    if "ANTHROPIC_AUTH_TOKEN" in has:
+        return "api_key"
+    if "ANTHROPIC_API_KEY" in has:
+        if entry and entry != "cli":
+            return "api_key"
+        if type(approved) is not int or type(rejected) is not int:
+            return "api_key_maybe"
+        if not rejected and (approved or not entry):
+            return "api_key"
+        if approved or not entry:
+            return "api_key_maybe"
+    if "CLAUDE_CODE_OAUTH_TOKEN" in has:
+        return "own_token"
+    return None
+
+
+_KEY_ANSWERS = {}  # .claude.json 的路径 -> ((修改时间, 大小), (同意过几条, 拒绝过几条))：这个文件可以很大，没变就不重读
+
+
+def api_key_answers(cfg_dir=None):
+    """Claude Code 问“用不用环境变量里的这个 API Key”时记下的回答各有几条：(同意过的, 拒绝过的)；文件读不了是 (None, None)，
+    没有这个文件、没问过是 (0, 0)。cfg_dir 是会话自己的配置目录（没有就是本机的）。只数条数，不看内容（里面是 Key 的末尾 20 位）。"""
+    path = os.path.join(cfg_dir, ".claude.json") if cfg_dir else claude_json_file()
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return (0, 0)
+    except OSError:
+        return (None, None)
+    mark = (st.st_mtime_ns, st.st_size)
+    hit = _KEY_ANSWERS.get(path)
+    if hit and hit[0] == mark:
+        return hit[1]
+    try:
+        with open(path, encoding="utf-8") as f:
+            r = json.load(f)
+        r = r.get("customApiKeyResponses") if isinstance(r, dict) else None
+        out = tuple(len(r[k]) if isinstance(r, dict) and isinstance(r.get(k), list) else 0 for k in ("approved", "rejected"))
+    except (OSError, ValueError):  # Claude Code 正在写、写坏了
+        return (None, None)
+    if len(_KEY_ANSWERS) > 50:
+        _KEY_ANSWERS.clear()
+    _KEY_ANSWERS[path] = (mark, out)
+    return out
+
+
+def session_login(has, entry, cfg_dir=None):
+    """session_login_env，用得上那两个条数时才去读 .claude.json（绝大多数会话不带 Key，到不了这一步）。"""
+    has = set(has or ())
+    need = "ANTHROPIC_API_KEY" in has and "ANTHROPIC_AUTH_TOKEN" not in has and (not entry or entry == "cli")
+    return session_login_env(has, entry, *(api_key_answers(cfg_dir) if need else (0, 0)))
+
+
+def registry_entrypoint(pid, cfg_dir=None):
+    """Claude Code 自己记的这个会话是从哪儿开的（<配置目录>/sessions/<pid>.json 的 entrypoint：cli、sdk-cli…），没记、读不了是 None。"""
+    try:
+        with open(os.path.join(cfg_dir or claude_config_dir(), "sessions", f"{pid}.json"), encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return None
+    e = v.get("entrypoint") if isinstance(v, dict) and v.get("pid") == pid else None
+    return e.strip()[:40] or None if isinstance(e, str) else None
+
+
+def refine_login(inf, rec):
+    """系统看出来的（inf，claude_proc_info 的一项）加上钩子记的那几样环境变量（rec，session-state.json 里这个会话的那条）：
+    这个会话用的哪种登录。钩子没记（老钩子、还没发过第一条消息）就是系统看出来的那个；macOS / Windows 上系统看不出，是 None。"""
+    env = rec.get("env") if isinstance(rec, dict) else None
+    base = inf.get("login")
+    if not isinstance(env, list):
+        return base
+    entry = inf.get("entry") or (rec["entry"] if isinstance(rec.get("entry"), str) and rec["entry"] else None)
+    via = session_login({k for k in env if k in SESSION_SECRET_ENV} | set(inf.get("env") or ()), entry, inf.get("config"))
+    if via:
+        return via
+    # 钩子看到的比 /proc 全：/proc 那边当它在用 Key、其实没同意用的，退回配置目录 / 本机登录
+    return ("config_dir" if inf.get("config") else "machine") if base in ("api_key", "api_key_maybe", "own_token") else base
+
+
 def _session_env(raw):
     """从 environ 里只挑要用的：机器人标记留原值，CLAUDE_CODE_OAUTH_TOKEN 这类只记有没有，值当场丢掉。"""
     env, has = {}, set()
@@ -17449,9 +17552,11 @@ def _session_env(raw):
 
 
 def claude_sessions():
-    """正在运行的 Claude Code 会话（读 /proc，只有 Linux）：[{"pid", "cwd", "secs", "bot", "login"}]；别的系统返回 None。
+    """正在运行的 Claude Code 会话（读 /proc，只有 Linux）：[{"pid", "cwd", "secs", "bot", "login", "env", "config", "entry"}]；
+    别的系统返回 None。
 
-    login 是 LOGIN_TEXT 里的一种。环境变量只看有没有，不读出值；CLAUDE_CONFIG_DIR 的值只用来和本机的配置目录比，不显示。
+    login 是 LOGIN_TEXT 里的一种（规则见 session_login_env）。环境变量只看有没有，不读出值（"env" 是带着的那几样的名字）；
+    CLAUDE_CONFIG_DIR 的值只用来和本机的配置目录比，不显示（"config" 是它自己的配置目录，就是本机的那个时是 None）。
     """
     root = proc_root()
     if not root:
@@ -17476,16 +17581,13 @@ def claude_sessions():
             continue
         raw = _proc_file(root, pid, "environ")
         env, has = _session_env(raw)
+        config = os.path.realpath(os.path.expanduser(env["CLAUDE_CONFIG_DIR"])) if env.get("CLAUDE_CONFIG_DIR") else mine
+        config = None if config == mine else config
+        entry = registry_entrypoint(pid, config) if "ANTHROPIC_API_KEY" in has else None
         if raw is None:
             login = "unknown"
-        elif "CLAUDE_CODE_OAUTH_TOKEN" in has:
-            login = "own_token"
-        elif has:
-            login = "api_key"
-        elif env.get("CLAUDE_CONFIG_DIR") and os.path.realpath(os.path.expanduser(env["CLAUDE_CONFIG_DIR"])) != mine:
-            login = "config_dir"
         else:
-            login = "machine"
+            login = session_login(has, entry, config) or ("config_dir" if config else "machine")
         try:
             cwd = os.readlink(os.path.join(root, str(pid), "cwd"))
         except OSError:
@@ -17496,7 +17598,8 @@ def claude_sessions():
                 secs = max(0.0, uptime - int(stat.rsplit(b")", 1)[1].split()[19]) / ticks)
             except (IndexError, ValueError):
                 pass
-        out.append({"pid": pid, "cwd": cwd, "secs": secs, "bot": session_bot(env), "login": login})
+        out.append({"pid": pid, "cwd": cwd, "secs": secs, "bot": session_bot(env), "login": login,
+                    "env": sorted(has), "config": config, "entry": entry})
     return out
 
 
