@@ -2753,6 +2753,7 @@ class CamTest(unittest.TestCase):
             cam._KEY_ANSWERS.clear()
             self.assertEqual(rows()[303], ("api_key_maybe", None))  # 读不了：不猜
 
+    @unittest.skipIf(os.name == "nt", "用假的 /proc 当进程表（Linux 的做法）；Windows 上会话页看的是系统的进程表，那条路在上一条用例里测")
     def test_linux_sessions_combine_proc_and_hook_for_key_logins(self):
         """Linux：/proc 里看得到启动时就带着的环境变量，写在 settings.json 的 env 里的看不到，靠钩子记的补上；
         带着 API Key 但在终端里没同意用的，还是本机登录（切号时要算它一个）。"""
