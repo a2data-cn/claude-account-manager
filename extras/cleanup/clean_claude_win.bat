@@ -77,6 +77,9 @@ set /a DRYRUN_SET_COUNT=0
 REM winget/npm 路径缓存(防 PATH 劫持,首次 where 之后用全路径)
 set "WINGET_PATH="
 set "NPM_PATH="
+set "PNPM_PATH="
+set "YARN_PATH="
+set "BUN_PATH="
 
 REM 关键环境变量必须存在,否则一切路径都不可信,直接中止(防空变量误删)
 if not defined USERPROFILE   ( echo [致命] 环境变量 USERPROFILE 未定义,已中止. & goto fatal )
@@ -147,6 +150,11 @@ if "%DO_BACKUP%"=="1" (
 ) else (
     echo   备份功能：已关闭  ^(/nobackup 已生效;清理后无法回滚^)
 )
+REM 备份里有登录凭证:脚本放在同步盘里时提醒一句,只提醒不拦
+set "IN_SYNC_DIR=0"
+echo "%SCRIPT_DIR%"| findstr /i /c:"OneDrive" /c:"Dropbox" /c:"iCloudDrive" /c:"Nutstore" /c:"BaiduSyncdisk" /c:"Google Drive" >nul 2>&1
+if not errorlevel 1 set "IN_SYNC_DIR=1"
+if "%DO_BACKUP%"=="1" if "%IN_SYNC_DIR%"=="1" echo   [注意] 脚本所在的文件夹看起来在同步盘里,备份里有登录凭证,会被同步上去;建议把脚本拷到不同步的本机文件夹再运行
 echo.
 
 REM ============================================================
@@ -300,7 +308,7 @@ if "%MODE%"=="cache" (
     REM 2a. 新版 MSIX/商店版 -> Remove-AppxPackage (Win8+)  不可还原
     if "%DRYRUN%"=="1" call :log "  [预演] 将卸载 MSIX/商店版桌面端 (跳过)"
     if "%DRYRUN%"=="1" call :uninstall_log "MSIX/AppxPackage *Claude* (Remove-AppxPackage,不可还原)"
-    if "%DRYRUN%"=="0" powershell -NoProfile -Command "$a=Get-AppxPackage *Claude* -ErrorAction SilentlyContinue; if($a){ $a | ForEach-Object { Remove-AppxPackage $_.PackageFullName -ErrorAction SilentlyContinue } ; 'appx-removed' }" >nul 2>&1
+    if "%DRYRUN%"=="0" powershell -NoProfile -Command "$a=Get-AppxPackage *Claude* -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Claude' -or $_.Name -eq 'AnthropicPBC.Claude' -or $_.Publisher -match 'Anthropic' }; if($a){ $a | ForEach-Object { Remove-AppxPackage $_.PackageFullName -ErrorAction SilentlyContinue } ; 'appx-removed' }" >nul 2>&1
     if "%DRYRUN%"=="0" call :log "  [ OK ] 已尝试卸载 MSIX/商店版桌面端 (不可还原)"
     if "%DRYRUN%"=="0" call :uninstall_log "MSIX/AppxPackage *Claude* (Remove-AppxPackage,不可还原)"
     REM 2b. winget 卸载(Win10 1709+/Win11)  用全路径调用防 PATH 劫持
@@ -308,7 +316,8 @@ if "%MODE%"=="cache" (
     if defined WINGET_PATH (
         if "%DRYRUN%"=="1" call :log "  [预演] 将 winget 卸载桌面端 Anthropic.Claude (跳过)"
         if "%DRYRUN%"=="1" call :uninstall_log "winget Anthropic.Claude (不可还原)"
-        if "%DRYRUN%"=="0" "%WINGET_PATH%" uninstall --id Anthropic.Claude -e --silent --accept-source-agreements >nul 2>&1
+        REM WINGET_PATH 是在本括号块里才解析出来的,要用延迟展开取值,写成百分号在整块读入时就是空的
+        if "%DRYRUN%"=="0" "!WINGET_PATH!" uninstall --id Anthropic.Claude -e --silent --accept-source-agreements >nul 2>&1
         if "%DRYRUN%"=="0" call :log "  [ OK ] 已尝试 winget 卸载桌面端 Anthropic.Claude (不可还原)"
         if "%DRYRUN%"=="0" call :uninstall_log "winget Anthropic.Claude (不可还原)"
     )
@@ -338,11 +347,37 @@ if "%MODE%"=="cache" (
         call :log "  [信息] 检测到 npm,尝试卸载全局 @anthropic-ai/claude-code"
         if "%DRYRUN%"=="1" call :log "  [预演] 将 npm 卸载 @anthropic-ai/claude-code (跳过)"
         if "%DRYRUN%"=="1" call :uninstall_log "npm -g @anthropic-ai/claude-code (不可还原)"
-        if "%DRYRUN%"=="0" call "%NPM_PATH%" uninstall -g @anthropic-ai/claude-code >nul 2>&1
+        REM NPM_PATH 同上,用延迟展开取值
+        if "%DRYRUN%"=="0" call "!NPM_PATH!" uninstall -g @anthropic-ai/claude-code >nul 2>&1
         if "%DRYRUN%"=="0" call :log "  [ OK ] npm 卸载已执行(若未安装则为空操作)"
         if "%DRYRUN%"=="0" call :uninstall_log "npm -g @anthropic-ai/claude-code (不可还原)"
     ) else (
         call :log "  [跳过] 未检测到 npm"
+    )
+    REM 3a2. pnpm / yarn / bun 全局安装  同样用全路径调用,输入接到 nul 防它们停下来等回答
+    call :resolve_path pnpm PNPM_PATH
+    if defined PNPM_PATH (
+        if "%DRYRUN%"=="1" call :log "  [预演] 将 pnpm 卸载 @anthropic-ai/claude-code (跳过)"
+        if "%DRYRUN%"=="1" call :uninstall_log "pnpm -g @anthropic-ai/claude-code (不可还原)"
+        if "%DRYRUN%"=="0" call "!PNPM_PATH!" remove -g @anthropic-ai/claude-code <nul >nul 2>&1
+        if "%DRYRUN%"=="0" call :log "  [ OK ] pnpm 卸载已执行(若未安装则为空操作)"
+        if "%DRYRUN%"=="0" call :uninstall_log "pnpm -g @anthropic-ai/claude-code (不可还原)"
+    )
+    call :resolve_path yarn YARN_PATH
+    if defined YARN_PATH (
+        if "%DRYRUN%"=="1" call :log "  [预演] 将 yarn 卸载 @anthropic-ai/claude-code (跳过)"
+        if "%DRYRUN%"=="1" call :uninstall_log "yarn -g @anthropic-ai/claude-code (不可还原)"
+        if "%DRYRUN%"=="0" call "!YARN_PATH!" global remove @anthropic-ai/claude-code <nul >nul 2>&1
+        if "%DRYRUN%"=="0" call :log "  [ OK ] yarn 卸载已执行(若未安装则为空操作)"
+        if "%DRYRUN%"=="0" call :uninstall_log "yarn -g @anthropic-ai/claude-code (不可还原)"
+    )
+    call :resolve_path bun BUN_PATH
+    if defined BUN_PATH (
+        if "%DRYRUN%"=="1" call :log "  [预演] 将 bun 卸载 @anthropic-ai/claude-code (跳过)"
+        if "%DRYRUN%"=="1" call :uninstall_log "bun -g @anthropic-ai/claude-code (不可还原)"
+        if "%DRYRUN%"=="0" call "!BUN_PATH!" remove -g @anthropic-ai/claude-code <nul >nul 2>&1
+        if "%DRYRUN%"=="0" call :log "  [ OK ] bun 卸载已执行(若未安装则为空操作)"
+        if "%DRYRUN%"=="0" call :uninstall_log "bun -g @anthropic-ai/claude-code (不可还原)"
     )
     REM 3b. winget 安装的 CLI  WINGET_PATH 已在 [2/9] 解析,这里复用
     if defined WINGET_PATH (
@@ -442,7 +477,7 @@ REM 桌面端可能的其他数据/缓存位置(三档都先动,因为属于纯缓存)
 call :safe_rmdir "%LOCALAPPDATA%\Claude"        "桌面端备用缓存 %LOCALAPPDATA%\Claude"
 REM MSIX 沙箱数据区(仅完全/重置力度;商店版才存在)
 if not "%MODE%"=="cache" (
-    for /f "delims=" %%P in ('dir /a:d /b "%LOCALAPPDATA%\Packages" 2^>nul ^| findstr /i "Claude"') do call :safe_rmdir "%LOCALAPPDATA%\Packages\%%P" "MSIX沙箱数据 Packages\%%P"
+    for /f "delims=" %%P in ('dir /a:d /b "%LOCALAPPDATA%\Packages" 2^>nul ^| findstr /i /b /c:"Claude_" /c:"AnthropicPBC.Claude_"') do call :safe_rmdir "%LOCALAPPDATA%\Packages\%%P" "MSIX沙箱数据 Packages\%%P"
 )
 echo.
 
@@ -494,6 +529,11 @@ if "%MODE%"=="cache" (
     call :reg_del "HKCU\Software\Anthropic"          "HKCU Anthropic 配置键"
     call :reg_del "HKCU\Software\Classes\claude"     "HKCU claude:// 协议处理器"
     call :reg_del "HKCU\Software\Classes\claude-cli" "HKCU claude-cli:// 协议处理器"
+    REM 浏览器里登记的 Native Messaging 有两份:桌面端一份,Claude Code 一份;先查有没有,没有就不进 reg_del,免得把跳过数撑大
+    for %%B in ("Google\Chrome" "Microsoft\Edge" "BraveSoftware\Brave-Browser" "Chromium" "Vivaldi" "Opera Software\Opera Stable" "ArcBrowser\Arc") do (
+        reg query "HKCU\Software\%%~B\NativeMessagingHosts\com.anthropic.claude_browser_extension" >nul 2>&1 && call :reg_del "HKCU\Software\%%~B\NativeMessagingHosts\com.anthropic.claude_browser_extension" "浏览器登记 %%~B 桌面端"
+        reg query "HKCU\Software\%%~B\NativeMessagingHosts\com.anthropic.claude_code_browser_extension" >nul 2>&1 && call :reg_del "HKCU\Software\%%~B\NativeMessagingHosts\com.anthropic.claude_code_browser_extension" "浏览器登记 %%~B Claude Code"
+    )
     REM 智能删除 卸载项(按 DisplayName/Publisher 匹配),启动项 Run 内键值;严格保留企业策略键
     call :log "  [信息] 智能扫描卸载项与启动项 (保留 HKLM\SOFTWARE\Policies\Anthropic 企业策略)"
     if "%DRYRUN%"=="1" call :log "  [预演] 将智能扫描并删除卸载项/Run键值 (跳过)"
@@ -503,7 +543,7 @@ if "%MODE%"=="cache" (
     if "%DRYRUN%"=="0" powershell -NoProfile -ExecutionPolicy Bypass -Command ^
       "$roots=@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall');" ^
       "foreach($r in $roots){ if(Test-Path $r){ Get-ChildItem $r -ErrorAction SilentlyContinue | ForEach-Object { $p=Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; if($p -and ($p.DisplayName -like '*Claude*' -and $p.Publisher -like '*Anthropic*')){ try{ Remove-Item $_.PSPath -Recurse -Force -ErrorAction Stop; Write-Output ('uninstall-key-removed: '+$p.DisplayName) }catch{} } } } }" ^
-      "foreach($rk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\Run')){ if(Test-Path $rk){ $k=Get-Item $rk; foreach($n in $k.GetValueNames()){ $v=[string]$k.GetValue($n); if($n -match 'claude' -or $v -match 'AnthropicClaude' -or $v -match '\\Claude\\'){ try{ Remove-ItemProperty -Path $rk -Name $n -Force -ErrorAction Stop; Write-Output ('run-value-removed: '+$n) }catch{} } } } }" >> "%LOG_FILE%" 2>&1
+      "foreach($rk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\Run')){ if(Test-Path $rk){ $k=Get-Item $rk; foreach($n in $k.GetValueNames()){ $v=[string]$k.GetValue($n); if($v -match 'AnthropicClaude' -or $v -match '\\WindowsApps\\Claude_' -or $v -match '\\Claude\\Claude\.exe'){ try{ Remove-ItemProperty -Path $rk -Name $n -Force -ErrorAction Stop; Write-Output ('run-value-removed: '+$n+' = '+$v) }catch{} } } } }" >> "%LOG_FILE%" 2>&1
     call :log "  [ OK ] 注册表清理已完成 (详情见日志文件)"
     REM 智能扫描备份的真实文件数:用 dir 重新计数赋回 BK_REG_SEQ(PowerShell 进程隔离无法回传计数)
     if "%DO_BACKUP%"=="1" if "%DRYRUN%"=="0" call :recount_reg_backups
@@ -1068,9 +1108,12 @@ if not defined _RP_CMD exit /b 1
 if not defined _RP_VAR exit /b 1
 REM 已缓存则跳过(if defined 内可用 %变量名% 展开成真实变量名,正确)
 if defined %_RP_VAR% exit /b 0
+REM where 会把没有扩展名的同名文件(npm 自带的 sh 脚本)排在前面,那个在 cmd 里跑不了,取第一个带扩展名的
 for /f "delims=" %%W in ('where "%_RP_CMD%" 2^>nul') do (
-    set "%_RP_VAR%=%%W"
-    goto :resolve_path_done
+    if not "%%~xW"=="" (
+        set "%_RP_VAR%=%%W"
+        goto :resolve_path_done
+    )
 )
 :resolve_path_done
 goto :eof
@@ -1202,7 +1245,10 @@ set "CL_RESTORE_REG=1"
 set "CL_TARGET_ROOT="
 set "CL_PS_B64=IyBDbGF1ZGUgYmFja3VwIHJlc3RvcmUgZW5naW5lIChlbWJlZGRlZCBpbnRvIHRoZSBjbGVhbmVyIC5iYXQsIGxhdW5jaGVkIHZpYSBiYXNlNjQraWV4KS4KIyBBbGwgaW5wdXRzIHZpYSBlbnYgdmFyczsgc3RhdHMgd3JpdHRlbiB0byBzdGF0cyBmaWxlOyBkZXRhaWxlZCBsb2cgdG8gQ0xfTE9HIChVVEYtOCkuCiMgQ3JlZGVudGlhbCBwcm90ZWN0aW9uOiBpZiBhIHBhdGggbWF0Y2hlcyB0aGUgd2hpdGVsaXN0IEFORCB0aGUgdGFyZ2V0IGFscmVhZHkgZXhpc3RzLAojIGtlZXAgY3VycmVudCAoZG8gTk9UIHJlc3RvcmUpLCBzbyB0aGUgbWFjaGluZSdzIGN1cnJlbnQgbG9naW4vc2sgaXMgcHJlc2VydmVkLgokRXJyb3JBY3Rpb25QcmVmZXJlbmNlID0gJ1N0b3AnCmZ1bmN0aW9uIEJKIHsgW1RpbWVab25lSW5mb106OkNvbnZlcnRUaW1lQnlTeXN0ZW1UaW1lWm9uZUlkKFtEYXRlVGltZV06OlV0Y05vdywnQ2hpbmEgU3RhbmRhcmQgVGltZScpLlRvU3RyaW5nKCd5eXl5LU1NLWRkIEhIOm1tOnNzJykgfQoKJHNyYyAgICAgPSAkZW52OkNMX0JLX0RJUgokZHJ5ICAgICA9ICgkZW52OkNMX0RSWVJVTiAtZXEgJzEnKQokbG9nICAgICA9ICRlbnY6Q0xfTE9HCiRzdGF0cyAgID0gJGVudjpDTF9TVEFUUwokaXNBZG1pbiA9ICgkZW52OkNMX0lTX0FETUlOIC1lcSAnMScpCiRkb1JlZyAgID0gKCRlbnY6Q0xfUkVTVE9SRV9SRUcgLWVxICcxJykKJHJlbWFwICAgPSAkZW52OkNMX1RBUkdFVF9ST09UICAgIyBhdXRvbWF0ZWQtdGVzdCB0YXJnZXQgcmVtYXAgb25seTsgYWx3YXlzIGVtcHR5IGluIHByb2R1Y3Rpb24KCiRyZXN0b3JlZD0wOyAkcHJlc2VydmVkPTA7ICRmYWlsZWQ9MDsgJHJlZ29rPTA7ICRyZWdmYWlsPTA7ICRyZWdza2lwPTAKCmZ1bmN0aW9uIFdyaXRlLUxvZygkcykgeyBBZGQtQ29udGVudCAtTGl0ZXJhbFBhdGggJGxvZyAtVmFsdWUgKCJbIiArIChCSikgKyAiXSAiICsgJHMpIC1FbmNvZGluZyBVVEY4IH0KCiMgQ3JlZGVudGlhbCB3aGl0ZWxpc3Q6IGdpdmVuIGEgdGFyZ2V0IHBhdGgsIHJldHVybiB0aGUgcHJvdGVjdC1yb290IGlmIG1hdGNoZWQsIGVsc2UgJG51bGwuCmZ1bmN0aW9uIEdldC1Qcm90ZWN0Um9vdCgkdCkgewogICRmaWxlUmUgPSBAKAogICAgJ1xcXC5jbGF1ZGVcXFwuY3JlZGVudGlhbHNcLmpzb24kJywKICAgICdcXFwuY2xhdWRlXC5qc29uJCcsCiAgICAnXFxcLmNsYXVkZVwuanNvblwuYmFja3VwJCcsCiAgICAnXFxcLmNsYXVkZVwuanNvblwuYmFrLVteXFxdKiQnLAogICAgJ1xcQXBwRGF0YVxcUm9hbWluZ1xcQ2xhdWRlXFxidWRkeS10b2tlbnNcLmpzb24kJywKICAgICdcXEFwcERhdGFcXFJvYW1pbmdcXENsYXVkZVxcYW50LWRpZCQnLAogICAgJ1xcQXBwRGF0YVxcUm9hbWluZ1xcQ2xhdWRlXFxMb2NhbCBTdGF0ZSQnCiAgKQogIGZvcmVhY2goJHJlIGluICRmaWxlUmUpeyBpZigkdCAtaW1hdGNoICRyZSl7IHJldHVybiAkdCB9IH0KICBmb3JlYWNoKCRkIGluIEAoJ0xvY2FsIFN0b3JhZ2UnLCdTZXNzaW9uIFN0b3JhZ2UnLCdOZXR3b3JrJywnSW5kZXhlZERCJywnV2ViU3RvcmFnZScpKXsKICAgICRyZSA9ICcoP2kpXiguKlxcQXBwRGF0YVxcUm9hbWluZ1xcQ2xhdWRlXFwnICsgW3JlZ2V4XTo6RXNjYXBlKCRkKSArICcpKFxcLiopPyQnCiAgICAkbSA9IFtyZWdleF06Ok1hdGNoKCR0LCAkcmUpCiAgICBpZigkbS5TdWNjZXNzKXsgcmV0dXJuICRtLkdyb3Vwc1sxXS5WYWx1ZSB9CiAgfQogIHJldHVybiAkbnVsbAp9CgpmdW5jdGlvbiBUYXJnZXQtRnJvbSgkcmVsKSB7CiAgJGkgPSAkcmVsLkluZGV4T2YoJ1wnKQogIGlmKCRpIC1sdCAwKXsgJGRyaXZlPSRyZWw7ICRyZXN0PScnIH0gZWxzZSB7ICRkcml2ZT0kcmVsLlN1YnN0cmluZygwLCRpKTsgJHJlc3Q9JHJlbC5TdWJzdHJpbmcoJGkrMSkgfQogIGlmKFtzdHJpbmddOjpJc051bGxPckVtcHR5KCRyZW1hcCkpeyByZXR1cm4gKCRkcml2ZSArICc6XCcgKyAkcmVzdCkgfQogIGVsc2UgeyByZXR1cm4gKEpvaW4tUGF0aCAkcmVtYXAgKEpvaW4tUGF0aCAkZHJpdmUgJHJlc3QpKSB9Cn0KCldyaXRlLUxvZyAiPT09PSBSRVNUT1JFIEJFR0lOIHNyYz0kc3JjIGRyeXJ1bj0kZHJ5IGFkbWluPSRpc0FkbWluIHJlZz0kZG9SZWcgcmVtYXA9JHJlbWFwID09PT0iCgokZmlsZXNSb290ID0gSm9pbi1QYXRoICRzcmMgJ2ZpbGVzJwppZihUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRmaWxlc1Jvb3QpewogICRhbGwgPSBHZXQtQ2hpbGRJdGVtIC1MaXRlcmFsUGF0aCAkZmlsZXNSb290IC1SZWN1cnNlIC1GaWxlIC1Gb3JjZSAtRXJyb3JBY3Rpb24gU2lsZW50bHlDb250aW51ZQogIGZvcmVhY2goJGYgaW4gJGFsbCl7CiAgICAkdGFyZ2V0ID0gJG51bGwKICAgIHRyeSB7CiAgICAgICRyZWwgPSAkZi5GdWxsTmFtZS5TdWJzdHJpbmcoJGZpbGVzUm9vdC5MZW5ndGgpLlRyaW1TdGFydCgnXCcpCiAgICAgICR0YXJnZXQgPSBUYXJnZXQtRnJvbSAkcmVsCiAgICAgICRwcm9vdCA9IEdldC1Qcm90ZWN0Um9vdCAkdGFyZ2V0CiAgICAgIGlmKCRwcm9vdCAtbmUgJG51bGwgLWFuZCAoVGVzdC1QYXRoIC1MaXRlcmFsUGF0aCAkcHJvb3QpKXsKICAgICAgICAkcHJlc2VydmVkKys7IFdyaXRlLUxvZyAiUFJFU0VSVkUoY3JlZGVudGlhbCxrZWVwLWN1cnJlbnQpIC0tICR0YXJnZXQgLS0gcm9vdD0kcHJvb3QiOyBjb250aW51ZQogICAgICB9CiAgICAgIGlmKCRkcnkpeyAkcmVzdG9yZWQrKzsgV3JpdGUtTG9nICJXSUxMLVJFU1RPUkUgLS0gJHRhcmdldCI7IGNvbnRpbnVlIH0KICAgICAgJHBhcmVudCA9IFtTeXN0ZW0uSU8uUGF0aF06OkdldERpcmVjdG9yeU5hbWUoJHRhcmdldCkKICAgICAgaWYoLW5vdCAoVGVzdC1QYXRoIC1MaXRlcmFsUGF0aCAkcGFyZW50KSl7IE5ldy1JdGVtIC1JdGVtVHlwZSBEaXJlY3RvcnkgLUZvcmNlIC1QYXRoICRwYXJlbnQgfCBPdXQtTnVsbCB9CiAgICAgIENvcHktSXRlbSAtTGl0ZXJhbFBhdGggJGYuRnVsbE5hbWUgLURlc3RpbmF0aW9uICR0YXJnZXQgLUZvcmNlCiAgICAgICRyZXN0b3JlZCsrOyBXcml0ZS1Mb2cgIlJFU1RPUkUtT0sgLS0gJHRhcmdldCIKICAgIH0gY2F0Y2ggeyAkZmFpbGVkKys7IFdyaXRlLUxvZyAiUkVTVE9SRS1GQUlMIC0tICR0YXJnZXQgLS0gJCgkXy5FeGNlcHRpb24uTWVzc2FnZSkiIH0KICB9Cn0gZWxzZSB7IFdyaXRlLUxvZyAiTk8gZmlsZXMgZGlyIGluIGJhY2t1cDogJGZpbGVzUm9vdCIgfQoKaWYoJGRvUmVnKXsKICAkcmVnRGlyID0gSm9pbi1QYXRoICRzcmMgJ3JlZ2lzdHJ5JwogIGlmKFRlc3QtUGF0aCAtTGl0ZXJhbFBhdGggJHJlZ0Rpcil7CiAgICBmb3JlYWNoKCRyIGluIChHZXQtQ2hpbGRJdGVtIC1MaXRlcmFsUGF0aCAkcmVnRGlyIC1GaWx0ZXIgKi5yZWcgLUZpbGUgLUVycm9yQWN0aW9uIFNpbGVudGx5Q29udGludWUpKXsKICAgICAgdHJ5IHsKICAgICAgICAkbmVlZEFkbWluID0gU2VsZWN0LVN0cmluZyAtTGl0ZXJhbFBhdGggJHIuRnVsbE5hbWUgLVBhdHRlcm4gJ0hLRVlfTE9DQUxfTUFDSElORScgLVF1aWV0IC1FcnJvckFjdGlvbiBTaWxlbnRseUNvbnRpbnVlCiAgICAgICAgaWYoJG5lZWRBZG1pbiAtYW5kIC1ub3QgJGlzQWRtaW4peyAkcmVnc2tpcCsrOyBXcml0ZS1Mb2cgIlJFRy1TS0lQKG5lZWQtYWRtaW4pIC0tICQoJHIuTmFtZSkiOyBjb250aW51ZSB9CiAgICAgICAgaWYoJGRyeSl7ICRyZWdvaysrOyBXcml0ZS1Mb2cgIldJTEwtSU1QT1JULVJFRyAtLSAkKCRyLk5hbWUpIjsgY29udGludWUgfQogICAgICAgICRvbGRFQVA9JEVycm9yQWN0aW9uUHJlZmVyZW5jZTsgJEVycm9yQWN0aW9uUHJlZmVyZW5jZT0nQ29udGludWUnCiAgICAgICAgJiByZWcuZXhlIGltcG9ydCAkci5GdWxsTmFtZSAyPiYxIHwgT3V0LU51bGwKICAgICAgICAkY29kZT0kTEFTVEVYSVRDT0RFCiAgICAgICAgJEVycm9yQWN0aW9uUHJlZmVyZW5jZT0kb2xkRUFQCiAgICAgICAgaWYoJGNvZGUgLWVxIDApeyAkcmVnb2srKzsgV3JpdGUtTG9nICJSRUctSU1QT1JULU9LIC0tICQoJHIuTmFtZSkiIH0KICAgICAgICBlbHNlIHsgJHJlZ2ZhaWwrKzsgV3JpdGUtTG9nICJSRUctSU1QT1JULUZBSUwoZXhpdD0kY29kZSkgLS0gJCgkci5OYW1lKSIgfQogICAgICB9IGNhdGNoIHsgJHJlZ2ZhaWwrKzsgV3JpdGUtTG9nICJSRUctSU1QT1JULUZBSUwgLS0gJCgkci5OYW1lKSAtLSAkKCRfLkV4Y2VwdGlvbi5NZXNzYWdlKSIgfQogICAgfQogIH0gZWxzZSB7IFdyaXRlLUxvZyAiTk8gcmVnaXN0cnkgZGlyIGluIGJhY2t1cDogJHJlZ0RpciIgfQp9CgpXcml0ZS1Mb2cgIj09PT0gUkVTVE9SRSBFTkQgcmVzdG9yZWQ9JHJlc3RvcmVkIHByZXNlcnZlZD0kcHJlc2VydmVkIGZhaWxlZD0kZmFpbGVkIHJlZ29rPSRyZWdvayByZWdmYWlsPSRyZWdmYWlsIHJlZ3NraXA9JHJlZ3NraXAgPT09PSIKU2V0LUNvbnRlbnQgLUxpdGVyYWxQYXRoICRzdGF0cyAtVmFsdWUgKCJSRVNUT1JFRD0kcmVzdG9yZWRgcmBuUFJFU0VSVkVEPSRwcmVzZXJ2ZWRgcmBuRkFJTEVEPSRmYWlsZWRgcmBuUkVHT0s9JHJlZ29rYHJgblJFR0ZBSUw9JHJlZ2ZhaWxgcmBuUkVHU0tJUD0kcmVnc2tpcGByYG4iKSAtRW5jb2RpbmcgQVNDSUkgLU5vTmV3bGluZQo="
 echo   正在还原,请稍候...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "iex([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CL_PS_B64)))" 2>nul
+REM 旁边有 clean_claude_win_restore.ps1 就先用它:内容和上面那串解出来的一样,是看得懂的原文;有的安全软件会拦"编码后现场执行"的写法
+REM 它没跑成(比如策略不许运行脚本文件)就不会写出统计文件,这时再用内嵌的那份
+if exist "%SCRIPT_DIR%clean_claude_win_restore.ps1" powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%clean_claude_win_restore.ps1" 2>nul
+if not exist "%RESTORE_STATS%" powershell -NoProfile -ExecutionPolicy Bypass -Command "iex([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CL_PS_B64)))" 2>nul
 set "CL_PS_B64="
 
 set "R_RESTORED=0"

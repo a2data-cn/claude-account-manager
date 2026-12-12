@@ -12365,6 +12365,48 @@ class ShellScriptTest(unittest.TestCase):
         self.assertEqual(bad, [], "变量名后面紧跟中文要写成 ${NAME}，不然 macOS 的 bash 3.2 报 unbound variable")
 
 
+class CleanupScriptsTest(unittest.TestCase):
+    """extras/cleanup 里的独立清理脚本：不运行它们，只查改的时候最容易弄坏的几样。"""
+
+    DIR = os.path.join(ROOT, "extras", "cleanup")
+
+    def _bat(self):
+        with open(os.path.join(self.DIR, "clean_claude_win.bat"), "rb") as f:
+            return f.read()
+
+    def test_windows_script_is_still_gbk_with_crlf(self):
+        # 中文 Windows 的 cmd 按 GBK 读批处理：存成 UTF-8 中文全乱，换行不是 CRLF 时 goto / call 找标签会出错
+        raw = self._bat()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "不要带 BOM")
+        text = raw.decode("gbk")  # 解不开就是被存成别的编码了
+        self.assertIn("清理", text)
+        self.assertIn("备份", text)
+        self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"), "换行要全是 CRLF")
+        self.assertTrue(raw.endswith(b"\r\n"))
+
+    def test_restore_engine_file_is_the_embedded_one(self):
+        # .bat 里内嵌一份（编码串），旁边再放一份看得懂的原文：两份要一个字节不差
+        m = re.search(rb'set "CL_PS_B64=([A-Za-z0-9+/=]+)"', self._bat())
+        self.assertIsNotNone(m, "没找到内嵌的还原程序")
+        with open(os.path.join(self.DIR, "clean_claude_win_restore.ps1"), "rb") as f:
+            plain = f.read()
+        self.assertEqual(base64.b64decode(m.group(1)), plain, "改了还原程序要两处一起改，见 extras/cleanup/README.md")
+        self.assertTrue(all(b < 128 for b in plain), "还原程序只用 ASCII：Windows PowerShell 5.1 读不带 BOM 的文件按本地编码读")
+
+    def test_windows_script_reads_block_local_paths_with_delayed_expansion(self):
+        # 括号块整块读进来时 %变量% 就展开了：块里才解析出来的路径写成 "%XXX_PATH%" 取到的是空，命令等于没执行
+        text = self._bat().decode("gbk")
+        for name in ("NPM_PATH", "PNPM_PATH", "YARN_PATH", "BUN_PATH"):
+            self.assertNotIn(f'"%{name}%"', text)
+            self.assertIn(f'"!{name}!"', text)
+        self.assertIn('"!WINGET_PATH!" uninstall --id Anthropic.Claude ', text)
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("bash"), "要有 bash")
+    def test_mac_script_parses(self):
+        r = subprocess.run(["bash", "-n", os.path.join(self.DIR, "clean_claude_mac.sh")], capture_output=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+
+
 @unittest.skipIf(os.name == "nt", "install.sh 只用在 macOS / Linux")
 class InstallTest(unittest.TestCase):
     """install.sh：临时 HOME，假的 systemctl / claude，不碰真实的家目录和服务。"""

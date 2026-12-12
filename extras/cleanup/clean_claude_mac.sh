@@ -232,7 +232,7 @@ init_backup() {
         echo "  2. 手动：cp -Rp \"files里的某路径\" \"对应的原路径\""
         echo ""
         echo "[不可还原项 - 卸载与钥匙串]"
-        echo "  卸载操作（npm/brew/pnpm/yarn uninstall）无法备份，只能重装恢复。"
+        echo "  卸载操作（npm/brew/pnpm/yarn/bun uninstall）无法备份，只能重装恢复。"
         echo "  macOS 钥匙串(keychain)登录凭证：本工具不备份也不还原（出于安全），"
         echo "  你当前的钥匙串凭证会原样保留；如清理时删除了，需重新登录。"
         echo ""
@@ -535,13 +535,18 @@ do_restore() {
 do_clean() {
     echo "${YELLOW}此操作将彻底清理以下内容（清理前会自动备份，可还原）：${NC}"
     echo "   - Claude 桌面端应用 + 全部缓存/配置/日志/崩溃报告"
-    echo "   - Claude Code (CLI) 程序（npm/原生/homebrew/pnpm/yarn 全卸）"
+    echo "   - Claude Code (CLI) 程序（npm/原生/homebrew/pnpm/yarn/bun 全卸）"
     echo "   - macOS 钥匙串中的登录凭证（删后需重新登录；钥匙串不备份）"
     echo "   - 浏览器 Native Messaging 集成清单 / 启动项 / 系统级残留"
     echo ""
     echo "${GREEN}将保留：${NC} ~/.claude/projects/  (你的项目历史/记忆)"
     if [ "$DO_BACKUP" = "1" ]; then
         echo "${GREEN}备份：${NC} 已开启，清理前自动备份到 $SCRIPT_DIR/backups/（钥匙串/已卸载程序除外）"
+        # 备份里有登录凭证：脚本放在同步盘里时提醒一句（只提醒，不拦）
+        case "$SCRIPT_DIR" in
+            */Library/Mobile\ Documents/*|*/Library/CloudStorage/*|*/Dropbox|*/Dropbox/*|*/OneDrive*|*/Google\ Drive*|*/GoogleDrive*|*/Nutstore*|*/BaiduNetdisk*)
+                echo "${YELLOW}[注意]${NC} 脚本所在的文件夹看起来在同步盘里，备份里有登录凭证，会被同步上去；建议把脚本拷到不同步的本机文件夹再运行。" ;;
+        esac
     else
         echo "${RED}备份：${NC} 已关闭（--nobackup），删除后无法回滚！"
     fi
@@ -629,7 +634,7 @@ do_clean() {
     # ========================================================
     section "[2/10] 卸载 Claude Code (CLI) 程序"
     if [ "$DRYRUN" = "1" ]; then
-        log "${CYAN}  [预演]${NC} 将卸载 npm/brew/pnpm/yarn 全局 claude-code（无法备份，重装恢复）" "[预演] 卸载 CLI"
+        log "${CYAN}  [预演]${NC} 将卸载 npm/brew/pnpm/yarn/bun 全局 claude-code（无法备份，重装恢复）" "[预演] 卸载 CLI"
     else
         if command -v npm >/dev/null 2>&1; then
             if npm list -g --depth=0 2>/dev/null | grep -q "@anthropic-ai/claude-code"; then
@@ -658,6 +663,12 @@ do_clean() {
         if command -v yarn >/dev/null 2>&1; then
             yarn global remove @anthropic-ai/claude-code >/dev/null 2>&1
             log "  [OK] yarn 卸载已执行" "[OK] yarn 卸载完成"
+        fi
+        # bun 全局安装：只在它的全局目录里确实有 claude-code 时才调用 bun
+        BUN_GLOBAL_PKG="${BUN_INSTALL:-$HOME/.bun}/install/global/node_modules/@anthropic-ai/claude-code"
+        if command -v bun >/dev/null 2>&1 && [ -e "$BUN_GLOBAL_PKG" ]; then
+            bun remove -g @anthropic-ai/claude-code >/dev/null 2>&1
+            log "  [OK] bun 卸载已执行" "[OK] bun 卸载完成"
         fi
     fi
     # 原生安装器路径（文件，可备份还原）
@@ -730,7 +741,7 @@ do_clean() {
         log "${CYAN}  [预演]${NC} 将删除钥匙串中 Claude 登录凭证（不可备份，删后需重新登录）" "[预演] 钥匙串"
     elif command -v security >/dev/null 2>&1; then
         kc_hit=0
-        for svc in "Claude Code-credentials" "Claude Code" "claude.ai"; do
+        for svc in "Claude Code-credentials" "Claude Code"; do
             # 迭代上限保护：防止 find 始终成功而 delete 不实际移除时的死循环（防御性硬化）
             kc_guard=0
             while security find-generic-password -s "$svc" >/dev/null 2>&1; do
@@ -783,15 +794,19 @@ do_clean() {
     # 8. 清理浏览器 Native Messaging 集成清单
     # ========================================================
     section "[8/10] 清理浏览器 Native Messaging 集成"
-    NM_FILE="com.anthropic.claude_browser_extension.json"
+    # 清单有两份：桌面端登记的 claude_browser_extension、Claude Code 登记的 claude_code_browser_extension
     BROWSER_DIRS="
 $HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts
+$HOME/Library/Application Support/Google/Chrome Beta/NativeMessagingHosts
+$HOME/Library/Application Support/Google/Chrome Canary/NativeMessagingHosts
+$HOME/Library/Application Support/Arc/User Data/NativeMessagingHosts
 $HOME/Library/Application Support/Microsoft Edge/NativeMessagingHosts
 $HOME/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts
 $HOME/Library/Application Support/Chromium/NativeMessagingHosts
 $HOME/Library/Application Support/Vivaldi/NativeMessagingHosts
 $HOME/Library/Application Support/com.operasoftware.Opera/NativeMessagingHosts
 "
+    for NM_FILE in "com.anthropic.claude_browser_extension.json" "com.anthropic.claude_code_browser_extension.json"; do
     while IFS= read -r d; do
         [ -z "$d" ] && continue
         if [ -e "$d/$NM_FILE" ]; then
@@ -808,6 +823,7 @@ $HOME/Library/Application Support/com.operasoftware.Opera/NativeMessagingHosts
             fi
         fi
     done < <(printf '%s\n' "$BROWSER_DIRS")
+    done
     log "  [信息] 浏览器 Native Messaging 集成清单扫描完成" "[信息] NativeMessaging 扫描完成"
 
     # ========================================================
