@@ -1,10 +1,11 @@
 ﻿# 一键安装 cam（Windows）。也可以直接双击“安装.cmd”。
 # 用法：powershell -ExecutionPolicy Bypass -File install.ps1 [-Yes] [-SkipVerify] [-Uninstall]
-#   -Yes         不提问，全部按默认选择：没有 Python 时用 winget 装、装托盘小工具和 Claude Code 钩子；Claude Code 不装
+#   -Yes         不提问，全部按默认选择：没有 Python 时用 winget 装、装托盘小工具和 Claude Code 钩子；Claude Code 不装，已有的 Claude 不清
 #   -SkipVerify  跳过 SHA256SUMS 文件校验（自己改过代码时用）
 #   -Uninstall   卸载：把 scripts 目录从用户 PATH 里去掉，删掉托盘小工具，去掉 Claude Code 里 cam 的钩子
 # 也认 --yes / --skip-verify / --uninstall 的写法。可以重复运行，装好的部分会跳过；
-# 账号数据（%USERPROFILE%\.claude-accounts）不会动；Claude Code 的配置只在 settings.json 里加几条 cam 的钩子（别的设置不动）。
+# 账号数据（%USERPROFILE%\.claude-accounts）不会动；Claude Code 的配置只在 settings.json 里加几条 cam 的钩子（别的设置不动；
+# 问到“先全部清掉吗”时回答了“是”的除外）。
 param([switch]$Yes, [switch]$SkipVerify, [switch]$Uninstall)
 
 # python 等外部命令会往 stderr 写正常输出，Windows PowerShell 在 Stop 模式下会把它当成错误中断，所以只看退出码
@@ -183,7 +184,30 @@ if ($has -and $others.Count -eq 0) {
 }
 if (-not @($env:Path -split ";" | Where-Object { $_ -and (Test-ThisCam $_) }).Count) { $env:Path = "$env:Path;$Scripts" }
 
-# ---- 4. Claude Code
+# ---- 4. 先清干净再装（可选）：这台电脑上已经有 Claude Code、桌面版或它们的配置时问一句，什么都没有就不问。
+# 默认否、-Yes 时不清：动的是用户自己的程序和配置。回答“是”以后 cam env clean --all 先列出要动什么，再问一次才动手；
+# 当前登录先存进 cam，配置是搬到备份（cam env clean --restore 放回去）。放在装 Claude Code、装钩子之前：清完接着装回来
+$haveOut = @(& $PyExe @PyArgs $CamPy env clean --all --check 2>$null | ForEach-Object { "$_" })
+$have = if ($haveOut.Count) { $haveOut[-1].Trim() } else { "" }
+if ($have) {
+  Step "先清干净再装（可选）"
+  Note "这台电脑上已经有：$have"
+  Note "想从干净的状态开始，可以先全部清掉再装：卸载 Claude Code 和桌面版，配置搬到备份（能恢复），当前登录先存进 cam"
+  if (Ask "先全部清掉吗？（先列出要动什么再问一次；不清就直接回车）" $false) {
+    & $PyExe @PyArgs $CamPy env clean --all --apply
+    $leftOut = @(& $PyExe @PyArgs $CamPy env clean --all --check 2>$null | ForEach-Object { "$_" })
+    $left = if ($leftOut.Count) { $leftOut[-1].Trim() } else { "" }
+    if (-not $left) {
+      Ok "清干净了，下面接着装"
+    } else {
+      Note "还在：${left}（没清或者没清完，原因见上面）。以后想清：cam env clean --all"
+    }
+  } else {
+    Note "没清。以后想清：cam env clean --all（先列出来，加 --apply 才动）"
+  }
+}
+
+# ---- 5. Claude Code
 Step "检查 Claude Code"
 $claude = Get-Command claude -ErrorAction SilentlyContinue | Select-Object -First 1
 $localClaude = Join-Path $env:USERPROFILE ".local\bin\claude.exe"
@@ -201,7 +225,7 @@ if ($claude) {
   }
 }
 
-# ---- 5. Claude Code 钩子：会话页、红绿灯认“在回答 / 等你确认”的兜底。新版 Claude Code 自己记着状态，老版本靠它
+# ---- 6. Claude Code 钩子：会话页、红绿灯认“在回答 / 等你确认”的兜底。新版 Claude Code 自己记着状态，老版本靠它
 Step "Claude Code 钩子"
 & $PyExe @PyArgs $CamPy hooks status --check 2>$null | Out-Null
 if ($LASTEXITCODE -eq 0) {
@@ -218,7 +242,7 @@ if ($LASTEXITCODE -eq 0) {
   }
 }
 
-# ---- 6. 托盘小工具：任务栏右下角显示当前账号和额度，顺带做后台任务
+# ---- 7. 托盘小工具：任务栏右下角显示当前账号和额度，顺带做后台任务
 Step "托盘小工具"
 $ws = New-Object -ComObject WScript.Shell
 $TrayOn = $false
@@ -247,7 +271,7 @@ if ((Test-Path -LiteralPath $TrayLink) -and $ws.CreateShortcut($TrayLink).Argume
   }
 }
 
-# ---- 7. 环境检查
+# ---- 8. 环境检查
 Step "环境检查（cam doctor，会联网测一下 Claude 服务，要几秒钟）"
 $out = @(& $PyExe @PyArgs $CamPy doctor 2>&1 | ForEach-Object { "$_" })
 if ($out.Count) { Write-Host "  $($out[0])" }

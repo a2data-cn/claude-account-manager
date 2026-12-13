@@ -30,6 +30,8 @@ git clone https://github.com/a2data-cn/claude-account-manager.git
 
 它不碰你的账号数据；Claude Code 的配置只在 `settings.json` 里加几条 cam 的钩子，别的不动（`cam hooks remove` 去掉）。想全部按默认、一句都不问，就加 `--yes`（Windows 写 `-Yes`）。
 
+电脑上已经有 Claude Code 或桌面版时，安装中途会问一句“先全部清掉吗”：想从干净的状态开始就回答 `y`（先列出要动什么，再确认一次才动手，配置搬到备份、能恢复），不想清直接回车。
+
 装完新开一个终端，运行 `cam --version` 能看到版本号就好了。还没装 Claude Code 的，运行 `cam env install`。
 
 不想用命令行的，可以到 [Releases](https://github.com/a2data-cn/claude-account-manager/releases) 下载桌面版安装包。安装包没有签名，第一次打开时的提示怎么处理，见 [安装 · 桌面版](install.md#桌面版)。

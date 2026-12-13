@@ -62,17 +62,18 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 1. 检查 Python 3.8 以上（cam 只用 Python 自带的标准库）。Windows 上没有的话问一句，用系统自带的 winget 装 Python 官方的 3.13 版（只装给当前用户，不用管理员权限）
 2. 按 `SHA256SUMS` 校验每个文件，有对不上的就列出来并停下，什么都不改
 3. 装 `cam` 命令：macOS / Linux 在 `~/.local/bin/cam` 建一个指向代码目录的软链接（代码更新后不用重装），`~/.local/bin` 不在 PATH 里时在 `~/.zshrc` 或 `~/.bashrc`（macOS 上的 bash 是 `~/.bash_profile`）末尾加一行；Windows 把 `scripts` 目录加进用户 PATH
-4. 没装 Claude Code 时问要不要用官方安装器装（默认不装，以后可以 `cam env install`）
-5. 问要不要装 Claude Code 钩子（默认装）：在 `~/.claude/settings.json` 里加几条 cam 的钩子，别的设置不动。会话页和红绿灯靠它认出“在回答 / 等你确认”；新版 Claude Code 自己也记着，这是给老版本兜底。不想要了运行 `cam hooks remove`，见 [菜单栏小工具](panel.md#菜单栏小工具macos推荐) 里的“等你确认”
-6. macOS 问要不要装菜单栏小工具（默认装）。Linux 问要不要把 `cam serve` 装成只限本机访问的后台服务（systemd 用户服务 `cam-serve`，默认不装）：装了以后不开桌面版也会自动保存新登录、执行时间规则、刷新用量、额度快用完时提醒。Windows 问要不要装托盘小工具（默认装，见 [托盘小工具（Windows）](panel.md#托盘小工具windows)），它也做这些后台任务
-7. 运行 `cam doctor`，列出要留意的地方和下一步
+4. 这台电脑上已经有 Claude Code、Claude 桌面版或它们的配置时，问要不要先全部清掉、从干净的状态开始（默认不清，直接回车就跳过；什么都没有时不问）。回答“是”以后先列出要动什么，再确认一次才动手：卸载 Claude Code 和桌面版，当前登录先存进 cam，配置搬到备份，`cam env clean --restore` 能放回去。清完接着走下面几步把 Claude Code 和钩子装回来。做的就是 `cam env clean --all`，见 [清理缓存、退出登录、彻底清理](claude-code-env.md#清理缓存退出登录彻底清理)
+5. 没装 Claude Code 时问要不要用官方安装器装（默认不装，以后可以 `cam env install`）
+6. 问要不要装 Claude Code 钩子（默认装）：在 `~/.claude/settings.json` 里加几条 cam 的钩子，别的设置不动。会话页和红绿灯靠它认出“在回答 / 等你确认”；新版 Claude Code 自己也记着，这是给老版本兜底。不想要了运行 `cam hooks remove`，见 [菜单栏小工具](panel.md#菜单栏小工具macos推荐) 里的“等你确认”
+7. macOS 问要不要装菜单栏小工具（默认装）。Linux 问要不要把 `cam serve` 装成只限本机访问的后台服务（systemd 用户服务 `cam-serve`，默认不装）：装了以后不开桌面版也会自动保存新登录、执行时间规则、刷新用量、额度快用完时提醒。Windows 问要不要装托盘小工具（默认装，见 [托盘小工具（Windows）](panel.md#托盘小工具windows)），它也做这些后台任务
+8. 运行 `cam doctor`，列出要留意的地方和下一步
 
 可以重复运行，装好的部分会跳过。参数：
-- `--yes`：不提问，全部按默认选择（Windows 写 `-Yes`）
+- `--yes`：不提问，全部按默认选择（Windows 写 `-Yes`）；已有的 Claude 不清
 - `--skip-verify`：跳过文件校验，自己改过代码时用（Windows 写 `-SkipVerify`）
 - `--uninstall`：卸载，去掉 `cam` 命令、加进 shell 配置的那一行、菜单栏插件、后台服务和 Claude Code 里 cam 的钩子（Windows 写 `-Uninstall`，把 `scripts` 从 PATH 里去掉，删掉托盘小工具，去掉钩子）
 
-安装和卸载都不碰账号数据（`~/.claude-accounts`）；Claude Code 的配置（`~/.claude`）只动 `settings.json` 里 cam 自己的那几条钩子。装好后，每个账号在浏览器里登录一次：`cam login 工作号`，见 [第一次使用](accounts.md#第一次使用每个账号做一次)。
+安装和卸载都不碰账号数据（`~/.claude-accounts`）；Claude Code 的配置（`~/.claude`）只动 `settings.json` 里 cam 自己的那几条钩子（安装时问到“先全部清掉吗”回答了“是”的除外）。装好后，每个账号在浏览器里登录一次：`cam login 工作号`，见 [第一次使用](accounts.md#第一次使用每个账号做一次)。
 
 **文件校验**：项目根目录的 `SHA256SUMS` 记着每个文件的 SHA-256，安装和更新时自动核对，也可以随时运行 `cam verify`，或者用系统自带的工具在项目目录核对：`shasum -a 256 -c SHA256SUMS`（macOS）、`sha256sum -c SHA256SUMS`（Linux）。改了代码要提交时，运行 `python3 scripts/gen-sums.py` 重新生成（测试会检查它是不是最新的）。桌面版的编译脚本也会在安装包旁边写一份 `SHA256SUMS`。
 

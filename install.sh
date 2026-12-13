@@ -1,11 +1,11 @@
 #!/bin/bash
 # 一键安装 cam（macOS / Linux）。macOS 上也可以在访达里双击“安装.command”。
 # 用法：bash install.sh [--yes] [--skip-verify] [--uninstall]
-#   --yes          不提问，全部按默认选择（菜单栏小工具、Claude Code 钩子装；Claude Code 和后台服务不装）
+#   --yes          不提问，全部按默认选择（菜单栏小工具、Claude Code 钩子装；Claude Code 和后台服务不装，已有的 Claude 不清）
 #   --skip-verify  跳过 SHA256SUMS 文件校验（自己改过代码时用）
 #   --uninstall    卸载：去掉 cam 命令、加进 shell 配置的那一行、菜单栏插件、后台服务、Claude Code 里 cam 的钩子
 # 可以重复运行，装好的部分会跳过。账号数据（~/.claude-accounts）不会动；Claude Code 的配置只在 settings.json 里加几条 cam 的钩子
-#（别的设置不动）。
+#（别的设置不动；问到“先全部清掉吗”时回答了“是”的除外）。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -53,6 +53,18 @@ ask() {
     y|yes|是) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# 运行一条自己还要再问一次的 cam 命令：标准输入是终端就直接运行；不是（比如 curl … | bash 这样装）就试着接到 /dev/tty；
+# 连终端都没有就照样运行，让它自己说“非交互环境…”然后什么都不改
+with_tty() {
+  if [[ -t 0 ]]; then
+    "$@"
+  elif { : </dev/tty; } 2>/dev/null; then
+    "$@" </dev/tty
+  else
+    "$@"
+  fi
 }
 
 # 当前用户的 shell 配置文件：zsh → ~/.zshrc；bash → macOS 上 ~/.bash_profile（终端开的是登录 shell），Linux 上 ~/.bashrc
@@ -217,7 +229,28 @@ case ":$PATH:" in
     ;;
 esac
 
-# ---- 4. Claude Code
+# ---- 4. 先清干净再装（可选）：这台电脑上已经有 Claude Code、桌面版或它们的配置时问一句，什么都没有就不问。
+# 默认否、--yes 时不清：动的是用户自己的程序和配置。回答“是”以后 cam env clean --all 先列出要动什么，再问一次才动手；
+# 当前登录先存进 cam，配置是搬到备份（cam env clean --restore 放回去）。放在装 Claude Code、装钩子之前：清完接着装回来
+HAVE="$("$PY" "$ROOT/scripts/cam.py" env clean --all --check 2>/dev/null | tail -n 1)" || true
+if [[ -n "$HAVE" ]]; then
+  step "先清干净再装（可选）"
+  note "这台电脑上已经有：${HAVE}"
+  note "想从干净的状态开始，可以先全部清掉再装：卸载 Claude Code 和桌面版，配置搬到备份（能恢复），当前登录先存进 cam"
+  if ask "先全部清掉吗？（先列出要动什么再问一次；不清就直接回车）" n; then
+    with_tty "$PY" "$ROOT/scripts/cam.py" env clean --all --apply || true
+    LEFT="$("$PY" "$ROOT/scripts/cam.py" env clean --all --check 2>/dev/null | tail -n 1)" || true
+    if [[ -z "$LEFT" ]]; then
+      ok "清干净了，下面接着装"
+    else
+      note "还在：${LEFT}（没清或者没清完，原因见上面）。以后想清：cam env clean --all"
+    fi
+  else
+    note "没清。以后想清：cam env clean --all（先列出来，加 --apply 才动）"
+  fi
+fi
+
+# ---- 5. Claude Code
 step "检查 Claude Code"
 CLAUDE="$(command -v claude || true)"
 [[ -z "$CLAUDE" && -x "$HOME/.local/bin/claude" ]] && CLAUDE="$HOME/.local/bin/claude"
@@ -232,7 +265,7 @@ else
   fi
 fi
 
-# ---- 5. Claude Code 钩子：会话页、红绿灯认“在回答 / 等你确认”的兜底。新版 Claude Code 自己记着状态，老版本靠它
+# ---- 6. Claude Code 钩子：会话页、红绿灯认“在回答 / 等你确认”的兜底。新版 Claude Code 自己记着状态，老版本靠它
 step "Claude Code 钩子"
 if "$PY" "$ROOT/scripts/cam.py" hooks status --check >/dev/null 2>&1; then
   ok "已经装好了（cam hooks status 查看）"
@@ -250,7 +283,7 @@ else
   fi
 fi
 
-# ---- 6. macOS：菜单栏小工具
+# ---- 7. macOS：菜单栏小工具
 if [[ $OS == Darwin ]]; then
   step "菜单栏小工具（SwiftBar 插件）"
   PLUGIN="$(swiftbar_plugin)"
@@ -268,7 +301,7 @@ if [[ $OS == Darwin ]]; then
   fi
 fi
 
-# ---- 7. Linux：后台 cam serve（默认不装，要问过才装）
+# ---- 8. Linux：后台 cam serve（默认不装，要问过才装）
 if [[ $OS == Linux ]]; then
   step "后台服务（可选）"
   if [[ -f "$UNIT_FILE" ]]; then
@@ -297,7 +330,7 @@ if [[ $OS == Linux ]]; then
   fi
 fi
 
-# ---- 8. 环境检查
+# ---- 9. 环境检查
 step "环境检查（cam doctor，会联网测一下 Claude 服务，要几秒钟）"
 DOCTOR="$("$PY" "$ROOT/scripts/cam.py" doctor 2>&1)" || true
 echo "  ${DOCTOR%%$'\n'*}"
@@ -313,13 +346,7 @@ FIXN="$("$PY" "$ROOT/scripts/cam.py" env fix --check 2>/dev/null | tail -n 1)" |
 if [[ "$FIXN" =~ ^[1-9][0-9]*$ ]]; then
   note "其中 ${FIXN} 项可以一键清理（第三方中转、API Key 这类设置，多装的几份，旧版本）"
   if ask "现在看看要改什么吗？（先列出来再问一次，改之前都备份，能撤销）" n; then
-    if [[ -t 0 ]]; then
-      "$PY" "$ROOT/scripts/cam.py" env fix || true
-    elif [[ -r /dev/tty ]]; then
-      "$PY" "$ROOT/scripts/cam.py" env fix </dev/tty || true
-    else
-      "$PY" "$ROOT/scripts/cam.py" env fix || true
-    fi
+    with_tty "$PY" "$ROOT/scripts/cam.py" env fix || true
   else
     note "以后想清理：cam env fix（先列出来，确认了才改；cam env fix --undo 改回去）"
   fi

@@ -2,7 +2,7 @@
 
 给没装 cam 的电脑用：把 Claude Code 和 Claude 桌面版连程序带配置清干净，方便重装。两个脚本互不依赖，也不依赖 cam，单独拷走就能用。
 
-装了 cam 的电脑用 `cam env clean --all`（面板“彻底清理…”里的“全部清掉（连程序一起卸）…”）：做的是同一类事，搬走的东西能一条命令恢复，见 [docs/claude-code-env.md](../../docs/claude-code-env.md)。
+装了 cam 的电脑用 `cam env clean --all`（面板“彻底清理…”里的“全部清掉（连程序一起卸）…”）：做的是同一类事，搬走的东西能一条命令恢复，见 [docs/claude-code-env.md](../../docs/claude-code-env.md)。正要装 cam 的电脑不用先跑这两个脚本：安装脚本问到“先全部清掉吗”时回答“是”，做的也是那一条。
 
 | 文件 | 系统 | 编码 |
 | --- | --- | --- |

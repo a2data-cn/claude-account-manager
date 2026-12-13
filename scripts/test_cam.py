@@ -8280,6 +8280,10 @@ foreach ($dark in @($false, $true)) {{
                 self.assertIn(want, out)
             self.assertNotEqual(self.run_cam("env", "clean", "--all", "--apply"), 0)
             self.assertNotEqual(self.run_cam("env", "clean", "--all", "--purge"), 0)
+            # --check（安装脚本靠它决定问不问“先全部清掉吗”）：只说有哪几样可清，有就退出码 1，什么都不改；要和 --all 一起用
+            code, out = self.run_cam_out("env", "clean", "--all", "--check")
+            self.assertEqual((code, out.strip()), (1, "Claude Code 程序、Claude Code 的配置"))
+            self.assertNotEqual(self.run_cam("env", "clean", "--check"), 0)
             self.assertTrue(os.path.isdir(cfg) and os.path.lexists(prog_bin) and os.path.isfile(hpath))
             with mock.patch.object(cam, "running_claude_processes", lambda: [(1, "claude")]), self.assertRaises(cam.CamError):
                 cam.env_wipe(store)
@@ -8309,6 +8313,8 @@ foreach ($dark in @($false, $true)) {{
             code, out = self.run_cam_out("env", "clean", "--all")  # 清完再看：只剩不用清的
             self.assertEqual(code, 0, out)
             self.assertIn("不用清", out)
+            code, out = self.run_cam_out("env", "clean", "--all", "--check")
+            self.assertEqual((code, out.strip()), (0, ""))
             self.assertEqual(self.run_cam("env", "clean", "--restore"), 0)
             self.assertTrue(os.path.isdir(cfg) and os.path.isfile(j(home, ".claude.json.bak-1")))
             with open(j(home, ".zshrc"), encoding="utf-8") as f:
@@ -12443,8 +12449,9 @@ class InstallTest(unittest.TestCase):
         self.unit = os.path.join(self.home, ".config", "systemd", "user", "cam-serve.service")
 
     def install(self, *args, answers="", root=ROOT):
+        # start_new_session：脱开运行测试的那个终端。安装脚本里要人再确认一次的命令会去接 /dev/tty，测试里不能让它读到真的终端
         r = subprocess.run(["bash", os.path.join(root, "install.sh"), *args], env=self.env, input=answers,
-                           capture_output=True, text=True, encoding="utf-8", timeout=120)
+                           capture_output=True, text=True, encoding="utf-8", timeout=120, start_new_session=True)
         return r.returncode, r.stdout + r.stderr
 
     def calls_made(self):
@@ -12473,6 +12480,9 @@ class InstallTest(unittest.TestCase):
             self.assertIn("安装完成", out)
             self.assertIn("cam login", out)
             self.assertIn("已经装好了：" if i else "末尾加了一行", out)
+            # 已经有 Claude 的电脑上问一句“先全部清掉吗”，默认否：--yes 不清
+            self.assertIn("先全部清掉吗？（先列出要动什么再问一次；不清就直接回车） → 否", out)
+            self.assertIn("没清。以后想清：cam env clean --all", out)
             # Claude Code 钩子默认装上（兜底），第二次不再装；别的设置、别人的钩子不动
             self.assertIn("已经装好了（cam hooks status" if i else "装 Claude Code 钩子吗？ → 是", out)
             with open(settings) as f:
@@ -12486,7 +12496,7 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.unit))  # 后台服务默认不装
         self.assertEqual(self.calls_made(), [])
         if sys.platform.startswith("linux"):
-            code, out = self.install("--skip-verify", answers="y\n")  # 问到“要装成后台服务吗”时回答 y
+            code, out = self.install("--skip-verify", answers="\ny\n")  # “先全部清掉吗”直接回车（不清），问到“要装成后台服务吗”时回答 y
             self.assertEqual(code, 0, out)
             with open(self.unit) as f:
                 unit = f.read()
@@ -12526,7 +12536,33 @@ class InstallTest(unittest.TestCase):
         code, out = self.install("--yes", "--skip-verify", root=root)
         self.assertEqual(code, 0, out)
         self.assertIn("现在用 Anthropic 官方安装器装 Claude Code 吗？ → 否", out)
+        self.assertNotIn("先全部清掉", out)  # 这台电脑上没有 Claude Code、也没有它的配置：不问清不清
         self.assertEqual(os.readlink(self.link), os.path.join(root, "scripts", "cam"))
+
+    def test_clean_first_is_asked_but_never_done_without_a_second_confirmation(self):
+        """安装时的“先全部清掉吗”：直接回车不清；回答了“是”，cam 先列出要动什么、还要再确认一次才动手。
+        这里没有终端可以再确认（测试、管道里装），所以什么都不动，安装照常做完。真的清掉那一段另有用例（cam env clean --all）。"""
+        settings = os.path.join(self.home, ".claude", "settings.json")
+        write(settings, '{"model": "opus"}\n')
+        write(os.path.join(self.home, ".claude.json"), "{}\n")
+        prog = os.path.join(self.bindir, "claude")
+        code, out = self.install("--skip-verify", answers="\n")  # 直接回车
+        self.assertEqual(code, 0, out)
+        self.assertIn("这台电脑上已经有：", out)
+        self.assertIn("Claude Code 的配置", out)
+        self.assertIn("没清。以后想清：cam env clean --all", out)
+        self.assertNotIn("全部清掉：卸载 Claude Code", out)  # 没回答“是”，连清单都不列
+        code, out = self.install("--skip-verify", answers="y\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("全部清掉：卸载 Claude Code", out)  # 清单列出来了
+        self.assertIn("非交互环境请加 -y 确认", out)        # 没法再确认一次：不动手
+        self.assertIn("还在：", out)
+        self.assertNotIn("清干净了", out)
+        self.assertIn("安装完成", out)
+        self.assertTrue(os.path.isfile(prog) and os.path.isfile(os.path.join(self.home, ".claude.json")))
+        with open(settings) as f:
+            self.assertEqual(json.load(f)["model"], "opus")
+        self.assertFalse(os.path.isdir(os.path.join(self.home, ".claude-accounts", "env-backups")))
 
 
 if __name__ == "__main__":

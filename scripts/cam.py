@@ -11499,6 +11499,20 @@ def _purge_needed():
     return bool(purge_targets() or env or (use_keychain() and keychain_exists()) or keychain_has(KEYCHAIN_API_KEY))
 
 
+def env_wipe_have(store):
+    """这台电脑上有哪几样是“全部清掉”会动的：“Claude Code 程序”“Claude 桌面版”“Claude Code 的配置”里的几样，没有是空的。
+    只看不改，也不算大小，比 env_wipe_plan 快：安装脚本靠它决定要不要问“先全部清掉吗”（cam env clean --all --check）。
+    三样的判断和 env_wipe 里各步“有没有要做的”是同一套。"""
+    have, extras = [], uninstall_extras()
+    if uninstall_targets() or extras["paths"] or extras["registry"]:
+        have.append("Claude Code 程序")
+    if (IS_MAC or IS_WIN) and not desktop_uninstall_plan(store)["nothing"]:
+        have.append("Claude 桌面版")
+    if _purge_needed():
+        have.append("Claude Code 的配置")
+    return have
+
+
 def env_wipe_plan(store):
     """“全部清掉”要动什么，只看不改：{"cc": [每一份 Claude Code 怎么卸], "cc_extras": [一份都不剩时顺手删的],
     "desktop": 卸载桌面版的清单（desktop_uninstall_view；没有桌面版、这个系统不支持是 None）, "purge": 彻底清理的清单（env_purge_view）,
@@ -11607,7 +11621,12 @@ def env_wipe(store, force=False, prog=None):
 
 
 def cmd_env_wipe(store, args):
-    """cam env clean --all [--apply] [-y] [--force]：先列出要动什么；--apply 才动（不是 -y 的话再问一次）。"""
+    """cam env clean --all [--apply] [-y] [--force]：先列出要动什么；--apply 才动（不是 -y 的话再问一次）。
+    --check 给安装脚本用：只输出一行有哪几样可清（没有是空行），有的话退出码 1。"""
+    if getattr(args, "check", False):
+        have = env_wipe_have(store)
+        print("、".join(have))
+        return 1 if have else 0
     plan = env_wipe_plan(store)
     if plan["nothing"]:
         print("这台电脑上没有 Claude Code、Claude 桌面版，也没有它们的配置：不用清。")
@@ -13173,6 +13192,8 @@ def cmd_env_clean(store, args):
         if args.restore or args.purge or args.logout or getattr(args, "drop_backups", False) or getattr(args, "no_backup", False):
             raise CamError("--all 单独用（它已经包括彻底清理）；要恢复用 cam env clean --restore")
         return cmd_env_wipe(store, args)
+    if getattr(args, "check", False):
+        raise CamError("--check 要和 --all 一起用")
     if args.restore:
         r = env_purge_restore(store, force=args.force)
         for x in r["restored"]:
@@ -20065,6 +20086,7 @@ def main(argv=None):
     e.add_argument("--no-backup", action="store_true", help="和 --purge 一起用：这次清掉的配置也不留备份，直接删除（恢复不了）")
     e.add_argument("--all", dest="wipe_all", action="store_true",
                    help="全部清掉：卸载 Claude Code、卸载桌面版、配置搬到备份、清中转设置，最后列出还剩什么（先列清单，加 --apply 才动）")
+    e.add_argument("--check", action="store_true", help="和 --all 一起用：只输出有哪几样可清，有的话退出码 1（给安装脚本用）")
     e = esub.add_parser("admin-job", help="（cam 弹出管理员确认后自己调用的，不用手动运行）")
     e.add_argument("job")
     e = esub.add_parser("fix", help="一键清理：第三方中转、API Key 这类设置，多装的几份，旧版本，缓存（先列出来，确认了才改）")
@@ -20240,7 +20262,7 @@ def main(argv=None):
         elif c == "env" and args.env_cmd == "install":
             cmd_env_install(store, args)
         elif c == "env" and args.env_cmd == "clean":
-            cmd_env_clean(store, args)
+            return cmd_env_clean(store, args) or 0  # 只有 --all 那一支带退出码（有步骤没成、--check 有东西可清是 1）
         elif c == "env" and args.env_cmd == "uninstall":
             return cmd_env_uninstall(store, args)
         elif c == "env" and args.env_cmd == "fix":
