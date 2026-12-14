@@ -12413,6 +12413,29 @@ class CleanupScriptsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
 
 
+class WorkflowFilesTest(unittest.TestCase):
+    """自动测试有两份：GitHub 用 .github/workflows/build.yml（三个系统）；NAS 上的 Gitea 用 .gitea/workflows/build.yml
+    （仓库里有这个文件夹，Gitea 就不跑 .github 那份）。NAS 的 runner 只有 Ubuntu。"""
+
+    def _read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+            return f.read()
+
+    def test_nas_workflow_only_uses_ubuntu_and_runs_the_same_commands(self):
+        nas, hub = self._read(".gitea", "workflows", "build.yml"), self._read(".github", "workflows", "build.yml")
+        body = "\n".join(line for line in nas.splitlines() if not line.lstrip().startswith("#")).lower()
+        # 这一份里出现 macOS / Windows 的任务，到 NAS 上没有机器接，会一直排队
+        self.assertEqual(sorted(set(re.findall(r"runs-on:\s*(\S+)", body))), ["ubuntu-latest"])
+        for word in ("macos", "windows", "matrix"):
+            self.assertNotIn(word, body)
+        # 跑测试的命令两份要一样：改了一份要记得改另一份
+        for cmd in ("python -m pip install -r scripts/requirements-desktop.txt -r scripts/requirements-vault.txt",
+                    'python -m unittest discover -s scripts -p "test_*.py"', "cargo fmt --all --check", "cargo test -p cam-engine",
+                    "cargo clippy -p cam-engine --all-targets -- -D warnings -A clippy::too_many_lines", "npm ci", "npm run build"):
+            self.assertIn(cmd, nas)
+            self.assertIn(cmd, hub)
+
+
 @unittest.skipIf(os.name == "nt", "install.sh 只用在 macOS / Linux")
 class InstallTest(unittest.TestCase):
     """install.sh：临时 HOME，假的 systemctl / claude，不碰真实的家目录和服务。"""
