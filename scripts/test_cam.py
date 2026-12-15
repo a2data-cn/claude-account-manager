@@ -2,6 +2,7 @@
 
 运行：python3 scripts/test_cam.py
 """
+import argparse
 import http.server
 import importlib
 import base64
@@ -20,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import types
 import time
@@ -4251,6 +4253,8 @@ foreach ($dark in @($false, $true)) {{
         """把 cam login 里的 claude auth login 换成 fn（模拟在浏览器里登录），claude 命令当作已安装。"""
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch.object(self.cam, "claude_auth_login", fn))
+        # 在终端里跑测试时 cam login 会问登录地址怎么打开：这里当作选了默认浏览器
+        stack.enter_context(mock.patch.object(self.cam, "ask_login_browser", lambda: None))
         stack.enter_context(mock.patch.object(self.cam.shutil, "which",
                                               lambda name, *a, **k: "/fake/bin/claude" if name == "claude" else None))
         return stack
@@ -4430,6 +4434,202 @@ foreach ($dark in @($false, $true)) {{
         b = next(x for x in self.data()["accounts"] if x["id"] == b_id)
         self.assertEqual((b["label"], self.cam.Store().load_secret(b_id)["claudeAiOauth"]["refreshToken"]), ("B", "rt-B2"))
         self.assertEqual(len(self.data()["accounts"]), 2)
+
+    # ---- cam login：用哪个浏览器登录（--copy / --browser），登录地址交给谁
+
+    def test_login_flags_pick_the_browser(self):
+        cam = self.cam
+        ns = lambda **k: argparse.Namespace(**{"copy": False, "browser": None, "private": False, **k})
+        self.assertEqual(cam.login_flags(ns()), (False, None))  # 没说：终端里问一句，脚本里用默认浏览器
+        self.assertEqual(cam.login_flags(ns(copy=True)), (True, {"mode": "copy"}))
+        self.assertEqual(cam.login_flags(ns(browser="default")), (True, None))
+        for bad in (ns(copy=True, browser="chrome"), ns(copy=True, private=True), ns(private=True),
+                    ns(browser="default", private=True), ns(browser="safari", private=True),
+                    ns(browser="no-such-browser-here")):
+            with self.assertRaises(cam.CamError, msg=bad):
+                cam.login_flags(bad)
+        # 认名字：装了的给出打开它的命令（无痕窗口带各家的参数），没装的说清楚找到了哪些
+        installed = {"chrome": ["/x/chrome"], "firefox": ["/x/firefox"]}
+        flags = {b[0]: b[2] for b in cam.LOGIN_BROWSERS}
+
+        def argv(name, private=False):
+            if name not in installed or (private and not flags[name]):
+                return None
+            return installed[name] + ([flags[name]] if private else [])
+        with mock.patch.object(cam, "login_browser_argv", argv):
+            self.assertEqual(cam.login_flags(ns(browser="Chrome")),
+                             (True, {"mode": "open", "name": "Chrome", "argv": ["/x/chrome"]}))
+            self.assertEqual(cam.login_flags(ns(browser="firefox", private=True)),
+                             (True, {"mode": "open", "name": "Firefox 隐私窗口", "argv": ["/x/firefox", "--private-window"]}))
+            with self.assertRaises(cam.CamError) as e:
+                cam.login_flags(ns(browser="edge"))
+            self.assertIn("Chrome、Firefox", str(e.exception))
+            self.assertEqual([c["name"] for c in cam.login_browser_choices()],
+                             ["Chrome", "Chrome 无痕窗口", "Firefox", "Firefox 隐私窗口"])
+            # 终端里问：直接回车 = 只复制登录地址；数字 = 浏览器，1 是默认浏览器（None），后面是本机装的
+            for typed, want in (("", {"mode": "copy"}), ("1", None),
+                                ("3", {"mode": "open", "name": "Chrome 无痕窗口", "argv": ["/x/chrome", "--incognito"]})):
+                asked = io.StringIO()
+                with mock.patch("builtins.input", lambda *_a, typed=typed: typed), contextlib.redirect_stdout(asked):
+                    self.assertEqual(cam.ask_login_browser(), want, typed)
+            self.assertEqual([l.split()[1] for l in asked.getvalue().splitlines()[1:]],
+                             ["只复制登录地址", "默认浏览器", "Chrome", "Chrome", "Firefox", "Firefox"])
+            answers = iter(["9", "x", "0", "4"])  # 写错了再问
+            with mock.patch("builtins.input", lambda *_a: next(answers)), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cam.ask_login_browser()["name"], "Firefox")
+
+            def no_more_input(*_a):  # 输入结束（Ctrl-D）：当作直接回车
+                raise EOFError
+            with mock.patch("builtins.input", no_more_input), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cam.ask_login_browser(), {"mode": "copy"})
+        # 自己给浏览器程序的路径
+        exe = os.path.join(self.tmp, "my-browser")
+        open(exe, "w").close()
+        self.assertEqual(cam.login_flags(ns(browser=exe)), (True, {"mode": "open", "name": "my-browser", "argv": [exe]}))
+        with self.assertRaises(cam.CamError):
+            cam.login_flags(ns(browser=exe, private=True))
+
+    def test_login_passes_the_browser_choice_on(self):
+        self.login("at-A1", "rt-A1", "uuid-A", "a@x.com")
+        self.run_cam("import", "--label", "A")
+        MockAnthropic.tokens = {t: {"u5": 1.0, "u7": 1.0, "email": e, "plan": "max"}
+                                for t, e in (("at-A1", "a@x.com"), ("at-B1", "b@x.com"))}
+        seen = []
+
+        def login_b(exe, env=None, how=None):
+            seen.append(how)
+            self.login("at-B1", "rt-B1", "uuid-B", "b@x.com")
+            return 0
+        with self._fake_claude_login(login_b), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_cam("login", "B", "--copy"), 0)
+        self.assertEqual(seen, [{"mode": "copy"}])
+        # 写错了：登录没开始，什么都没动
+        with self._fake_claude_login(login_b), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.run_cam("login", "C", "--copy", "--browser", "chrome"), 1)
+        self.assertIn("--copy", err.getvalue())
+        self.assertEqual(len(seen), 1)
+        # 重新登录不在用的号也一样
+        fn, _ = self._relogin_writes("uuid-A", "a@x.com", "rt-A9")
+
+        def relogin_a(exe, env=None, how=None):
+            seen.append(how)
+            return fn(exe, env)
+        with self._fake_claude_login(relogin_a), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_cam("login", "A", "--copy"), 0)
+        self.assertEqual(seen[-1], {"mode": "copy"})
+
+    def _fake_auth_login(self, calls_browser):
+        """假的 claude auth login（一个 Python 脚本）：打印的和真的一样（地址是终端超链接），calls_browser 时像真的那样
+        运行 $BROWSER 交出“登录完自动回来”的地址；然后等 done 这个文件出现（当作浏览器里登录完了）再退出。"""
+        script, done = os.path.join(self.tmp, "fake_auth_login.py"), os.path.join(self.tmp, "login-done")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(textwrap.dedent(r"""
+                import os, subprocess, sys, time
+                out = sys.stdout.buffer
+                manual = "https://claude.ai/oauth/authorize?abcDEF123"
+                out.write("Opening browser to sign in…\n".encode("utf-8")); out.flush()
+                if os.environ.get("BROWSER") and %r:
+                    subprocess.call([os.environ["BROWSER"], "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%%3A%%2F%%2Flocalhost%%3A1%%2Fcallback&state=xyz"])
+                out.write(("If the browser didn't open, visit:\n\x1b]8;;" + manual + "\x07" + manual + "\x1b]8;;\x07\n").encode("utf-8"))
+                out.write(b"Paste code here if prompted > "); out.flush()
+                for _ in range(300):
+                    if os.path.exists(%r):
+                        sys.exit(0)
+                    time.sleep(0.05)
+                sys.exit(3)
+            """ % (calls_browser, done)))
+        return [sys.executable, script, "auth", "login"], done
+
+    def test_login_hands_the_address_to_the_clipboard_or_the_chosen_browser(self):
+        cam = self.cam
+        made = []
+        real_mkdtemp = cam.tempfile.mkdtemp
+
+        def mkdtemp(*a, **k):
+            made.append(real_mkdtemp(*a, **k))
+            return made[-1]
+
+        def run(calls_browser, how, copy_ok=True, open_ok=True):
+            cmd, done = self._fake_auth_login(calls_browser)
+            if os.path.exists(done):
+                os.remove(done)
+            got = {}
+
+            def copy(text):
+                got["copied"] = text
+                open(done, "w").close()
+                return copy_ok
+
+            def opened(argv, url):
+                got["opened"] = (argv, url)
+                if open_ok:
+                    open(done, "w").close()
+                return open_ok
+            out = io.StringIO()
+            env = {k: v for k, v in os.environ.items() if k not in ("SSH_CONNECTION", "SSH_TTY", "BROWSER")}
+            with mock.patch.object(cam, "copy_to_clipboard", copy), mock.patch.object(cam, "open_login_url", opened), \
+                    mock.patch.object(cam.tempfile, "mkdtemp", mkdtemp), mock.patch.object(cam, "LOGIN_URL_WAIT", 0.2), \
+                    mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+                rc = cam.login_with_url(cmd, None, how)
+            self.assertEqual(rc, 0, out.getvalue())
+            self.assertFalse(os.path.exists(made[-1]))  # 记地址的临时目录用完就删
+            self.assertNotIn("\x1b]8", out.getvalue())  # 超链接的转义不原样打出来
+            self.assertIn("visit:\nhttps://claude.ai/oauth/authorize?abcDEF123\n", out.getvalue())
+            return got, out.getvalue()
+
+        local = "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback&state=xyz"
+        manual = "https://claude.ai/oauth/authorize?abcDEF123"
+        takes_over = not cam.IS_WIN  # macOS / Linux：cam 接管开浏览器，拿到登录完自动回来的地址；Windows 上用打印出来的那个
+        # 只复制
+        got, text = run(True, {"mode": "copy"})
+        self.assertEqual(got, {"copied": local if takes_over else manual})
+        self.assertIn("已复制到剪贴板", text)
+        self.assertIn("自动继续" if takes_over else "代码贴回这里", text)
+        self.assertEqual("默认浏览器也弹出了登录页" in text, cam.IS_WIN)
+        self.assertTrue(text.endswith("Paste code here if prompted > "), text[-80:])  # 说完把它的提示符补上
+        # Claude Code 没来叫 cam 的小脚本（哪天它不认 BROWSER 了）：用打印出来的地址，登录完要贴代码
+        got, text = run(False, {"mode": "copy"})
+        self.assertEqual(got, {"copied": manual})
+        self.assertIn("代码贴回这里", text)
+        self.assertNotIn("只能在这台电脑", text)
+        # 剪贴板用不了：把地址打出来
+        got, text = run(True, {"mode": "copy"}, copy_ok=False)
+        self.assertIn("没能复制到剪贴板", text)
+        self.assertIn("  " + (local if takes_over else manual), text)
+        # 用选好的浏览器开
+        how = {"mode": "open", "name": "Edge InPrivate 窗口", "argv": ["/x/msedge", "--inprivate"]}
+        got, text = run(True, how)
+        self.assertEqual(got, {"opened": (["/x/msedge", "--inprivate"], local if takes_over else manual)})
+        self.assertIn("已在 Edge InPrivate 窗口 里打开登录页", text)
+        self.assertNotIn("只能在这台电脑", text)  # 浏览器已经替你开了，不用讲这个
+        # 浏览器没起来：改成复制
+        got, text = run(True, how, open_ok=False)
+        self.assertEqual(got["copied"], got["opened"][1])
+        self.assertIn("没能打开 Edge InPrivate 窗口", text)
+        self.assertIn("已复制到剪贴板", text)
+
+    def test_login_over_ssh_copy_points_at_the_printed_address(self):
+        cam = self.cam
+        cmd, done = self._fake_auth_login(True)
+        got = []
+        out = io.StringIO()
+        open(done, "w").close()  # 假的登录马上“完成”
+        with mock.patch.object(cam, "copy_to_clipboard", lambda t: got.append(t) or True), \
+                mock.patch.dict(os.environ, {"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"}), contextlib.redirect_stdout(out):
+            self.assertEqual(cam.login_with_url(cmd, None, {"mode": "copy"}), 0)
+        self.assertEqual(got, [])  # 远程机器的剪贴板没用，不去复制
+        self.assertIn("远程登录（SSH）", out.getvalue())
+        self.assertIn("代码贴回这里", out.getvalue())
+
+    def test_login_plain_strips_terminal_links_across_chunks(self):
+        cam = self.cam
+        link = "\x1b]8;;https://a.example/x?y\x07https://a.example/x?y\x1b]8;;\x07"
+        self.assertEqual(cam.login_plain("visit:\n" + link + "\n> "), ("visit:\nhttps://a.example/x?y\n> ", ""))
+        for cut in range(1, len(link)):  # 转义从哪儿断开都一样
+            text, held = cam.login_plain(link[:cut])
+            more, held = cam.login_plain(held + link[cut:])
+            self.assertEqual((text + more, held), ("https://a.example/x?y", ""), cut)
+        self.assertEqual(cam.login_plain("\x1b[32mok\x1b[0m"), ("\x1b[32mok\x1b[0m", ""))  # 颜色不动
 
     # ---- 等会话结束再切换
 

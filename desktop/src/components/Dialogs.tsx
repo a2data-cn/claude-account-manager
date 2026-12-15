@@ -178,12 +178,14 @@ export function AddDialog({ open, onClose, onAdd }: { open: boolean; onClose: ()
   }, [open]);
 
   // Claude Code 号：名字拼成 cam login 名字，点“复制”贴到终端（按钮上显示两秒“已复制”）
+  // 第二条带 --copy：不问，直接把登录地址复制到剪贴板，自己贴到想用的浏览器里
   const loginCmd = `cam login ${shellArg(label.trim() || "工作号")}`;
-  const [copied, setCopied] = useState(false);
-  const copyCmd = async () => {
-    if (await copyText(loginCmd)) {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+  const loginCopyCmd = `${loginCmd} --copy`;
+  const [copied, setCopied] = useState("");
+  const copyCmd = async (cmd: string) => {
+    if (await copyText(cmd)) {
+      setCopied(cmd);
+      window.setTimeout(() => setCopied(""), 2000);
     }
   };
 
@@ -222,11 +224,20 @@ export function AddDialog({ open, onClose, onAdd }: { open: boolean; onClose: ()
             </div>
             <div className="cmd">
               <code>{loginCmd}</code>
-              <button type="button" className="btn" onClick={copyCmd}>
-                {copied ? "已复制" : "复制"}
+              <button type="button" className="btn" onClick={() => copyCmd(loginCmd)}>
+                {copied === loginCmd ? "已复制" : "复制"}
               </button>
             </div>
-            <p>贴到终端运行：它先把当前号的登录存好，再打开浏览器让你登录要加的号，回到终端就保存好了，这个窗口可以直接关。</p>
+            <p>
+              贴到终端运行：它先把当前号的登录存好，再问你登录地址怎么打开。直接回车，地址复制到剪贴板，你自己贴到想用的浏览器（或无痕窗口）里登录要加的号；输入数字，用列出来的浏览器打开。登录完回到终端就保存好了，这个窗口可以直接关。
+            </p>
+            <p>不想被问，用下面这条，直接复制登录地址：</p>
+            <div className="cmd">
+              <code>{loginCopyCmd}</code>
+              <button type="button" className="btn" onClick={() => copyCmd(loginCopyCmd)}>
+                {copied === loginCopyCmd ? "已复制" : "复制"}
+              </button>
+            </div>
             <p>
               已经在 <code>claude</code> 里 <code>/login</code> 换过号了？点下面的“导入当前登录”。
             </p>

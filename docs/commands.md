@@ -24,6 +24,24 @@ cam login 工作号
 cam login 个人号
 ```
 
+在终端里运行时先问一句登录地址怎么打开：直接回车，地址复制到剪贴板，自己贴到想用的浏览器（或无痕窗口）里；输入数字，用列出来的浏览器打开（1 是默认浏览器）。不想被问，直接复制地址：
+
+```bash
+cam login 个人号 --copy
+```
+
+或者指定浏览器（`chrome` / `edge` / `firefox` / `brave` / `chromium` / `safari`，也可以写浏览器程序的路径；`default` 是默认浏览器）：
+
+```bash
+cam login 个人号 --browser edge
+```
+
+加 `--private` 开无痕（隐私）窗口：
+
+```bash
+cam login 个人号 --browser chrome --private
+```
+
 已保存的号重新登录（登录约 30 天到期；在旁边登录，现在在用的登录不动）：
 
 ```bash

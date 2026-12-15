@@ -1304,7 +1304,9 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <div class="chips" id="a-names0"></div>
       <p class="name-tip" id="a-name-tip0"></p>
       <div class="cmd"><code id="a-cmd">cam login 工作号</code><button type="button" class="btn" data-copy="#a-cmd">复制</button></div>
-      <p>贴到终端运行：它先把当前号的登录存好，再打开浏览器让你登录要加的号，回到终端就保存好了，这个窗口可以直接关。</p>
+      <p>贴到终端运行：它先把当前号的登录存好，再问你登录地址怎么打开。直接回车，地址复制到剪贴板，你自己贴到想用的浏览器（或无痕窗口）里登录要加的号；输入数字，用列出来的浏览器打开。登录完回到终端就保存好了，这个窗口可以直接关。</p>
+      <p>不想被问，用下面这条，直接复制登录地址：</p>
+      <div class="cmd"><code id="a-cmd-copy">cam login 工作号 --copy</code><button type="button" class="btn" data-copy="#a-cmd-copy">复制</button></div>
       <p>已经在 <code>claude</code> 里 <code>/login</code> 换过号了？点下面的“导入当前登录”。</p>
     </div>
     <div id="add-other" hidden>
@@ -4540,7 +4542,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   }
   $("#a-kind").onchange = syncAddKind;
   // Claude Code 号：起名字 → 拼出 cam login 名字（有空格、引号之类的用单引号包起来）→ 点“复制”贴到终端
-  function syncAddCmd() { $("#a-cmd").textContent = `cam login ${shellArg($("#a-name0").value.trim() || "工作号")}`; }
+  function syncAddCmd() {
+    $("#a-cmd").textContent = `cam login ${shellArg($("#a-name0").value.trim() || "工作号")}`;
+    $("#a-cmd-copy").textContent = $("#a-cmd").textContent + " --copy";
+  }
   $("#a-name0").addEventListener("input", syncAddCmd);
   function openAdd() {
     $("#form-add").reset(); syncAddKind();

@@ -8,6 +8,8 @@
   cam import [--label 名字]        把当前 Claude Code 登录的账号存进来
   cam login [名字]                 登录另一个账号并存进来（先存好当前账号，再 claude auth login）
   cam login <已保存的号>           重新登录这个号（每次登录约 30 天到期）；不在用的号在旁边登录，现在的登录不动
+  cam login 名字 --copy            不问，只把登录地址复制到剪贴板，自己贴到想用的浏览器里（终端里直接回车也是这个）
+  cam login 名字 --browser edge    用指定的浏览器登录（chrome / edge / firefox…，加 --private 开无痕窗口）
   cam ls                           列出所有账号和用量
   cam switch <账号>                切换 Claude Code 账号（id / 序号 / 名字 / 邮箱）
   cam usage                        刷新并显示用量
@@ -264,6 +266,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["hook"]:
 import argparse
 import base64
 import calendar
+import codecs
 import contextlib
 import datetime as dt
 import getpass
@@ -8376,10 +8379,311 @@ def cmd_import(store, args):
     print("要添加另一个账号：运行 cam login 名字。它会先把当前账号最新的登录存好，再打开浏览器登录新账号，之前的账号不会丢。")
 
 
-def claude_auth_login(exe, env=None):
+# --------------------------------------------------------------------------- cam login：用哪个浏览器登录
+# claude auth login 自己只会开默认浏览器：默认浏览器里登着 A 号，想加 B 号就得先在那里退出 A，容易加错。
+# 这里在终端里问一句：直接回车只把登录地址复制到剪贴板，自己贴到想用的浏览器里；输入数字用那个浏览器打开
+# （默认浏览器，或本机装的 Chrome / Edge / Firefox…，可以是无痕窗口）。登录还是你自己在浏览器里完成，cam 只管把地址交过去。
+# 地址从两处拿。一是 macOS / Linux 上把 BROWSER 环境变量指到一个只记地址的小脚本：Claude Code 开浏览器时认这个变量
+# （2.1.347 在 Linux 上实测过），拿到的地址登录完自动回到这台电脑，默认浏览器也不再弹。二是 claude auth login 打印的
+# “If the browser didn't open, visit:” 后面那个（登录完页面给一段代码，贴回终端）：前一处没拿到时用它，Windows 上只用它。
+LOGIN_BROWSERS = (  # 名字、显示名、无痕窗口的参数、无痕窗口的叫法
+    ("chrome", "Chrome", "--incognito", "无痕窗口"),
+    ("edge", "Edge", "--inprivate", "InPrivate 窗口"),
+    ("firefox", "Firefox", "--private-window", "隐私窗口"),
+    ("brave", "Brave", "--incognito", "无痕窗口"),
+    ("chromium", "Chromium", "--incognito", "无痕窗口"),
+    ("safari", "Safari", None, None),
+)
+LOGIN_BROWSER_MAC = {"chrome": "Google Chrome", "edge": "Microsoft Edge", "firefox": "Firefox", "brave": "Brave Browser",
+                     "chromium": "Chromium", "safari": "Safari"}
+LOGIN_BROWSER_LINUX = {"chrome": ("google-chrome", "google-chrome-stable"), "edge": ("microsoft-edge", "microsoft-edge-stable"),
+                       "firefox": ("firefox",), "brave": ("brave-browser", "brave"), "chromium": ("chromium", "chromium-browser")}
+LOGIN_BROWSER_WIN = {"chrome": ("Google", "Chrome", "Application", "chrome.exe"),
+                     "edge": ("Microsoft", "Edge", "Application", "msedge.exe"),
+                     "firefox": ("Mozilla Firefox", "firefox.exe"),
+                     "brave": ("BraveSoftware", "Brave-Browser", "Application", "brave.exe")}
+LOGIN_URL_WAIT = 2.0  # 秒：看到打印出来的地址后，再等这么久那个小脚本（它拿到的地址登录完自动回来，不用贴代码）
+LOGIN_OSC8 = re.compile(r"\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)")
+LOGIN_URL_RE = re.compile(r"(https://[^\s\x07\x1b]*oauth[^\s\x07\x1b]*)\s")
+
+
+def login_browser_argv(name, private=False):
+    """本机装了这个浏览器：用它打开一个网址的命令（网址接在最后）；没装、或者它开不了无痕窗口：None。"""
+    flag = next((b[2] for b in LOGIN_BROWSERS if b[0] == name), None)
+    if private and not flag:
+        return None
+    extra = [flag] if private else []
+    if IS_MAC:
+        app = LOGIN_BROWSER_MAC.get(name)
+        if not app or not any(os.path.exists(os.path.join(base, app + ".app"))
+                              for base in ("/Applications", os.path.join(home(), "Applications"))):
+            return None
+        # open -a：浏览器已经开着就在它里面开；要带参数（无痕窗口）得用 -n … --args
+        return ["open", "-na", app, "--args"] + extra if private else ["open", "-a", app]
+    if IS_WIN:
+        rel = LOGIN_BROWSER_WIN.get(name)
+        for base in (os.environ.get(k) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")):
+            exe = os.path.join(base, *rel) if base and rel else None
+            if exe and os.path.exists(exe):
+                return [exe] + extra
+        return None
+    for n in LOGIN_BROWSER_LINUX.get(name, ()):
+        exe = shutil.which(n)
+        if exe:
+            return [exe] + extra
+    return None
+
+
+def login_browser_choices():
+    """本机能选的浏览器：[{"mode": "open", "name": 显示名, "argv": 命令}]，装了的每个一项，能开无痕窗口的再加一项。"""
+    out = []
+    for name, shown, flag, private_name in LOGIN_BROWSERS:
+        argv = login_browser_argv(name)
+        if not argv:
+            continue
+        out.append({"mode": "open", "name": shown, "argv": argv})
+        if flag:
+            out.append({"mode": "open", "name": f"{shown} {private_name}", "argv": login_browser_argv(name, True)})
+    return out
+
+
+def login_browser_named(want, private=False):
+    """--browser 给的名字（chrome / edge / firefox / brave / chromium / safari / default）或浏览器程序的路径 → 怎么开。
+    default 返回 None：让 claude auth login 自己开默认浏览器。"""
+    key = str(want).strip().lower()
+    known = {b[0]: b for b in LOGIN_BROWSERS}
+    if key in ("default", "默认"):
+        if private:
+            raise CamError("默认浏览器没法指定开无痕窗口：--private 要和具体的浏览器一起用，比如 --browser chrome --private")
+        return None
+    if key in known:
+        _, shown, flag, private_name = known[key]
+        if private and not flag:
+            raise CamError(f"{shown} 不能从命令行开无痕窗口：用 --copy 复制登录地址，自己贴到无痕窗口里")
+        argv = login_browser_argv(key, private)
+        if not argv:
+            have = "、".join(b[1] for b in LOGIN_BROWSERS if login_browser_argv(b[0])) or "一个都没找到"
+            raise CamError(f"这台电脑上没找到 {shown}（找到的：{have}）。也可以给浏览器程序的完整路径，或用 --copy 只复制登录地址")
+        return {"mode": "open", "name": f"{shown} {private_name}" if private else shown, "argv": argv}
+    path = os.path.expanduser(str(want).strip())
+    exe = path if os.path.exists(path) else shutil.which(path)
+    if not exe:
+        raise CamError(f"没找到浏览器 {want}。能写的名字：{'、'.join(known)}、default；也可以给浏览器程序的完整路径，"
+                       "或用 --copy 只复制登录地址")
+    if private:
+        raise CamError("--private 只认这几个名字的浏览器：" + "、".join(b[0] for b in LOGIN_BROWSERS if b[2])
+                       + "；自己给路径的，用 --copy 复制登录地址再贴到无痕窗口")
+    if IS_MAC and exe.rstrip("/").endswith(".app"):
+        return {"mode": "open", "name": os.path.basename(exe.rstrip("/"))[:-4], "argv": ["open", "-a", exe]}
+    return {"mode": "open", "name": os.path.basename(exe), "argv": [exe]}
+
+
+def login_flags(args):
+    """cam login 的 --copy / --browser / --private → (说了没有, 怎么登录)。怎么登录：None = 让 claude auth login 自己开
+    默认浏览器（和以前一样）；{"mode": "copy"} = 不开浏览器，只把登录地址复制到剪贴板；{"mode": "open", "name", "argv"} =
+    用这个浏览器打开。写错了抛 CamError。"""
+    want, private = getattr(args, "browser", None), bool(getattr(args, "private", False))
+    if getattr(args, "copy", False):
+        if want or private:
+            raise CamError("--copy 是只复制登录地址、不开浏览器，不和 --browser / --private 一起用")
+        return True, {"mode": "copy"}
+    if want:
+        return True, login_browser_named(want, private)
+    if private:
+        raise CamError("--private 要和 --browser 一起用，比如 cam login 名字 --browser chrome --private")
+    return False, None
+
+
+def ask_login_browser():
+    """在终端里问一句登录地址怎么打开。直接回车：只复制到剪贴板，自己贴到想用的浏览器里；数字：用那个浏览器打开，
+    1 是默认浏览器（返回 None，让 claude auth login 自己开），后面是本机装的。"""
+    choices = [None] + login_browser_choices()
+    print("登录地址怎么打开？直接回车：复制到剪贴板，你自己贴到想用的浏览器（或无痕窗口）里。输入数字：用这个浏览器打开。")
+    print("  回车  只复制登录地址")
+    for i, c in enumerate(choices, 1):
+        print(f"  {i:<4}  {c['name'] if c else '默认浏览器'}")
+    while True:
+        try:
+            ans = input("选哪个（直接回车 = 复制）：").strip()
+        except EOFError:
+            ans = ""
+        if not ans:
+            return {"mode": "copy"}
+        if ans.isdigit() and 1 <= int(ans) <= len(choices):
+            return choices[int(ans) - 1]
+        print(f"  输入 1–{len(choices)}，或直接回车")
+
+
+def login_how(args):
+    """这次登录用哪个浏览器（见 login_flags）：命令行上说了就照办；没说、又是在终端里，问一句（直接回车是只复制登录地址）；
+    脚本里没人来贴地址，不问，用默认浏览器。"""
+    said, how = login_flags(args)
+    if said or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return how
+    return ask_login_browser()
+
+
+def copy_to_clipboard(text):
+    """把一段文字放进剪贴板。没有能用的工具、或者没成功：False。"""
+    if IS_MAC:
+        cmds = [["pbcopy"]]
+    elif IS_WIN:
+        cmds = [["clip"]]
+    else:
+        cmds = []
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+            cmds.append(["wl-copy"])
+        if os.environ.get("DISPLAY"):
+            cmds += [c for c in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]) if shutil.which(c[0])]
+    for cmd in cmds:
+        try:
+            r = subprocess.run(cmd, input=text.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return False
+
+
+def open_login_url(argv, url):
+    """用选好的浏览器打开登录地址。起不来、或者马上报错退出：False。"""
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if IS_WIN:
+        kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    try:
+        p = subprocess.Popen(list(argv) + [url], **kw)
+    except OSError:
+        return False
+    try:
+        return p.wait(timeout=1.5) == 0
+    except subprocess.TimeoutExpired:
+        return True  # 还开着：浏览器起来了
+
+
+def login_plain(text):
+    """claude auth login 把地址打印成终端超链接（OSC 8）：去掉转义只留看得见的字，不认它的终端里才不出乱码。
+    返回 (现在能打印的, 留到下一块再看的半截转义)。"""
+    text = LOGIN_OSC8.sub("", text)
+    i = text.rfind("\x1b]")
+    if i >= 0 and len(text) - i < 4096 and not re.search(r"\x07|\x1b\\", text[i + 2:]):
+        return text[:i], text[i:]
+    if text.endswith("\x1b"):
+        return text[:-1], text[-1:]
+    return text, ""
+
+
+def hand_login_url(url, local, how, remote=False, default_opened=False):
+    """登录地址到手：交给选好的浏览器，或者复制到剪贴板；说清楚接下来在哪儿登录、登录完要不要贴代码。
+    local：这个地址登录完自动回到这台电脑（不用贴代码），只能在这台电脑的浏览器里用。"""
+    after = "登录完这里自动继续。" if local else "登录完把页面上给的那段代码贴回这里，回车。"
+    lines, done = [], False
+    if how.get("mode") == "open":
+        if open_login_url(how["argv"], url):
+            lines.append(color(f"✓ 已在 {how['name']} 里打开登录页", "g") + f"：在那里登录要用的账号，{after}")
+            done = True
+        else:
+            lines.append(color(f"⚠ 没能打开 {how['name']}，改成复制登录地址。", "y"))
+    if not done:
+        if remote:
+            lines.append("这是远程登录（SSH）的终端：把上面 visit: 后面那个地址拿到你自己电脑的浏览器里打开，" + after)
+        elif copy_to_clipboard(url):
+            lines.append(color("✓ 登录地址已复制到剪贴板", "g")
+                         + f"：打开你要用的浏览器（或它的无痕窗口），粘贴到地址栏，登录要用的账号，{after}")
+        else:
+            lines.append("没能复制到剪贴板。手动复制下面这个地址，到你要用的浏览器（或它的无痕窗口）里打开，" + after)
+            lines.append("  " + url)
+    if local and not done:  # 自己贴的才用得着知道
+        lines.append(color("  这个地址只能在这台电脑的浏览器里用。要在别的电脑或手机上登录：用上面 visit: 后面那个，"
+                           "登录完把页面给的代码贴回这里。", "d"))
+    if default_opened:
+        lines.append(color("  默认浏览器也弹出了登录页：里面登着的不是要用的那个号，就把那一页关掉，别在那里点授权。", "y"))
+    print("\n".join(lines), flush=True)
+
+
+def login_with_url(cmd, env, how):
+    """运行 claude auth login（cmd），登录地址由 cam 交给选好的浏览器或剪贴板（how，见 login_flags）。返回退出码。
+    它的输出照样显示（标准输出经这里转一道），贴代码的输入还是直接进它。临时目录里只有那个记地址的小脚本和记下的地址，
+    结束就删。"""
+    env = dict(os.environ if env is None else env)
+    work = tempfile.mkdtemp(prefix="cam-login-")
+    url_file = os.path.join(work, "url")
+    # 远程登录的终端里“只复制”：剪贴板、浏览器都在你自己的电脑上，用打印出来的那个地址（贴代码），不接管开浏览器
+    remote = how.get("mode") == "copy" and bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
+    helper = None
+    if not IS_WIN and not remote:
+        helper = os.path.join(work, "open-url")
+        with open(helper, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n"
+                    "# cam login 临时放的：Claude Code 要开浏览器时运行它。它只把登录地址记下来，由 cam 交给你选的浏览器。\n"
+                    'printf \'%s\' "$1" > "$CAM_LOGIN_URL_FILE.part" && mv "$CAM_LOGIN_URL_FILE.part" "$CAM_LOGIN_URL_FILE"\n')
+        os.chmod(helper, 0o700)
+        env["BROWSER"] = helper
+        env["CAM_LOGIN_URL_FILE"] = url_file
+    proc = None
+    try:
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE)
+        fd = proc.stdout.fileno()
+        dec = codecs.getincrementaldecoder("utf-8")("replace")
+        shown, held, manual, seen_at, handed = "", "", None, 0.0, False
+        if helper:
+            import select
+        while True:
+            if helper:  # 一边等输出，一边看那个小脚本有没有记下地址
+                chunk = os.read(fd, 4096) if select.select([fd], [], [], 0.2)[0] else None
+            else:
+                chunk = os.read(fd, 4096)
+            if chunk == b"":
+                break
+            if chunk:
+                text, held = login_plain(held + dec.decode(chunk))
+                if text:
+                    sys.stdout.write(text)
+                    sys.stdout.flush()
+                    shown = (shown + text)[-8000:]
+                if not manual:
+                    m = LOGIN_URL_RE.search(shown)
+                    if m:
+                        manual, seen_at = m.group(1), time.time()
+            if handed:
+                continue
+            local = None
+            if helper and os.path.exists(url_file):
+                with open(url_file, encoding="utf-8", errors="replace") as f:
+                    local = f.read().strip() or None
+            if local or (manual and (not helper or time.time() - seen_at >= LOGIN_URL_WAIT)):
+                handed = True
+                prompt = shown.rsplit("\n", 1)[-1]  # 它的提示符（“Paste code here if prompted > ”）没换行：先换行，说完再补上
+                if prompt:
+                    print()
+                hand_login_url(local or manual, bool(local), how, remote=remote, default_opened=IS_WIN)
+                if prompt:
+                    sys.stdout.write(prompt)
+                    sys.stdout.flush()
+        if held:
+            sys.stdout.write(held)
+            sys.stdout.flush()
+        return proc.wait()
+    finally:
+        if proc is not None and proc.poll() is None:  # 被打断（Ctrl-C）：别把它留在后台
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if proc is not None and proc.stdout:
+            proc.stdout.close()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def claude_auth_login(exe, env=None, how=None):
     """在当前终端里运行 claude auth login（浏览器登录）。返回退出码。
-    env 不传：替换 Claude Code 当前的登录；传了带 CLAUDE_CONFIG_DIR 的环境：登录存进那个目录，当前登录不动（见 relogin_aside）。"""
-    return subprocess.call([exe, "auth", "login"], env=env)
+    env 不传：替换 Claude Code 当前的登录；传了带 CLAUDE_CONFIG_DIR 的环境：登录存进那个目录，当前登录不动（见 relogin_aside）。
+    how：用哪个浏览器（见 login_flags）；不传就让它自己开默认浏览器。"""
+    if not how:
+        return subprocess.call([exe, "auth", "login"], env=env)
+    return login_with_url([exe, "auth", "login"], env, how)
 
 
 RELOGIN_DIR = "relogin"  # 数据目录下：重新登录不在用的号时，claude auth login 用的临时配置目录放这里，登录完就删
@@ -8430,7 +8734,7 @@ def drop_isolated_login(config_dir):
             pass
 
 
-def relogin_aside(store, acc, exe):
+def relogin_aside(store, acc, exe, how=None):
     """重新登录一个不在用的号：claude auth login 在数据目录下的临时配置目录里跑，登录存进那里，cam 读出来存进这个号，
     再把临时目录（和钥匙串里那一条）删掉。Claude Code 现在的登录、正在跑的会话都不动，不用切过去再切回来。
     浏览器里登录的不是这个号：不保存，说一声。返回存好后的账号。"""
@@ -8452,7 +8756,7 @@ def relogin_aside(store, acc, exe):
     print(f"正在重新登录 {label}：按提示在浏览器里登录 {who}。", flush=True)
     print(color("  Claude Code 现在的登录和正在跑的 claude 会话都不受影响，登录完只更新这个号。", "d"), flush=True)
     try:
-        rc = claude_auth_login(exe, env=env)
+        rc = claude_auth_login(exe, env=env, **({"how": how} if how else {}))
         if rc != 0:
             raise CamError(f"claude auth login 没有完成（退出码 {rc}），{label} 保存的登录没有变。"
                            "Claude Code 太旧没有这个命令的话，先运行 claude update")
@@ -8493,11 +8797,12 @@ def cmd_login(store, args):
     exe = shutil.which("claude")
     if not exe:
         raise CamError("找不到 claude 命令，请先安装 Claude Code（cam env install）")
+    login_flags(args)  # --copy / --browser 写错了：什么都没动之前就说
     data = store.load()
     target = relogin_target(data, args.label)
     if target and target["id"] != data["active"].get("claude_code"):
         # 重新登录一个不在用的号（登录约 30 天到期）：在临时目录里登录，现在的登录和会话不动
-        acc = relogin_aside(store, target, exe)
+        acc = relogin_aside(store, target, exe, login_how(args))
         ms = login_expiry_ms(store.load_secret(acc["id"]).get("claudeAiOauth"))
         until = f"，登录有效期到 {login_until_text(ms)}（还剩 {login_days(ms)} 天）" if ms else ""
         print(color(f"✓ 已重新登录 {acc['label']}（{acc.get('email') or '-'}）{until}", "g"))
@@ -8514,8 +8819,9 @@ def cmd_login(store, args):
     if cur:
         print(("已保存当前登录：" if cur["id"] in before else "当前登录的是新账号，已保存：")
               + f"{cur['label']}（{cur.get('email') or '-'}）")
+    how = login_how(args)
     print("正在运行 claude auth login，按提示在浏览器里登录要添加的账号…", flush=True)
-    rc = claude_auth_login(exe)
+    rc = claude_auth_login(exe, **({"how": how} if how else {}))
     if rc != 0:
         raise CamError(f"claude auth login 没有完成（退出码 {rc}），之前的账号都已保存。"
                        "Claude Code 太旧没有这个命令的话，先运行 claude update")
@@ -19970,6 +20276,12 @@ def main(argv=None):
     s = sub.add_parser("login", help="登录另一个 Claude Code 账号并保存（先存好当前账号，再 claude auth login）；"
                                      "给的是已保存的号：重新登录它（登录约 30 天到期），现在在用的登录不动")
     s.add_argument("label", nargs="?", help="给新账号起的名字（可选）；已保存的号的名字、id 或邮箱：重新登录这个号")
+    s.add_argument("--copy", action="store_true",
+                   help="不问，只把登录地址复制到剪贴板：自己贴到想用的浏览器（或无痕窗口）里登录（在终端里直接回车也是这个）")
+    s.add_argument("--browser", metavar="浏览器",
+                   help="用哪个浏览器登录：chrome / edge / firefox / brave / chromium / safari，或浏览器程序的路径；"
+                        "default 是默认浏览器。--copy 和它都不写的话，在终端里会问")
+    s.add_argument("--private", action="store_true", help="和 --browser 一起用：开无痕（隐私）窗口登录")
     sub.add_parser("ls", aliases=["list"], help="列出账号（不联网）")
     s = sub.add_parser("usage", help="刷新用量并列出")
     s.add_argument("account", nargs="?")
