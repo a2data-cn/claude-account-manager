@@ -20,6 +20,7 @@
   cam add-api --label 名字 --key sk-ant-... [--admin-key sk-ant-admin...]
   cam serve [--lan] [--port 8787]  启动 Web 面板（手机也能看）
   cam panel                        在浏览器打开 Web 面板（没在运行就在后台启动，只限本机）
+  cam menubar [--restart]          把菜单栏小工具（macOS）/ 托盘小工具（Windows）叫出来（也可以写 cam tray）
   cam local [--days 30]            本地 Claude Code token 消耗统计
   cam env install                  用官方安装器安装 Claude Code
   cam env clean [--logout|--purge] 清理 Claude Code 环境（默认只预演，加 --apply 执行）
@@ -19693,6 +19694,131 @@ def save_menubar_settings(store, body):
     return {"ok": True, "restarting": restarting, **menubar_settings(store)}
 
 
+# 退出 SwiftBar 再打开：先正常结束（SIGTERM），5 秒还没退就强制结束，再打开。流式插件在 SwiftBar 关掉后写不出去就自己退出
+SWIFTBAR_RESTART = ("sleep 0.5; killall SwiftBar 2>/dev/null; "
+                    "i=0; while pgrep -xq SwiftBar && [ $i -lt 20 ]; do sleep 0.25; i=$((i+1)); done; "
+                    "pgrep -xq SwiftBar && killall -9 SwiftBar 2>/dev/null; sleep 0.5; open -a SwiftBar")
+HOTKEY_SIGNS = {"CTRL": "⌃", "CONTROL": "⌃", "OPTION": "⌥", "ALT": "⌥", "SHIFT": "⇧", "CMD": "⌘", "COMMAND": "⌘"}
+TRAY_LINK = "Claude 账号托盘.lnk"  # Windows“启动”文件夹里的快捷方式（install.ps1 放的）：登录后自动运行托盘小工具
+
+
+def swiftbar_running():
+    try:
+        return subprocess.run(["pgrep", "-xq", "SwiftBar"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def restart_swiftbar():
+    """退出 SwiftBar 再打开，插件跟着重新起。在新的会话里跑（start_new_session）：SwiftBar 退出、终端关掉都不会把它带走。"""
+    subprocess.Popen(["/bin/sh", "-c", SWIFTBAR_RESTART], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+
+
+def menubar_hotkey(plugin):
+    """打开菜单的全局快捷键，写成 ⌃⌥⌘C 这样；不注册（启动脚本里设成空的）是 ""。
+    前缀默认 CTRL+OPTION+CMD，启动脚本里 export CAM_MENU_HOTKEY=… 改过就用改过的（最后一行算数）。"""
+    prefix = "CTRL+OPTION+CMD"
+    try:
+        with open(plugin, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"\s*export\s+CAM_MENU_HOTKEY=(.*)$", line)
+                if m:
+                    prefix = m.group(1).split("#")[0].strip().strip("'\"")
+    except (OSError, ValueError):
+        pass
+    if not prefix:
+        return ""
+    return "".join(HOTKEY_SIGNS.get(k.strip().upper(), k.strip() + "+") for k in prefix.split("+") if k.strip()) + "C"
+
+
+def tray_script():
+    return os.path.join(code_root(), "extras", "windows-tray", "cam-tray.ps1")
+
+
+def tray_pids():
+    """正在运行的 Windows 托盘小工具的 pid：命令行里带 cam-tray.ps1 的 PowerShell（和 install.ps1 的认法一样）。查不出来抛 OSError。"""
+    return [pid for pid, _path, name, cmdline, _t in windows_processes()
+            if name.lower() in ("powershell.exe", "pwsh.exe") and "cam-tray.ps1" in cmdline.lower()]
+
+
+def start_tray():
+    """起 Windows 托盘小工具，和 install.ps1 放进“启动”文件夹的那条一样：conhost --headless 在后台跑 Windows PowerShell，
+    不弹窗口。已经有一个在运行时，新起的这个自己退出（cam-tray.ps1 里“只许一个在运行”的锁），不会多出一个图标。"""
+    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+    cmd = [os.path.join(windir, "System32", "conhost.exe"), "--headless",
+           os.path.join(windir, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+           "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", tray_script()]
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                     creationflags=BG_FLAGS)
+
+
+def cmd_menubar(args):
+    """cam menubar（也可以写 cam tray）：把菜单栏小工具（macOS）/ 托盘小工具（Windows）叫出来。
+    没在运行就打开；在运行就让它马上重画一次；--restart 是退出再打开（显示不对、点了没反应时用）。"""
+    restart = bool(getattr(args, "restart", False))
+    if IS_WIN:
+        if not os.path.isfile(tray_script()):
+            raise CamError(f"找不到托盘小工具的脚本：{tray_script()}", advice="重新下载完整的代码，再运行里面的“安装.cmd”")
+        if restart:
+            try:
+                pids = tray_pids()
+            except OSError as e:
+                raise CamError(f"没查出托盘小工具在不在运行（{e}），没有重启", advice="在托盘图标的右键菜单最下面点“重启托盘小工具”")
+            for pid in pids:
+                try:
+                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15, **NO_WINDOW)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            for _ in range(10):  # 等它真的退出、放开“只许一个在运行”的锁，新的才起得来
+                try:
+                    if not tray_pids():
+                        break
+                except OSError:
+                    break
+                time.sleep(0.3)
+        try:
+            start_tray()
+        except OSError as e:
+            raise CamError(f"托盘小工具没起来：{e}")
+        print("已重启托盘小工具" if restart else "已启动托盘小工具（已经在运行的话不会多开一个）")
+        print("图标在任务栏右下角，没看到就点一下那个向上的小箭头。左键点是卡片，右键是菜单")
+        startup = os.path.join(os.environ.get("APPDATA") or "", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", TRAY_LINK)
+        if os.environ.get("APPDATA") and not os.path.isfile(startup):
+            print(color("这次是手动启动的：没有放进“启动”文件夹，下次登录 Windows 不会自己运行。要它自己运行，重新运行一次“安装.cmd”", "d"))
+        return 0
+    if not IS_MAC:
+        raise CamError("这台电脑上没有菜单栏小工具：只有 macOS（菜单栏）和 Windows（托盘）有", advice="cam panel 在浏览器打开管理面板")
+    plugin = os.path.join(swiftbar_plugin_dir(), MENUBAR_PLUGIN)
+    installer = "bash " + shlex.quote(os.path.join(code_root(), "extras", "swiftbar", "install.sh"))
+    if not os.path.isfile(plugin):
+        raise CamError("还没装菜单栏小工具", advice=installer)
+    running = swiftbar_running()
+    if restart and running:
+        try:
+            restart_swiftbar()
+        except OSError as e:
+            raise CamError(f"没能重启菜单栏小工具：{e}")
+        print("正在重启菜单栏小工具（退出 SwiftBar 再打开），几秒后图标回到菜单栏")
+        return 0
+    try:
+        if running:  # 让插件马上重画一次；不用 open -a：对着已经开着的 SwiftBar 再开一次没有用处
+            subprocess.run(["open", "-g", "swiftbar://refreshallplugins"], capture_output=True, timeout=20)
+            print("菜单栏小工具已经在运行，刷新了一下")
+        else:
+            r = subprocess.run(["open", "-a", "SwiftBar"], capture_output=True, timeout=20)
+            if r.returncode != 0:
+                raise CamError("没能打开 SwiftBar：" + (decode_output(r.stderr).strip() or f"open 退出码 {r.returncode}"),
+                               advice=f"重新装一次：{installer}")
+            print("已打开菜单栏小工具（SwiftBar）")
+    except (OSError, subprocess.SubprocessError) as e:
+        raise CamError(f"没能打开 SwiftBar：{e}")
+    key = menubar_hotkey(plugin)
+    print("图标在屏幕右上角的菜单栏里。左键点是卡片，右键是菜单" + (f"；在任何应用里按 {key} 打开菜单" if key else ""))
+    return 0
+
+
 def code_root():
     """cam.py 所在的项目目录（scripts 的上一级）。install.sh 装的 cam 命令、菜单栏插件、cam serve 用的都是这份代码。"""
     return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -20354,6 +20480,9 @@ def main(argv=None):
     s.add_argument("--refresh-every", type=int, default=10, help="自动刷新用量间隔（分钟，0 关闭）")
     s = sub.add_parser("panel", help="在浏览器打开 Web 面板（没在运行就在后台启动，只限本机访问）")
     s.add_argument("--port", type=int, default=8787)
+    s = sub.add_parser("menubar", aliases=["tray"],
+                       help="把菜单栏小工具（macOS）/ 托盘小工具（Windows）叫出来：没在运行就打开，在运行就刷新一下")
+    s.add_argument("--restart", action="store_true", help="退出再重新打开（显示不对、点了没反应时用）")
     s = sub.add_parser("json", help="输出账号状态 JSON（给其它脚本用）")
     sub.add_parser("claude", help="按目录规则切号后启动 claude（参数原样透传）")
     s = sub.add_parser("doctor", help="全面体检：账号登录、Claude 服务、本机 Claude Code、cam 自己、聊天机器人（不显示密钥）")
@@ -20470,6 +20599,14 @@ def main(argv=None):
     if args.cmd == "completion":
         print(completion_script(args.shell, sorted(n for n in sub.choices if n != "hook")))
         return 0
+    if args.cmd in ("menubar", "tray"):  # 只是打开菜单栏 / 托盘小工具，不碰账号库
+        try:
+            return cmd_menubar(args)
+        except CamError as e:
+            print(color("错误：", "r") + str(e), file=sys.stderr)
+            if e.advice:
+                print("  → " + e.advice, file=sys.stderr)
+            return 1
     if args.cmd in ("verify", "hooks"):  # 只读代码目录 / 只改 Claude Code 的 settings.json，不建数据目录
         try:
             return cmd_verify() if args.cmd == "verify" else cmd_hooks(args)

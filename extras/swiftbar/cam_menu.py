@@ -754,21 +754,14 @@ def update_from_menu():
     return 0
 
 
-# 退出 SwiftBar 再打开：先正常结束（SIGTERM），5 秒还没退就强制结束，再打开。流式插件在 SwiftBar 关掉后写不出去就自己退出
-SWIFTBAR_RESTART = ("sleep 0.5; killall SwiftBar 2>/dev/null; "
-                    "i=0; while pgrep -xq SwiftBar && [ $i -lt 20 ]; do sleep 0.25; i=$((i+1)); done; "
-                    "pgrep -xq SwiftBar && killall -9 SwiftBar 2>/dev/null; sleep 0.5; open -a SwiftBar")
-
-
 def restart_from_menu():
     """菜单里点了“重启菜单栏小工具”：退出 SwiftBar 再打开，插件跟着重新起（显示不对、点了没反应时用）。
-    在新的会话里跑（start_new_session）：SwiftBar 退出时不会把它一起带走。"""
+    和终端里 cam menubar --restart 是同一个做法（cam.restart_swiftbar）。"""
     if not cam.IS_MAC:
         notify("没有重启", "只有 macOS 的菜单栏小工具（SwiftBar）有这一项")
         return 1
     try:
-        subprocess.Popen(["/bin/sh", "-c", SWIFTBAR_RESTART], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        cam.restart_swiftbar()
     except OSError as e:
         notify("没能重启菜单栏小工具", str(e))
         return 1

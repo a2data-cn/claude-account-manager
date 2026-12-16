@@ -1552,6 +1552,118 @@ class CamTest(unittest.TestCase):
             with mock.patch.object(self.cam.subprocess, "run", side_effect=fail), self.assertRaises(self.cam.CamError):
                 self.cam.save_menubar_settings(store, {"mode": "classic"})
 
+    def test_menubar_command(self):
+        """cam menubar（cam tray）：把菜单栏 / 托盘小工具叫出来；--restart 退出再打开。这里不真的打开任何东西。"""
+        cam = self.cam
+        plugins = os.path.join(self.tmp, "plugins")
+        os.makedirs(plugins)
+        plugin = os.path.join(plugins, cam.MENUBAR_PLUGIN)
+
+        def go(argv, running=False, open_rc=0):
+            runs, started, out, err = [], [], io.StringIO(), io.StringIO()
+
+            def fake_run(cmd, **kw):
+                runs.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, open_rc, b"", b"Unable to find application named 'SwiftBar'" if open_rc else b"")
+
+            with mock.patch.object(cam, "swiftbar_running", lambda: running), \
+                    mock.patch.object(cam.subprocess, "run", fake_run), \
+                    mock.patch.object(cam.subprocess, "Popen", lambda *a, **k: started.append((a, k))), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = cam.main(argv)
+            return rc, runs, started, out.getvalue(), err.getvalue()
+
+        # Linux：没有这个小工具，告诉用户用面板
+        with mock.patch.object(cam, "IS_MAC", False), mock.patch.object(cam, "IS_WIN", False):
+            rc, runs, started, out, err = go(["menubar"])
+        self.assertEqual((rc, runs, started), (1, [], []))
+        self.assertIn("cam panel", err)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".claude-accounts")), "这个命令不碰账号库")
+
+        with mock.patch.object(cam, "IS_MAC", True), mock.patch.object(cam, "IS_WIN", False), \
+                mock.patch.dict(os.environ, {"CAM_SWIFTBAR_DIR": plugins}):
+            rc, runs, started, out, err = go(["menubar"])  # 还没装：说怎么装，不去打开 SwiftBar
+            self.assertEqual((rc, runs, started), (1, [], []))
+            self.assertIn("还没装菜单栏小工具", err)
+            self.assertIn(os.path.join("extras", "swiftbar", "install.sh"), err)
+            with open(plugin, "w", encoding="utf-8") as f:
+                f.write("#!/bin/bash\nexec python3 cam_menu.py\n")
+            rc, runs, started, out, err = go(["menubar"])  # 装了、没在运行：打开
+            self.assertEqual((rc, runs, started), (0, [["open", "-a", "SwiftBar"]], []))
+            self.assertIn("已打开菜单栏小工具", out)
+            self.assertIn("按 ⌃⌥⌘C 打开菜单", out)
+            rc, runs, started, out, err = go(["tray"], running=True)  # 在运行：只让它重画一次；tray 是同一个命令
+            self.assertEqual((rc, runs, started), (0, [["open", "-g", "swiftbar://refreshallplugins"]], []))
+            self.assertIn("已经在运行", out)
+            rc, runs, started, out, err = go(["menubar", "--restart"], running=True)  # 退出再打开，放在新会话里跑
+            self.assertEqual((rc, runs), (0, []))
+            (cmd,), kw = started[0]
+            self.assertEqual(cmd, ["/bin/sh", "-c", cam.SWIFTBAR_RESTART])
+            self.assertTrue(kw["start_new_session"])
+            self.assertIn("正在重启", out)
+            rc, runs, started, out, err = go(["menubar", "--restart"])  # 本来就没在运行：打开就行
+            self.assertEqual((rc, runs, started), (0, [["open", "-a", "SwiftBar"]], []))
+            rc, runs, started, out, err = go(["menubar"], open_rc=1)  # SwiftBar 被删了：说清楚，不装作打开了
+            self.assertEqual(rc, 1)
+            self.assertIn("没能打开 SwiftBar", err)
+            self.assertIn("Unable to find application", err)
+            self.assertNotIn("已打开", out)
+            # 快捷键的前缀在启动脚本里改过：照改过的说；设成空的是不注册，就不提
+            with open(plugin, "w", encoding="utf-8") as f:
+                f.write("#!/bin/bash\nexport CAM_MENU_HOTKEY=CTRL+SHIFT+CMD  # 和别的程序撞了\nexec python3 cam_menu.py\n")
+            self.assertIn("按 ⌃⇧⌘C 打开菜单", go(["menubar"])[3])
+            with open(plugin, "w", encoding="utf-8") as f:
+                f.write("#!/bin/bash\nexport CAM_MENU_HOTKEY=\nexec python3 cam_menu.py\n")
+            out = go(["menubar"])[3]
+            self.assertTrue(out.endswith("右键是菜单\n"), out)
+            self.assertNotIn("在任何应用里按", out)
+        if os.name != "nt":
+            self.assertEqual(subprocess.run(["sh", "-n", "-c", cam.SWIFTBAR_RESTART]).returncode, 0)  # 语法对
+
+        # Windows：和安装脚本放进“启动”文件夹的是同一条命令；--restart 先结束正在运行的那个
+        tray = [(4321, r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "powershell.exe",
+                 r'powershell.exe -NoProfile -File "C:\cam\extras\windows-tray\cam-tray.ps1"', None),
+                (77, r"C:\Python\python.exe", "python.exe", r"python cam.py serve", None)]
+        left = []
+        win = {"WINDIR": r"C:\Windows", "APPDATA": os.path.join(self.tmp, "appdata")}
+        with mock.patch.object(cam, "IS_MAC", False), mock.patch.object(cam, "IS_WIN", True), \
+                mock.patch.object(cam, "BG_FLAGS", 0), mock.patch.object(cam, "NO_WINDOW", {}), \
+                mock.patch.object(cam.time, "sleep", lambda s: None), mock.patch.dict(os.environ, win), \
+                mock.patch.object(cam, "windows_processes", lambda max_age=0: left.pop(0) if left else []):
+            rc, runs, started, out, err = go(["menubar"])
+            self.assertEqual((rc, runs), (0, []))  # 不查进程：已经在运行的话新起的那个自己退出
+            (cmd,), kw = started[0]
+            self.assertTrue(cmd[0].endswith("conhost.exe"), cmd)
+            self.assertEqual(cmd[1], "--headless")
+            self.assertTrue(cmd[2].endswith("powershell.exe"), cmd)
+            self.assertEqual(cmd[3:10], ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", cam.tray_script()])
+            self.assertTrue(os.path.isfile(cam.tray_script()))
+            self.assertIn("已启动托盘小工具", out)
+            self.assertIn("不会自己运行", out)  # “启动”文件夹里没有那个快捷方式
+            startup = os.path.join(win["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+            os.makedirs(startup)
+            open(os.path.join(startup, cam.TRAY_LINK), "w").close()
+            left[:] = [tray, tray, []]  # 结束以后第二次看才没了
+            rc, runs, started, out, err = go(["tray", "--restart"])
+            self.assertEqual((rc, runs), (0, [["taskkill", "/PID", "4321", "/F"]]))  # 只结束托盘那一个
+            self.assertEqual(len(started), 1)
+            self.assertIn("已重启托盘小工具", out)
+            self.assertNotIn("不会自己运行", out)
+
+            def broken(max_age=0):
+                raise OSError("PowerShell 查进程出错")
+
+            with mock.patch.object(cam, "windows_processes", broken):
+                rc, runs, started, out, err = go(["menubar", "--restart"])
+            self.assertEqual((rc, runs, started), (1, [], []))  # 查不出来就不乱动
+            self.assertIn("没有重启", err)
+            self.assertIn("重启托盘小工具", err)
+        # 补全里有它
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cam.main(["completion", "bash"]), 0)
+        self.assertIn(" menubar ", out.getvalue())
+
     def test_local_window_usage(self):
         """当前窗口里本机用了多少：按切换记录归属、按窗口起点截断、按模型的周额度只算那个模型。"""
         self.login("at-A1", "rt-A1", "uuid-A", "a@x.com")

@@ -220,6 +220,18 @@ cam add-api --label 项目A --key sk-ant-api03-... --admin-key sk-ant-admin01-..
 cam panel
 ```
 
+把菜单栏小工具（macOS）或托盘小工具（Windows）叫出来：没在运行就打开，在运行就让它刷新一下（也可以写 `cam tray`）：
+
+```bash
+cam menubar
+```
+
+显示不对、点了没反应时，退出再重新打开：
+
+```bash
+cam menubar --restart
+```
+
 启动面板并允许手机访问（手机和电脑连同一个 Wi-Fi，扫码或打开打印出来的链接）：
 
 ```bash
