@@ -607,6 +607,8 @@ pub fn public_state(store: &Store, data: &Value) -> Value {
         "risks": risks,
         "risk_score": risk_score,
         "risk_log": super::health::risk_log_view(data, super::health::RISK_LOG_SHOWN),
+        // 出口记录：这台电脑测到过的出口（网页版、API、续登录各自看到的），按 IP 去重
+        "exit_log": super::health::exit_log_view(data, super::health::EXIT_LOG_SHOWN, chrono::Utc::now()),
         "risk_rules": super::health::risk_rules(),
         "regions": super::health::regions_info(),  // 支持地区卡：名单和说明
         "sessions": brief,  // 标题旁的红绿灯：真在执行任务才闪黄，开着等输入不算；几个在回答、几个等你确认

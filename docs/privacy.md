@@ -7,7 +7,7 @@
 ## 数据与安全
 
 - 所有数据存在 `~/.claude-accounts/`（可用 `CAM_HOME` 改位置），目录权限 700、凭据文件权限 600，不上传任何地方
-- 网络请求只发往 `api.anthropic.com`（用量、资料）、`platform.claude.com` / `console.anthropic.com`（续登录），以及你主动填了 sessionKey 时的 `claude.ai`。服务检查和后台的出口地区记录另外会访问哪些服务，见下面"隐私与数据源"，可以关闭；这些请求只带出口 IP，不带任何账号信息。账号的使用地区记录和环境评分的变化记录只存在本机 `accounts.json` 里，`cam risk --clear-history` 可清除。`cam env install` 会运行 Anthropic 官方安装器（从 `claude.ai` 下载），或者用 npm 安装。`cam update` 只在你运行（或在菜单栏、面板里点）时访问代码仓库（`git fetch`）。`cam doctor` 另外会读官方状态页（`status.claude.com` / `status.anthropic.com`）和 Claude Code 官方安装器的版本号（`downloads.claude.ai`；npm 装的查 npm 源 `registry.npmjs.org` 或你在 `~/.npmrc` 里设的镜像，只取版本号），不带任何账号信息；`--offline` 时都不访问
+- 网络请求只发往 `api.anthropic.com`（用量、资料）、`platform.claude.com` / `console.anthropic.com`（续登录），以及你主动填了 sessionKey 时的 `claude.ai`。服务检查和后台的出口地区记录另外会访问哪些服务，见下面"隐私与数据源"，可以关闭；这些请求只带出口 IP，不带任何账号信息。账号的使用地区记录、这台电脑测到过的出口记录（网页版、API、续登录各自看到的出口 IP）和环境评分的变化记录只存在本机 `accounts.json` 里，`cam risk --clear-history` 可清除。`cam env install` 会运行 Anthropic 官方安装器（从 `claude.ai` 下载），或者用 npm 安装。`cam update` 只在你运行（或在菜单栏、面板里点）时访问代码仓库（`git fetch`）。`cam doctor` 另外会读官方状态页（`status.claude.com` / `status.anthropic.com`）和 Claude Code 官方安装器的版本号（`downloads.claude.ai`；npm 装的查 npm 源 `registry.npmjs.org` 或你在 `~/.npmrc` 里设的镜像，只取版本号），不带任何账号信息；`--offline` 时都不访问
 - 用量和资料接口是 Claude Code 自己在用的接口，并非公开 API，Anthropic 改动后可能需要更新本工具；拿不到数据时界面会显示原因，不影响切换
 - 删除账号时凭据会移到 backups 目录，不直接销毁
 - 只有确认了"当前这份登录是谁的"才会存进对应账号：refresh token 和某个账号保存的一致，或者联网核对过。离线、或者 access token 已过期又换过 refresh token 时核对不了，就先暂存（`secrets/_pending-live.json`），不往任何账号里写，界面上会提示；联网后或切换时核对清楚再归档。这样旧会话写回的别人的 token 不会被存错账号
@@ -27,7 +27,7 @@
 ```bash
 cam risk --ip-lookup off          # 关闭外部 IP 查询（auto / ip-api / off）
 cam risk --ipapi-key 你的key       # 配 ipapi.is 的 key（空字符串删除），--ipinfo-token 同理
-cam risk --clear-history          # 清除缓存的出口信息、环境评分的变化记录和每个账号的使用地区记录
+cam risk --clear-history          # 清除缓存的出口信息、出口记录、环境评分的变化记录和每个账号的使用地区记录
 cam risk                          # 查看当前设置和会访问哪些服务
 ```
 

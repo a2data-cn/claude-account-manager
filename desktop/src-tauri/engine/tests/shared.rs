@@ -496,6 +496,65 @@ fn account_region_cases() {
     }
 }
 
+/// 出口记录：同一处同一个 IP 只留一条；界面上按 IP 去重，一个 IP 一行。
+#[test]
+fn exit_log_cases() {
+    use cam_engine::health::{
+        exit_log_view, note_exits, EXIT_ACCOUNTS_KEEP, EXIT_LOG_HOURS, EXIT_LOG_KEEP,
+        EXIT_LOG_SHOWN, EXIT_MAIN_HOST,
+    };
+    let fx = fixture("exit_log.json");
+    assert_eq!(
+        json!([
+            EXIT_LOG_KEEP,
+            EXIT_LOG_SHOWN,
+            EXIT_ACCOUNTS_KEEP,
+            EXIT_LOG_HOURS,
+            EXIT_MAIN_HOST
+        ]),
+        json!([
+            fx["keep"],
+            fx["shown"],
+            fx["accounts_keep"],
+            fx["hours"],
+            fx["main_host"]
+        ])
+    );
+    for c in cases(&fx, "cases") {
+        let mut data = json!({"exit_log": c["log"]});
+        for call in c["calls"].as_array().unwrap() {
+            note_exits(
+                &mut data,
+                &call["reg"],
+                call["acc"].as_str(),
+                call["at"].as_str(),
+            );
+        }
+        let log = data["exit_log"].as_array().unwrap();
+        if c["expect_len"].is_null() {
+            assert_eq!(json!(log), c["expect"], "{}", c["name"]);
+        } else {
+            assert_eq!(json!(log.len()), c["expect_len"], "{}", c["name"]);
+            assert_eq!(log[0]["ip"], c["expect_first"], "{}", c["name"]);
+            assert!(
+                log.iter().all(|e| e["ip"] != c["expect_gone"]),
+                "{}",
+                c["name"]
+            );
+        }
+    }
+    let now = cam_engine::store::parse_time(fx["now"].as_str().unwrap()).unwrap();
+    for v in cases(&fx, "views") {
+        let limit = v["limit"].as_u64().unwrap() as usize;
+        assert_eq!(
+            exit_log_view(&v["data"], limit, now),
+            v["expect"],
+            "{}",
+            v["name"]
+        );
+    }
+}
+
 #[test]
 fn windows_zone_cases() {
     let fx = fixture("windows_zones.json");

@@ -212,6 +212,7 @@ export interface State {
   risks?: ServiceCheckItem[]; // 后台缓存算出的风险提示（出口不支持 / 出口变化 / 时区 / 时钟 / 官方状态页 / 账号多地区…），只提醒不拦
   risk_score?: RiskScore | null; // 据 risks 算的环境风险评分
   risk_log?: RiskLog | null; // 环境评分最近是怎么变的（后台每次环境检测后分数变了就记一笔）
+  exit_log?: ExitLog | null; // 出口记录：这台电脑测到过的出口，按 IP 去重（旧版后台没有）
   risk_rules?: RiskRules | null; // 扣分规则：每个信号扣几分，哪些只提醒不扣分（后台按实际扣分的那张表给的）
   regions?: RegionsInfo | null; // 支持地区卡：Anthropic 支持的国家和地区名单、说明（旧版后台没有）
   sessions?: SessionsBrief | null; // 本机开着的 claude 会话：几个、有没有在执行、几个在回答 / 等你确认（标题旁的红绿灯用）
@@ -265,6 +266,29 @@ export interface RiskRules {
 export interface RiskLog {
   since: string | null; // 从什么时候开始记的；还没记过是 null
   changes: RiskChange[]; // 新的在前
+}
+
+/** 出口记录里的一个 IP：哪几处看到过（claude.ai / API / 续登录）、现在哪几处看到的是它 */
+export interface ExitRow {
+  ip: string;
+  loc: string | null;
+  hosts: string[]; // claude.ai 在前
+  now_hosts: string[]; // 不是当前出口就是 []
+  first_at: string | null;
+  at: string | null;
+  times: number;
+  org: string | null;
+  city: string | null;
+  ip_type: string | null;
+  accounts: string[]; // 当时在用的账号的名字
+}
+
+export interface ExitLog {
+  since: string | null; // 从什么时候开始记的；还没记过是 null
+  total: number; // 一共几个 IP（rows 只带最近几个）
+  rows: ExitRow[]; // 最近测到的在前
+  day: { hours: number; ips: number; locs: number }; // 最近 24 小时测到过几个 IP、几个地区
+  split: boolean; // 现在几处看到的出口 IP 不一样（代理按域名分流）
 }
 
 export interface PendingSwitch {

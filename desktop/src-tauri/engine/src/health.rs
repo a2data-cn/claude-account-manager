@@ -120,6 +120,16 @@ pub const ACCOUNT_REGION_KEEP: usize = 8;
 pub const REGION_IPS_KEEP: usize = 6;
 /// 每个账号记最近几次“换地区”（诊断里看来回换了几次、最快多久换一次）
 pub const REGION_MOVES_KEEP: usize = 20;
+/// 这台电脑测到过的出口（哪一处看到的 + IP）最多记几条
+pub const EXIT_LOG_KEEP: usize = 90;
+/// 界面上列最近几个出口 IP
+pub const EXIT_LOG_SHOWN: usize = 12;
+/// 每条出口记最近几个当时在用的账号
+pub const EXIT_ACCOUNTS_KEEP: usize = 8;
+/// “最近用过几个出口”看多少小时
+pub const EXIT_LOG_HOURS: i64 = 24;
+/// 出口记录里网页版那一处的名字（API、续登录用各自的主机名）
+pub const EXIT_MAIN_HOST: &str = "claude.ai";
 /// 本机时钟与服务器相差超过这么多秒就提醒
 pub const CLOCK_SKEW_WARN: i64 = 120;
 /// 切换账号时，多久以内的出口地区检测结果算有效（秒）
@@ -3436,6 +3446,242 @@ pub fn note_account_region(
     }
 }
 
+/// 一次出口检测里各处看到的出口 [(哪一处, ip, 地区)]：claude.ai（EXIT_MAIN_HOST）在前，后面是 Claude Code 的 API、
+/// 续登录的地址（reg["domains"]）。没拿到 IP 的不算。与 cam.py 的 exit_sightings 一致。
+fn exit_sightings(reg: &Value) -> Vec<(String, String, Option<String>)> {
+    let text = |v: Option<&Value>| {
+        v.and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+    };
+    let mut seen = vec![(
+        Some(EXIT_MAIN_HOST.to_string()),
+        text(reg.get("ip")),
+        text(reg.get("loc")),
+    )];
+    for d in reg
+        .get("domains")
+        .and_then(|d| d.as_array())
+        .into_iter()
+        .flatten()
+    {
+        seen.push((text(d.get("host")), text(d.get("ip")), text(d.get("loc"))));
+    }
+    let mut out: Vec<(String, String, Option<String>)> = Vec::new();
+    for (host, ip, loc) in seen {
+        if let (Some(host), Some(ip)) = (host, ip) {
+            if !out.iter().any(|o| o.0 == host) {
+                out.push((host, ip, loc));
+            }
+        }
+    }
+    out
+}
+
+fn exit_log(data: &Value) -> Vec<Value> {
+    data.get("exit_log")
+        .and_then(|l| l.as_array())
+        .map(|l| l.iter().filter(|e| e.is_object()).cloned().collect())
+        .unwrap_or_default()
+}
+
+/// 把这次检测各处看到的出口记进 data["exit_log"]（这台电脑测到过的出口，不分账号）：同一处、同一个 IP 只留一条
+/// {host, ip, loc, at 最近一次, first_at 第一次, times 次数, org / city / ip_type, accounts 当时在用的账号}，
+/// 再测到就挪到最前面、次数加一；最多留 EXIT_LOG_KEEP 条。运营商、城市、IP 类型只查了 claude.ai 看到的那个 IP，
+/// 别处看到的 IP 和它一样才带上。acc_id 是当时在用的 Claude Code 账号（没有就不记）。
+/// 与 cam.py 的 note_exits 一致（两个版本共用一份数据；tests/shared/exit_log.json）。
+pub fn note_exits(data: &mut Value, reg: &Value, acc_id: Option<&str>, at: Option<&str>) {
+    let seen = exit_sightings(reg);
+    if seen.is_empty() {
+        return;
+    }
+    let at = at.map(String::from).unwrap_or_else(now_iso);
+    let text = |v: Option<&Value>| {
+        v.and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+    };
+    let main_ip = text(reg.get("ip"));
+    let mut log = exit_log(data);
+    // 倒着放：记完以后 claude.ai 那条在最前面
+    for (host, ip, loc) in seen.into_iter().rev() {
+        let same =
+            |e: &Value| s(e, "host") == Some(host.as_str()) && s(e, "ip") == Some(ip.as_str());
+        let old = log
+            .iter()
+            .find(|e| same(e))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        log.retain(|e| !same(e));
+        let first = text(old.get("first_at"))
+            .or_else(|| text(old.get("at")))
+            .unwrap_or_else(|| at.clone());
+        let times = old.get("times").and_then(|t| t.as_i64()).unwrap_or(0) + 1;
+        let mut entry =
+            json!({"host": host, "ip": ip, "at": at, "first_at": first, "times": times});
+        if let Some(l) = loc.or_else(|| text(old.get("loc"))) {
+            entry["loc"] = json!(l);
+        }
+        for k in ["org", "city", "ip_type"] {
+            let fresh = (main_ip.as_deref() == Some(ip.as_str()))
+                .then(|| text(reg.get(k)))
+                .flatten();
+            if let Some(v) = fresh.or_else(|| text(old.get(k))) {
+                entry[k] = json!(v);
+            }
+        }
+        let mut accs: Vec<String> = Vec::new();
+        let olds = old.get("accounts").and_then(|a| a.as_array());
+        for id in acc_id
+            .into_iter()
+            .chain(olds.into_iter().flatten().filter_map(|v| v.as_str()))
+            .filter(|x| !x.is_empty())
+        {
+            if !accs.iter().any(|x| x == id) {
+                accs.push(id.to_string());
+            }
+        }
+        if !accs.is_empty() {
+            accs.truncate(EXIT_ACCOUNTS_KEEP);
+            entry["accounts"] = json!(accs);
+        }
+        log.insert(0, entry);
+    }
+    log.truncate(EXIT_LOG_KEEP);
+    data["exit_log"] = json!(log);
+}
+
+/// 界面上的“出口记录”：这台电脑测到过的出口按 IP 去重，一个 IP 一行，最近测到的在前。
+/// {since: 从什么时候开始记的, total: 一共几个 IP, rows: [最多 limit 行], day: {hours, ips, locs} 最近 EXIT_LOG_HOURS
+/// 小时测到过几个 IP、几个地区, split: 现在几处看到的出口 IP 不一样（代理按域名分流）}。
+/// 每行 {ip, loc, hosts: 哪几处看到过（claude.ai 在前）, now_hosts: 现在哪几处看到的是它（不是当前出口就是 []）,
+/// first_at, at, times, org, city, ip_type, accounts: 当时在用的账号的名字}。
+/// 与 cam.py 的 exit_log_view 一致（tests/shared/exit_log.json）。
+pub fn exit_log_view(data: &Value, limit: usize, now: chrono::DateTime<chrono::Utc>) -> Value {
+    let log: Vec<Value> = exit_log(data)
+        .into_iter()
+        .filter(|e| s(e, "host").is_some() && s(e, "ip").is_some())
+        .collect();
+    let null = json!({});
+    let reg = data
+        .get("region")
+        .filter(|r| r.is_object())
+        .unwrap_or(&null);
+    let cur = if s(reg, "checked_at").is_some() {
+        exit_sightings(reg)
+    } else {
+        Vec::new()
+    };
+    let order = |hosts: Vec<&str>| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for h in hosts {
+            if !out.iter().any(|x| x == h) {
+                out.push(h.to_string());
+            }
+        }
+        out.sort_by_key(|h| (h != EXIT_MAIN_HOST, h.clone()));
+        out
+    };
+    let text = |e: &Value, k: &str| s(e, k).filter(|x| !x.is_empty()).map(String::from);
+    // 新的在前：每个 IP 最先碰到的那条就是最近测到的
+    let mut ips: Vec<&str> = Vec::new();
+    for e in &log {
+        let ip = s(e, "ip").unwrap_or_default();
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    let mut rows: Vec<Value> = Vec::new();
+    let mut since: Option<(chrono::DateTime<chrono::Utc>, String)> = None;
+    for ip in &ips {
+        let es: Vec<&Value> = log.iter().filter(|e| s(e, "ip") == Some(*ip)).collect();
+        let first = es
+            .iter()
+            .filter_map(|e| text(e, "first_at").or_else(|| text(e, "at")))
+            .filter_map(|v| parse_time(&v).map(|t| (t, v)))
+            .min_by_key(|f| f.0);
+        if let Some(f) = &first {
+            if since.as_ref().is_none_or(|x| f.0 < x.0) {
+                since = Some(f.clone());
+            }
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut ids: Vec<&str> = Vec::new();
+        for id in es
+            .iter()
+            .filter_map(|e| e.get("accounts").and_then(|a| a.as_array()))
+            .flatten()
+            .filter_map(|v| v.as_str())
+        {
+            if ids.contains(&id) {
+                continue;
+            }
+            ids.push(id);
+            if let Some(l) = accounts(data)
+                .iter()
+                .find(|a| s(a, "id") == Some(id))
+                .and_then(|a| s(a, "label"))
+                .filter(|l| !l.is_empty())
+            {
+                names.push(l.to_string());
+            }
+        }
+        let pick = |k: &str| es.iter().find_map(|e| text(e, k));
+        let hosts = order(es.iter().filter_map(|e| s(e, "host")).collect());
+        let now_hosts = order(
+            cur.iter()
+                .filter(|c| c.1 == *ip)
+                .map(|c| c.0.as_str())
+                .collect(),
+        );
+        let times = es
+            .iter()
+            .map(|e| e.get("times").and_then(|t| t.as_i64()).unwrap_or(0))
+            .map(|t| if t == 0 { 1 } else { t })
+            .max()
+            .unwrap_or(1);
+        rows.push(json!({
+            "ip": ip,
+            "loc": pick("loc"),
+            "hosts": hosts,
+            "now_hosts": now_hosts,
+            "first_at": first.map(|f| f.1),
+            "at": es[0].get("at").cloned().unwrap_or(Value::Null),
+            "times": times,
+            "accounts": names,
+            "org": pick("org"),
+            "city": pick("city"),
+            "ip_type": pick("ip_type"),
+        }));
+    }
+    let cutoff = now - chrono::Duration::hours(EXIT_LOG_HOURS);
+    let recent: Vec<&Value> = log
+        .iter()
+        .filter(|e| s(e, "at").and_then(parse_time).is_some_and(|t| t >= cutoff))
+        .collect();
+    let distinct = |k: &str| {
+        let mut v: Vec<&str> = recent
+            .iter()
+            .filter_map(|e| s(e, k).filter(|x| !x.is_empty()))
+            .collect();
+        v.sort();
+        v.dedup();
+        v.len()
+    };
+    let mut now_ips: Vec<&str> = cur.iter().map(|c| c.1.as_str()).collect();
+    now_ips.sort();
+    now_ips.dedup();
+    let total = rows.len();
+    rows.truncate(limit);
+    json!({
+        "since": since.map(|x| x.1),
+        "total": total,
+        "rows": rows,
+        "day": {"hours": EXIT_LOG_HOURS, "ips": distinct("ip"), "locs": distinct("loc")},
+        "split": now_ips.len() > 1,
+    })
+}
+
 /// 后台最近一次检测到的出口地区；超过 max_age 秒或没检测过时为 None。
 pub fn cached_region_loc(data: &Value, max_age: i64) -> Option<String> {
     let reg = data.get("region")?;
@@ -3795,6 +4041,10 @@ fn check_region_with(store: &Store, max_age: i64, note: bool, prog: &Progress) -
             new_loc.as_deref(),
             reg_now.as_ref(),
         );
+        // 各处看到的出口（含 API、续登录）记进出口记录
+        if let Some(r) = &reg_now {
+            note_exits(&mut data, r, act.as_deref(), Some(&now));
+        }
         super::api::fill_incident_exits(&mut data); // 刚出过事、当时记下的出口是旧的：把这次测到的补进现场
     }
     // 连得上 claude.ai 了：只清掉它能证明已经好了的（DNS、证书、claude.ai 连不上）；代理又连得上了的也清掉
@@ -7138,7 +7388,7 @@ pub fn save_privacy(store: &Store, body: &Value) -> R<Value> {
     privacy_view(store)
 }
 
-/// 清掉缓存的出口信息和每个账号的使用地区记录。
+/// 清掉缓存的出口信息、出口记录、环境评分的变化记录和每个账号的使用地区记录。
 pub fn clear_region_history(store: &Store) -> R<Value> {
     {
         let _g = store.lock()?;
@@ -7147,6 +7397,7 @@ pub fn clear_region_history(store: &Store) -> R<Value> {
             o.remove("region");
             o.remove("status_page");
             o.remove("risk_log"); // 分数变化的说明里带着出口地区，一起清
+            o.remove("exit_log");
         }
         for a in accounts_mut(&mut data) {
             if let Some(o) = a.as_object_mut() {

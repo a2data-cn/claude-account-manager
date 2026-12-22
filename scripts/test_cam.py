@@ -11137,6 +11137,26 @@ class SharedFixtureTest(unittest.TestCase):
             got = self.cam.account_recent_regions(acc, now)
             self.assertEqual(got, {"days": fx["recent_days"], "locs": c["expect_locs"], "last_at": c["expect_last_at"]}, c["name"])
 
+    def test_exit_log(self):
+        """出口记录：这台电脑测到过的出口（网页版、API、续登录各自看到的）同一处同一个 IP 只留一条；界面上按 IP 去重，一个 IP 一行。"""
+        fx = shared("exit_log.json")
+        self.assertEqual([self.cam.EXIT_LOG_KEEP, self.cam.EXIT_LOG_SHOWN, self.cam.EXIT_ACCOUNTS_KEEP, self.cam.EXIT_LOG_HOURS, self.cam.EXIT_MAIN_HOST],
+                         [fx["keep"], fx["shown"], fx["accounts_keep"], fx["hours"], fx["main_host"]])
+        for c in fx["cases"]:
+            data = {"exit_log": json.loads(json.dumps(c["log"]))}
+            for call in c["calls"]:
+                self.cam.note_exits(data, call["reg"], call["acc"], call["at"])
+            log = data["exit_log"]
+            if "expect_len" in c:
+                self.assertEqual(len(log), c["expect_len"], c["name"])
+                self.assertEqual(log[0]["ip"], c["expect_first"], c["name"])
+                self.assertNotIn(c["expect_gone"], [e["ip"] for e in log], c["name"])
+            else:
+                self.assertEqual(log, c["expect"], c["name"])
+        now = self.cam.parse_iso(fx["now"])
+        for v in fx["views"]:
+            self.assertEqual(self.cam.exit_log_view(json.loads(json.dumps(v["data"])), v["limit"], now), v["expect"], v["name"])
+
     def test_windows_zones(self):
         """Windows 的时区名对应哪些国家（Windows 上“系统时区和出口不一致”靠它）：表和 Rust 版是同一张。"""
         fx = shared("windows_zones.json")

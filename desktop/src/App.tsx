@@ -1013,7 +1013,7 @@ function RegionsCard({ state }: { state: State }) {
               {reg?.loc ? (
                 <>
                   {seen(reg.loc, reg.status)}
-                  <span className="sub">网页版，也是“出口 IP”卡上的那个出口</span>
+                  <span className="sub">{reg.ip ? `${reg.ip} · ` : ""}网页版，也是“出口 IP”卡上的那个出口</span>
                 </>
               ) : (
                 "还没检测过"
@@ -1026,7 +1026,9 @@ function RegionsCard({ state }: { state: State }) {
               <dd>
                 <span className="v">
                   {seen(d.loc, d.status)}
-                  {REGION_WHERE[d.host] && <span className="sub">{REGION_WHERE[d.host]}</span>}
+                  {/* 这一处看到的 IP 和 claude.ai 看到的不一样（代理按域名分流）就标出来 */}
+                  {!!d.ip && !!reg?.ip && d.ip !== reg.ip && <span className="chip st-warn">IP 和 claude.ai 的不一样</span>}
+                  {(d.ip || REGION_WHERE[d.host]) && <span className="sub">{[d.ip, REGION_WHERE[d.host]].filter(Boolean).join(" · ")}</span>}
                 </span>
               </dd>
             </Fragment>
@@ -1173,6 +1175,88 @@ function acctIncident(a: Account): AcctCell {
     ) : null;
   return { level: "info", body: `${ago(li.at)}：${li.text || "出过问题"}`, sub: exit };
 }
+const EXIT_HOST: Record<string, string> = { "claude.ai": "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录" };
+const EXIT_COLS = ["哪一处看到的", "运营商", "测到的时间"];
+
+/** “出口记录”卡（state.exit_log）：这台电脑测到过的出口按 IP 去重，一个 IP 一行——哪几处看到过（网页版 claude.ai、
+ *  Claude Code 的 API、续登录的地址，代理按域名分流时三处可能不一样）、运营商和 IP 类型、第一次和最近一次测到、当时在用的号 */
+function ExitLogCard({ state }: { state: State }) {
+  const { mask } = usePrefs();
+  const xl = state.exit_log;
+  if (!xl) return null; // 旧版后台不记
+  const hostNames = (hs: string[]) => hs.map((h) => EXIT_HOST[h] || h).join("、");
+  const d = xl.day;
+  const more = xl.total - xl.rows.length;
+  const note = !xl.since
+    ? "还没开始记录：下一次环境检测之后开始记。"
+    : `从 ${fmtTime(xl.since)} 开始记录${more > 0 ? `，这里列最近 ${xl.rows.length} 个，更早的 ${more} 个在“导出诊断”里` : ""}。`;
+  return (
+    <div className="cards one">
+      <div className="panel ecard c-exits">
+        <h3>
+          <Ico name="pin" />
+          出口记录 <span className="chip">{xl.total} 个 IP</span>
+          {d.ips > 1 && (
+            <span className={`chip${d.locs > 1 ? " st-warn" : ""}`}>
+              {d.hours} 小时内 {d.ips} 个 IP{d.locs > 1 ? `、${d.locs} 个地区` : ""}
+            </span>
+          )}
+          {xl.split && <span className="chip st-warn">几处出口不一样</span>}
+        </h3>
+        {!!xl.rows.length && (
+          <div className="acct-grid">
+            <div className="ag-h">出口 IP</div>
+            {EXIT_COLS.map((c) => (
+              <div className="ag-h" key={c}>
+                {c}
+              </div>
+            ))}
+            {xl.rows.map((r) => {
+              const what = [r.org, r.city].filter(Boolean).join(" · ");
+              const type = r.ip_type ? IP_TYPE[r.ip_type] || r.ip_type : "";
+              const part = r.now_hosts.length && r.now_hosts.length < r.hosts.length ? `现在只有${hostNames(r.now_hosts)}走这个` : "";
+              const accs = r.accounts.map((n) => maskMail(n, mask)).join("、");
+              const cells = [
+                { body: hostNames(r.hosts), sub: part },
+                { body: what || type || "没查到", sub: what ? type : "" },
+                { body: `最近 ${ago(r.at)} · ${r.times} 次`, sub: [r.first_at ? `第一次 ${fmtTime(r.first_at)}` : "", accs ? `当时在用：${accs}` : ""].filter(Boolean).join(" · ") },
+              ];
+              return (
+                <Fragment key={r.ip}>
+                  <div className="ag-name">
+                    <span className="ip">
+                      {!!r.loc && <Flag cc={r.loc} />}
+                      {r.ip}
+                    </span>
+                    <span className="chips">
+                      {!!r.now_hosts.length && <span className="chip live">现在的出口</span>}
+                      {!!r.loc && <span className="chip">{regionZh(r.loc)}</span>}
+                    </span>
+                  </div>
+                  {cells.map((c, i) => (
+                    <div className="ag-cell" data-col={EXIT_COLS[i]} key={EXIT_COLS[i]}>
+                      <span className="v">
+                        {c.body}
+                        {c.sub ? <span className="sub">{c.sub}</span> : null}
+                      </span>
+                    </div>
+                  ))}
+                </Fragment>
+              );
+            })}
+          </div>
+        )}
+        <p className="hint">
+          {xl.split ? "现在网页版、API、续登录看到的出口 IP 不一样，多半是代理按域名分流了：Anthropic 在这几处看到的是不同的出口。" : ""}
+          {note}
+          同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam
+          每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function AccountsCard({ state }: { state: State }) {
   const { mask } = usePrefs();
   const accs = state.accounts.filter((a) => a.kind === "claude_code");
@@ -1251,6 +1335,7 @@ function EnvCard({ state, sc }: { state: State; sc: ServiceCheckState }) {
         <ScoreCard state={state} />
         {hasLog && <ScoreLogCard state={state} />}
       </div>
+      <ExitLogCard state={state} />
       <AccountsCard state={state} />
       <RegionsCard state={state} />
       <div id="env-result" ref={result}>

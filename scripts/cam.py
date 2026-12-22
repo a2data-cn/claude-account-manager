@@ -3464,12 +3464,13 @@ def save_privacy(store, body):
 
 
 def clear_region_history(store):
-    """清掉缓存的出口信息、环境评分的变化记录和每个账号的使用地区记录。"""
+    """清掉缓存的出口信息、出口记录、环境评分的变化记录和每个账号的使用地区记录。"""
     with store.lock():
         data = store.load()
         data.pop("region", None)
         data.pop("status_page", None)
         data.pop("risk_log", None)  # 分数变化的说明里带着出口地区，一起清
+        data.pop("exit_log", None)
         for a in data["accounts"]:
             a.pop("regions", None)
             a.pop("region_moves", None)
@@ -4934,7 +4935,7 @@ def public_state(store, data):
             "platform": platform.system(), "active": data["active"], "accounts": accs,
             "warning": (data.get("live_mismatch") or data.get("live_unverified") or {}).get("message"),
             "pending_switch": pending_switch_view(data), "region": region_view(data), "risks": risks,
-            "risk_score": risk_score(risks), "risk_log": risk_log_view(data), "risk_rules": risk_rules(), "regions": regions_info(), "sessions": sessions_brief(),
+            "risk_score": risk_score(risks), "risk_log": risk_log_view(data), "exit_log": exit_log_view(data), "risk_rules": risk_rules(), "regions": regions_info(), "sessions": sessions_brief(),
             "desktop_app": desk_app, "attention": attention_view(), "generated_at": now_iso()}
 
 
@@ -6380,6 +6381,7 @@ def account_diagnostic(store, data, key):
            "region": region_view(data), "env": (data.get("region") or {}).get("env") or {},
            "risks": [dict(r, points=risk_points(r)) for r in risks if r.get("kind") != "summary"], "risk_score": risk_score(risks),
            "risk_log": risk_log_view(data, RISK_LOG_KEEP),
+           "exit_log": exit_log_view(data, EXIT_LOG_KEEP),
            "status_page": data.get("status_page"), "sessions": session_count(), "pending_switch": pending_switch_view(data),
            "switches": [{"at": e["at"], "to": names.get(e["id"], e["id"]), "this": e["id"] == acc["id"]}
                         for e in data.get("switch_log", [])[-30:] if e.get("at")]}
@@ -6583,6 +6585,13 @@ def diagnostic_text(rep):
     if mv:
         L.append(f"- 换地区的记录（最近 {len(mv[:10])} 次）：" + "；".join(
             f"{_when(m.get('at'))} {region_label(m.get('from'))} → {region_label(m.get('to'))}" for m in mv[:10]))
+    xl = rep.get("exit_log") or {}
+    L += ["", "## 这台电脑测到过的出口（去重，不分账号）"]
+    if xl.get("rows"):
+        L.append(f"- {exit_log_summary(xl)}；网页版、API、续登录三处分开记，同一个 IP 合成一行")
+        L += ["- " + line for line in exit_log_lines(xl)]
+    else:
+        L.append("- 还没有记录（下一次环境检测之后开始记）")
     L += ["", "## 当前环境"]
     if reg.get("checked_at"):
         L.append(f"- 出口 {exit_line(reg)} · WARP {'是' if reg.get('warp') else '否'} · 查询方式 {reg.get('lookup_mode') or '自动'} · 检测于 {_when(reg['checked_at'])}"
@@ -9117,7 +9126,7 @@ def cmd_risk(store, args):
         print("已保存外部 IP 查询设置。")
     if args.clear_history:
         clear_region_history(store)
-        print("已清除出口信息、环境评分的变化记录和账号使用地区记录。")
+        print("已清除出口信息、出口记录、环境评分的变化记录和账号使用地区记录。")
     data = store.load()
     p = risk_prefs(data)
     sc = risk_score(risk_items(data))
@@ -9153,6 +9162,11 @@ def cmd_risk(store, args):
             print("分数变化：还没开始记录（开着 cam serve、桌面版或菜单栏 / 托盘小工具时，每次环境检测后分数变了就记一笔）")
     else:
         print("当前：还没有检测过，运行 cam doctor 或 cam claude 时会检测")
+    xl = exit_log_view(store.load())
+    if xl["rows"]:
+        print(f"\n出口记录（去重，共 {xl['total']} 个 IP）：{exit_log_summary(xl)}")
+        for line in exit_log_lines(xl):
+            print("  " + line)
     pv = privacy_view(store)
     print(f"\n外部 IP 查询：{pv['ip_lookup']}（{IP_LOOKUP_MODES[pv['ip_lookup']]}）"
           + ("，被环境变量 CAM_IP_LOOKUP 覆盖" if pv["env_override"] else ""))
@@ -13812,6 +13826,11 @@ ACCOUNT_REGION_DAYS = 7       # 同一账号几天内从多个地区使用过就
 ACCOUNT_REGION_KEEP = 8       # 每个账号最多记几个地区
 REGION_IPS_KEEP = 6           # 每个地区记最近几个出口 IP（诊断里找“用过同一个 IP 的号”）
 REGION_MOVES_KEEP = 20        # 每个账号记最近几次”换地区”（诊断里看来回换了几次、最快多久换一次）
+EXIT_LOG_KEEP = 90            # 这台电脑测到过的出口（哪一处看到的 + IP）最多记几条
+EXIT_LOG_SHOWN = 12           # 界面上列最近几个出口 IP
+EXIT_ACCOUNTS_KEEP = 8        # 每条出口记最近几个当时在用的账号
+EXIT_LOG_HOURS = 24           # “最近用过几个出口”看多少小时
+EXIT_MAIN_HOST = "claude.ai"  # 出口记录里网页版那一处的名字（API、续登录用各自的主机名）
 IP_CHANGES_KEEP = 20          # 全局记最近几次”换 IP”（评估 IP 稳定性）
 IP_UNSTABLE_WARN = 4          # 24 小时内换了这么多次 IP 就算”不稳定”（warn）
 IP_UNSTABLE_INFO = 2          # 24 小时内换了这么多次 IP 就提示（info）
@@ -16746,6 +16765,113 @@ def note_account_region(data, acc_id, loc, reg=None):
             a["regions"] = regs[:ACCOUNT_REGION_KEEP]
 
 
+def exit_sightings(reg):
+    """一次出口检测里各处看到的出口 [(哪一处, ip, 地区)]：claude.ai（EXIT_MAIN_HOST）在前，后面是 Claude Code 的 API、
+    续登录的地址（reg["domains"]）。没拿到 IP 的不算。"""
+    reg = reg if isinstance(reg, dict) else {}
+    seen = [(EXIT_MAIN_HOST, reg.get("ip"), reg.get("loc"))]
+    seen += [(d.get("host"), d.get("ip"), d.get("loc")) for d in reg.get("domains") or [] if isinstance(d, dict)]
+    out = []
+    for host, ip, loc in seen:
+        if isinstance(host, str) and host and isinstance(ip, str) and ip and not any(o[0] == host for o in out):
+            out.append((host, ip, loc if isinstance(loc, str) and loc else None))
+    return out
+
+
+def note_exits(data, reg, acc_id=None, at=None):
+    """把这次检测各处看到的出口记进 data["exit_log"]（这台电脑测到过的出口，不分账号）：同一处、同一个 IP 只留一条
+    {host, ip, loc, at 最近一次, first_at 第一次, times 次数, org / city / ip_type, accounts 当时在用的账号}，
+    再测到就挪到最前面、次数加一；最多留 EXIT_LOG_KEEP 条。运营商、城市、IP 类型只查了 claude.ai 看到的那个 IP，
+    别处看到的 IP 和它一样才带上。acc_id 是当时在用的 Claude Code 账号（没有就不记）。
+    规则和 Rust 版 health::note_exits 一致（tests/shared/exit_log.json）。"""
+    reg = reg if isinstance(reg, dict) else {}
+    seen = exit_sightings(reg)
+    if not seen:
+        return
+    at = at or now_iso()
+    log = [e for e in (data.get("exit_log") if isinstance(data.get("exit_log"), list) else []) if isinstance(e, dict)]
+    for host, ip, loc in reversed(seen):  # 倒着放：记完以后 claude.ai 那条在最前面
+        old = next((e for e in log if e.get("host") == host and e.get("ip") == ip), None) or {}
+        log = [e for e in log if not (e.get("host") == host and e.get("ip") == ip)]
+        entry = {"host": host, "ip": ip, "at": at, "first_at": old.get("first_at") or old.get("at") or at,
+                 "times": int(old.get("times") or 0) + 1}
+        if loc or old.get("loc"):
+            entry["loc"] = loc or old.get("loc")
+        for k in ("org", "city", "ip_type"):
+            v = (reg.get(k) if ip == reg.get("ip") else None) or old.get(k)
+            if isinstance(v, str) and v:
+                entry[k] = v
+        accs = list(dict.fromkeys(x for x in [acc_id] + list(old.get("accounts") or []) if isinstance(x, str) and x))
+        if accs:
+            entry["accounts"] = accs[:EXIT_ACCOUNTS_KEEP]
+        log.insert(0, entry)
+    data["exit_log"] = log[:EXIT_LOG_KEEP]
+
+
+def exit_log_view(data, limit=EXIT_LOG_SHOWN, now=None):
+    """界面上的“出口记录”：这台电脑测到过的出口按 IP 去重，一个 IP 一行，最近测到的在前。
+    {"since": 从什么时候开始记的, "total": 一共几个 IP, "rows": [最多 limit 行], "day": {"hours", "ips", "locs"} 最近
+    EXIT_LOG_HOURS 小时测到过几个 IP、几个地区, "split": 现在几处看到的出口 IP 不一样（代理按域名分流）}。
+    每行 {"ip", "loc", "hosts": 哪几处看到过（claude.ai 在前）, "now_hosts": 现在哪几处看到的是它（不是当前出口就是 []）,
+    "first_at", "at", "times", "org", "city", "ip_type", "accounts": 当时在用的账号的名字}。
+    规则和 Rust 版 health::exit_log_view 一致（tests/shared/exit_log.json）。"""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    log = [e for e in (data.get("exit_log") if isinstance(data.get("exit_log"), list) else [])
+           if isinstance(e, dict) and isinstance(e.get("host"), str) and e["host"] and isinstance(e.get("ip"), str) and e["ip"]]
+    reg = data.get("region") if isinstance(data.get("region"), dict) else {}
+    cur = exit_sightings(reg) if reg.get("checked_at") else []
+    names = {a.get("id"): a.get("label") for a in data.get("accounts") or [] if isinstance(a, dict)}
+    order = lambda hosts: sorted(dict.fromkeys(hosts), key=lambda h: (h != EXIT_MAIN_HOST, h))  # noqa: E731
+    groups = {}
+    for e in log:  # 新的在前：每个 IP 最先碰到的那条就是最近测到的
+        groups.setdefault(e["ip"], []).append(e)
+    rows = []
+    for ip, es in groups.items():
+        firsts = [(parse_iso(e.get("first_at") or e.get("at")), e.get("first_at") or e.get("at")) for e in es]
+        firsts = [f for f in firsts if f[0]]
+        ids = list(dict.fromkeys(x for e in es for x in e.get("accounts") or [] if isinstance(x, str)))
+        row = {"ip": ip, "loc": next((e["loc"] for e in es if e.get("loc")), None),
+               "hosts": order(e["host"] for e in es), "now_hosts": order(h for h, i, _ in cur if i == ip),
+               "first_at": min(firsts, key=lambda f: f[0])[1] if firsts else None, "at": es[0].get("at"),
+               "times": max(int(e.get("times") or 1) for e in es),
+               "accounts": [names[i] for i in ids if names.get(i)]}
+        for k in ("org", "city", "ip_type"):
+            row[k] = next((e[k] for e in es if e.get(k)), None)
+        rows.append(row)
+    cutoff = now - dt.timedelta(hours=EXIT_LOG_HOURS)
+    recent = [e for e in log if parse_iso(e.get("at")) and parse_iso(e["at"]) >= cutoff]
+    since = [r["first_at"] for r in rows if r["first_at"]]
+    return {"since": min(since, key=parse_iso) if since else None, "total": len(rows), "rows": rows[:limit],
+            "day": {"hours": EXIT_LOG_HOURS, "ips": len({e["ip"] for e in recent}), "locs": len({e["loc"] for e in recent if e.get("loc")})},
+            "split": len({i for _, i, _ in cur}) > 1}
+
+
+EXIT_HOST_NAMES = {EXIT_MAIN_HOST: "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录"}
+
+
+def exit_log_lines(view):
+    """出口记录写成几行（命令行、诊断报告用）：一个 IP 一行，哪几处看到过、运营商、第一次和最近一次、次数。"""
+    def when(v):
+        t = parse_iso(v)
+        return t.astimezone().strftime("%m-%d %H:%M") if t else "?"
+    out = []
+    for r in view["rows"]:
+        hosts = "、".join(EXIT_HOST_NAMES.get(h, h) for h in r["hosts"])
+        what = " · ".join(x for x in (r.get("org"), r.get("city"), IP_TYPE_NAMES.get(r.get("ip_type"))) if x)
+        out.append(f"{region_label(r['loc']) if r.get('loc') else '?'} {r['ip']}（{hosts}）" + (f" · {what}" if what else "")
+                   + f" · 首次 {when(r['first_at'])} · 最近 {when(r['at'])} · {r['times']} 次"
+                   + (f" · 当时在用：{'、'.join(r['accounts'])}" if r["accounts"] else "")
+                   + ("  ← 现在的出口" if r["now_hosts"] else ""))
+    return out
+
+
+def exit_log_summary(view):
+    """出口记录上面那一句：最近 24 小时测到过几个 IP、几个地区；现在几处看到的不一样就说一声。"""
+    d = view["day"]
+    return (f"最近 {d['hours']} 小时测到过 {d['ips']} 个出口 IP、{d['locs']} 个地区"
+            + ("；现在几处看到的出口 IP 不一样（代理按域名分流了）" if view["split"] else ""))
+
+
 ENV_STALE_ADVICE = ("重新检测：运行 cam doctor，或在面板的“环境”里点“重新检测”。"
                     "开着面板（cam serve）、桌面版或菜单栏小工具时会定时自动检测。")
 ENV_FAILED_ADVICE = ("多半是网络刚好断了一下，或者代理在换节点。开着面板（cam serve）、桌面版或菜单栏小工具时过一会儿会自动重试，"
@@ -16949,6 +17075,7 @@ def check_region(store, max_age=300, note=True, prog=None):
             data["status_page"] = dict(sp, checked_at=now)
         if r.get("loc"):
             note_account_region(data, (data.get("active") or {}).get("claude_code"), reg["loc"], reg)
+            note_exits(data, reg, (data.get("active") or {}).get("claude_code"), now)  # 各处看到的出口（含 API、续登录）记进出口记录
             fill_incident_exits(data)  # 刚出过事、当时记下的出口是旧的：把这次测到的补进现场
         ss = data.get("service_status")
         if isinstance(ss, dict):
@@ -20549,7 +20676,7 @@ def main(argv=None):
     s.add_argument("--ipapi-key", metavar="KEY", help="ipapi.is 的 key（免费注册，每天 1000 次，可商用），空字符串删除")
     s.add_argument("--ipinfo-token", metavar="TOKEN", help="ipinfo.io 的 token，空字符串删除")
     s.add_argument("--abuseipdb-key", metavar="KEY", help="AbuseIPDB 的 key（免费注册，每天 1000 次），空字符串删除")
-    s.add_argument("--clear-history", action="store_true", help="清除缓存的出口信息、环境评分的变化记录和账号使用地区记录")
+    s.add_argument("--clear-history", action="store_true", help="清除缓存的出口信息、出口记录、环境评分的变化记录和账号使用地区记录")
     s.add_argument("--rules", action="store_true", help="列出环境评分的扣分规则：每个信号扣几分，哪些只提醒不扣分")
     s.add_argument("--guard", choices=["on", "off"], help="切换拦截：on 开启（环境有严重问题时拦截切换账号），off 关闭（默认关）")
     s.add_argument("--min-score", type=int, metavar="分", help="切换拦截的最低评分（默认 70），低于这个分数也拦截")

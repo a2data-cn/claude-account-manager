@@ -2942,8 +2942,10 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const seen = (loc, status) => `${flag(loc)}${esc(regionZh(loc))}（${esc(loc)}）<span class="chip ${status === "supported" ? "c-ok" : "st-error"}">${status === "supported" ? "支持" : "不在名单"}</span>`;
     const doms = reg.domains || [];
     const rows = [
-      ["claude.ai", reg.loc ? seen(reg.loc, reg.status) + `<span class="sub">网页版，也是“出口 IP”卡上的那个出口</span>` : "还没检测过"],
-      ...doms.map((d) => [esc(d.host), seen(d.loc, d.status) + (WHERE[d.host] ? `<span class="sub">${WHERE[d.host]}</span>` : "")]),
+      ["claude.ai", reg.loc ? seen(reg.loc, reg.status) + `<span class="sub">${reg.ip ? esc(reg.ip) + " · " : ""}网页版，也是“出口 IP”卡上的那个出口</span>` : "还没检测过"],
+      // 这一处看到的 IP 和 claude.ai 看到的不一样（代理按域名分流）就标出来
+      ...doms.map((d) => [esc(d.host), seen(d.loc, d.status) + (d.ip && reg.ip && d.ip !== reg.ip ? `<span class="chip st-warn">IP 和 claude.ai 的不一样</span>` : "")
+        + (d.ip || WHERE[d.host] ? `<span class="sub">${[d.ip ? esc(d.ip) : "", WHERE[d.host] || ""].filter(Boolean).join(" · ")}</span>` : "")]),
       reg.loc && !doms.length ? ["API、续登录", "下次检测时一起查"] : null,
       ["不支持", `<span class="rg-chips">${(info.unsupported || []).map((c) => `<span class="chip">${flag(c)}${esc(regionZh(c))}</span>`).join("")}</span>`],
     ].filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd><span class="v">${v}</span></dd>`).join("");
@@ -3132,6 +3134,38 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <p class="hint">保存几个号都不扣分。只有正在用的号在多个地区用过才计入环境评分，其它号只列出来。地区是 cam 每次检测和切换时记的出口，没开着 cam 的时候不记。</p></div></div>`;
   }
 
+  // ---- 出口记录卡（state.exit_log）：这台电脑测到过的出口按 IP 去重，一个 IP 一行——哪几处看到过（网页版 claude.ai、
+  // Claude Code 的 API、续登录的地址，代理按域名分流时三处可能不一样）、运营商和 IP 类型、第一次和最近一次测到、当时在用的号。
+  // 都是后台每次环境检测时记的，这里不联网
+  const EXIT_HOST = { "claude.ai": "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录" };
+  function exitLogCard(st) {
+    const xl = st.exit_log;
+    if (!xl) return "";  // 旧版后台不记
+    const cell = (col, html, sub) => `<div class="ag-cell" data-col="${col}"><span class="v">${html}${sub ? `<span class="sub">${sub}</span>` : ""}</span></div>`;
+    const hostNames = (hs) => (hs || []).map((h) => esc(EXIT_HOST[h] || h)).join("、");
+    const rows = (xl.rows || []).map((r) => {
+      const now = (r.now_hosts || []).length;
+      const part = now && now < (r.hosts || []).length ? `现在只有${hostNames(r.now_hosts)}走这个` : "";
+      const what = [r.org, r.city].filter(Boolean).map(esc).join(" · ");
+      const type = r.ip_type ? esc(IP_TYPE[r.ip_type] || r.ip_type) : "";
+      const accs = (r.accounts || []).map((n) => esc(mail(n))).join("、");
+      return `<div class="ag-name"><span class="ip">${r.loc ? flag(r.loc) : ""}${esc(r.ip)}</span><span class="chips">${now ? `<span class="chip live">现在的出口</span>` : ""}${r.loc ? `<span class="chip">${esc(regionZh(r.loc))}</span>` : ""}</span></div>
+        ${cell("哪一处看到的", hostNames(r.hosts), part)}
+        ${cell("运营商", what || (type ? type : "没查到"), what ? type : "")}
+        ${cell("测到的时间", `最近 ${esc(ago(r.at))} · ${esc(r.times)} 次`, [r.first_at ? `第一次 ${esc(fmtTime(r.first_at))}` : "", accs ? `当时在用：${accs}` : ""].filter(Boolean).join(" · "))}`;
+    }).join("");
+    const d = xl.day || {}, more = (xl.total || 0) - (xl.rows || []).length;
+    const chips = `<span class="chip">${esc(xl.total || 0)} 个 IP</span>`
+      + (d.ips > 1 ? `<span class="chip${d.locs > 1 ? " st-warn" : ""}">${esc(d.hours)} 小时内 ${esc(d.ips)} 个 IP${d.locs > 1 ? `、${esc(d.locs)} 个地区` : ""}</span>` : "")
+      + (xl.split ? `<span class="chip st-warn">几处出口不一样</span>` : "");
+    const note = !xl.since ? "还没开始记录：下一次环境检测之后开始记。"
+      : `从 ${esc(fmtTime(xl.since))} 开始记录${more > 0 ? `，这里列最近 ${(xl.rows || []).length} 个，更早的 ${more} 个在“导出诊断”里` : ""}。`;
+    const split = xl.split ? "现在网页版、API、续登录看到的出口 IP 不一样，多半是代理按域名分流了：Anthropic 在这几处看到的是不同的出口。" : "";
+    return `<div class="cards one"><div class="panel ecard c-exits"><h3><span class="eico"><svg><use href="#i-pin"/></svg></span>出口记录 ${chips}</h3>
+      ${rows ? `<div class="acct-grid"><div class="ag-h">出口 IP</div><div class="ag-h">哪一处看到的</div><div class="ag-h">运营商</div><div class="ag-h">测到的时间</div>${rows}</div>` : ""}
+      <p class="hint">${split}${note}同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam 每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。</p></div></div>`;
+  }
+
   function envCard(st) {
     const reg = st.region || {};
     const ready = !!(reg.status && st.risk_score);
@@ -3139,6 +3173,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     return `<section class="block" id="env" aria-label="环境状态">
       <div class="sec-head"><h2>环境</h2><span class="hint">本机能看到的信号：出口 IP、IP 类型、代理 / VPN、时区语言、出口变化、账号地区、安全项。只提醒，不拦任何操作</span>${envButton(ready ? "重新检测" : "立即检测")}</div>
       ${envProgAt === "result" ? "" : progHtml()}${overviewCard(st)}<div class="cards env${log ? "" : " nolog"}">${exitCard(reg)}${scoreCard(st)}${log}</div>
+      ${exitLogCard(st)}
       ${accountsCard(st)}
       ${regionsCard(st)}
       <div id="env-result">${envChecksHtml()}</div>
@@ -3737,7 +3772,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       return rows.length ? `<div class="src-group"><h5>${title}</h5><ul class="sources">${rows.map((s) =>
         `<li><b>${esc(s.name)}${s.warn ? ` <span class="chip st-warn">仅限非商业</span>` : ""}</b><span>${esc(s.what)}</span></li>`).join("")}</ul></div>` : "";
     }).join("");
-    $("#pv-hist").textContent = `地区记录：${p.history.accounts} 个账号记过使用地区，用来提醒“同一账号多地区使用”。清除时环境评分的变化记录一起清掉`;
+    $("#pv-hist").textContent = `地区记录：${p.history.accounts} 个账号记过使用地区，用来提醒“同一账号多地区使用”。清除时出口记录、环境评分的变化记录一起清掉`;
     document.querySelectorAll("#pv-keys input[data-key]").forEach((i) => {
       if (typed[i.dataset.key]) i.value = typed[i.dataset.key];
       if (i.dataset.key === focused) i.focus();
@@ -3763,7 +3798,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const d = e.target.closest("[data-key-del]");
     if (d) return savePrivacy("PUT", "/api/privacy", { [d.dataset.keyDel]: "" }, "已删除");
   });
-  $("#pv-clear").onclick = () => { envChecks = null; savePrivacy("DELETE", "/api/privacy/history", undefined, "已清除出口信息、地区记录和环境评分的变化记录"); };
+  $("#pv-clear").onclick = () => { envChecks = null; savePrivacy("DELETE", "/api/privacy/history", undefined, "已清除出口信息、出口记录、地区记录和环境评分的变化记录"); };
   $("#pv-modes").addEventListener("keydown", (e) => {  // 单选组：方向键切换
     const opts = [...document.querySelectorAll("#pv-modes [data-mode]")];
     const i = opts.indexOf(document.activeElement);

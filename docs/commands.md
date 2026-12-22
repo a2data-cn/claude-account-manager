@@ -382,7 +382,7 @@ cam risk --ip-lookup off
 cam risk --ipapi-key 你的key
 ```
 
-清除缓存的出口信息、环境评分的变化记录和每个账号的使用地区记录：
+清除缓存的出口信息、出口记录、环境评分的变化记录和每个账号的使用地区记录：
 
 ```bash
 cam risk --clear-history
