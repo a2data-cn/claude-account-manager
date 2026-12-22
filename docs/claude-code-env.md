@@ -24,12 +24,14 @@ cam env uninstall --reinstall   # 卸完再用官方安装器装一份（不依�
 ```bash
 cam env leftovers          # 卸载、彻底清理之后，这台电脑上还剩什么和 Claude 有关的；只看，不改任何东西
 cam env leftovers --json   # 给脚本用（只有路径和名字）
+cam env plugins            # 卸载编辑器里的 Claude Code 插件：先列出每个编辑器里的和怎么卸，确认后卸（-y 不问）
 ```
 
 - 分三块列出来：
-  - cam 能清的，每条写着用哪条命令：还在的 Claude Code 程序（`cam env uninstall`）、配置 `~/.claude` 和 `~/.claude.json`（`cam env clean --purge --apply`）、macOS 钥匙串里的登录和用 API Key 登录时存 Key 的那一条、Claude Code 登记的 `claude-cli://` 链接处理程序、还没清的中转 / API Key 设置（`cam env fix --all`）、彻底清理留下的备份（`cam env clean --drop-backups --apply`）；macOS 和 Windows 上还有 Claude 桌面版的程序和数据（`cam desktop uninstall`，见下面“卸载 Claude 桌面版”）、卸载桌面版时搬走的数据备份；Windows 上还有注册表里 Claude 登记的几项（只看当前用户的 `HKCU`：链接关联、浏览器里登记的清单、卸载列表、开机启动）、桌面版已经不在了还留着的 `CoworkVMService` 服务
-  - 要你自己删的，cam 只列出来、不动：编辑器里的 Claude Code 插件（VS Code、Cursor、Windsurf 这一类和 JetBrains 的；插件还装着的话 `~/.claude` 会被它重新建出来）、cam 卸不了的那部分 Claude 桌面版（Linux 上的、看不出怎么装的，和它别处的数据）、macOS 钥匙串里的 `Claude Safe Storage`、Windows 注册表里 cam 认不出是谁的、名字带 Claude / Anthropic 的项、一键清理不管的那些名字带 ANTHROPIC / CLAUDE 的环境变量（Windows 用户和系统的）、shell / PowerShell 配置文件里还提到 claude / anthropic 的行（别名这类）、Windows 凭据管理器里名字带 claude / anthropic 的条目、不是官方装的 claude
+  - cam 能清的，每条写着用哪条命令：还在的 Claude Code 程序（`cam env uninstall`）、配置 `~/.claude` 和 `~/.claude.json`（`cam env clean --purge --apply`）、macOS 钥匙串里的登录和用 API Key 登录时存 Key 的那一条、Claude Code 登记的 `claude-cli://` 链接处理程序、还没清的中转 / API Key 设置（`cam env fix --all`）、彻底清理留下的备份（`cam env clean --drop-backups --apply`）、VS Code 这一类编辑器里的 Claude Code 插件（找得到编辑器自己的命令行时，`cam env plugins`）；macOS 和 Windows 上还有 Claude 桌面版的程序和数据（`cam desktop uninstall`，见下面“卸载 Claude 桌面版”）、卸载桌面版时搬走的数据备份；Windows 上还有注册表里 Claude 登记的几项（只看当前用户的 `HKCU`：链接关联、浏览器里登记的清单、卸载列表、开机启动）、桌面版已经不在了还留着的 `CoworkVMService` 服务
+  - 要你自己删的，cam 只列出来、不动：cam 卸不了的编辑器插件（JetBrains 的、远程用的那份、找不到编辑器命令行的；插件还装着的话 `~/.claude` 会被它重新建出来）、cam 卸不了的那部分 Claude 桌面版（Linux 上的、看不出怎么装的，和它别处的数据）、macOS 钥匙串里的 `Claude Safe Storage`、Windows 注册表里 cam 认不出是谁的、名字带 Claude / Anthropic 的项、一键清理不管的那些名字带 ANTHROPIC / CLAUDE 的环境变量（Windows 用户和系统的）、shell / PowerShell 配置文件里还提到 claude / anthropic 的行（别名这类）、Windows 凭据管理器里名字带 claude / anthropic 的条目、不是官方装的 claude
   - 没查的：浏览器里 claude.ai、claude.com、anthropic.com 的网站数据（Chrome 打开 `chrome://settings/content/all`、Edge 打开 `edge://settings/content/all` 搜 claude 和 anthropic 删掉；Safari 在 设置 → 隐私 → 管理网站数据），各个项目文件夹里的 `.claude/`、`CLAUDE.md`、`.mcp.json`（写在项目里的设置，跟着项目走）
+- `cam env plugins` 卸编辑器插件：VS Code、VS Code Insiders、VSCodium、Cursor、Windsurf 用它们自己的命令行卸（`code --uninstall-extension anthropic.claude-code` 这样；命令行先在 PATH 里找，macOS 上再看“应用程序”里的程序包），cam 不直接删编辑器的文件夹。只卸 Claude Code 这一个插件，编辑器和别的插件不动；开着的编辑器要重新加载窗口插件才真的停用；想再用，在扩展面板里重新装。找不到命令行的、远程用的（`.vscode-server` 这类）、JetBrains 的不替你卸，写明怎么自己卸
 - 只给路径和名字：配置文件里那一行写的什么、环境变量的值都不显示（里面可能有密钥）
 - cam 自己保存的账号登录（`~/.claude-accounts`）是 cam 的数据，不算残留，最后提一句有几个号；不想留某个号用 `cam rm 名字 --logout`
 - 卸载、清理只动这台电脑：账号和聊天记录在 Anthropic 的服务器上，不受影响

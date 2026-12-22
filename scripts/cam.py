@@ -11431,6 +11431,108 @@ def editor_plugin_leftovers():
     return out
 
 
+EDITOR_PLUGIN_ID = "anthropic.claude-code"  # Claude Code 插件在 VS Code 这一类编辑器里的名字
+# VS Code 这一类编辑器自己的命令行（能用它卸插件）：~ 下面的文件夹名 → (命令名, macOS 上程序包里那个命令的位置)
+EDITOR_CLIS = {".vscode": ("code", "Visual Studio Code.app/Contents/Resources/app/bin/code"),
+               ".vscode-insiders": ("code-insiders", "Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders"),
+               ".vscode-oss": ("codium", "VSCodium.app/Contents/Resources/app/bin/codium"),
+               ".cursor": ("cursor", "Cursor.app/Contents/Resources/app/bin/cursor"),
+               ".windsurf": ("windsurf", "Windsurf.app/Contents/Resources/app/bin/windsurf")}
+EDITOR_KEYS = {v: k for k, v in EDITOR_NAMES.items()}
+
+
+def editor_cli(key):
+    """这个编辑器自己的命令行在哪（key 是 ~ 下面的文件夹名，比如 .vscode）：先看 PATH，macOS 上再看“应用程序”里的程序包。
+    没有（没装“在 PATH 中安装 code 命令”、远程用的那份、不认识的编辑器）返回 None。"""
+    names = EDITOR_CLIS.get(key)
+    if not names:
+        return None
+    found = shutil.which(names[0])
+    if found:
+        return found
+    if IS_MAC:
+        for apps in ("/Applications", os.path.join(home(), "Applications")):
+            p = os.path.join(apps, names[1])
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+    return None
+
+
+def editor_plugin_targets():
+    """编辑器里还装着的 Claude Code 插件，各自怎么卸：[{"editor", "paths", "auto", "cmd", "how"}]。
+    VS Code 这一类找得到它自己命令行的，用 <命令> --uninstall-extension anthropic.claude-code 卸（auto）；
+    找不到命令行的、远程用的那份、JetBrains 的不替你卸，how 里写怎么自己卸。"""
+    out = []
+    for editor, paths in editor_plugin_leftovers():
+        t = {"editor": editor, "paths": paths, "auto": False, "cmd": None}
+        if editor.startswith("JetBrains"):
+            t["how"] = "设置 → Plugins 里卸载“Claude Code”"
+        else:
+            cli = editor_cli(EDITOR_KEYS.get(editor))
+            if cli:
+                t.update(auto=True, cmd=[cli, "--uninstall-extension", EDITOR_PLUGIN_ID],
+                         how=f"{short_path(cli)} --uninstall-extension {EDITOR_PLUGIN_ID}")
+            else:
+                t["how"] = "在编辑器的扩展面板里卸载“Claude Code”（没找到这个编辑器的命令行，cam 不直接删它的文件夹）"
+        out.append(t)
+    return out
+
+
+def env_plugins_uninstall():
+    """把能自动卸的编辑器插件卸掉（见 editor_plugin_targets）：用编辑器自己的命令行卸，不直接删它的文件夹。
+    返回 {"done": [说明], "failed": [{"path", "error"}], "manual": [说明]}。编辑器开着也能卸，它要重新加载窗口才真的停用。"""
+    done, failed, manual = [], [], []
+    for t in editor_plugin_targets():
+        if not t["auto"]:
+            manual.append(f"{t['editor']}：{t['how']}")
+            continue
+        try:
+            r = subprocess.run(t["cmd"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                               stdin=subprocess.DEVNULL, **NO_WINDOW)
+            if r.returncode != 0:
+                raise CamError(last_line_of(r.stderr, r.stdout) or f"退出码 {r.returncode}")
+            done.append(f"{t['editor']}：{t['how']}")
+        except subprocess.TimeoutExpired:
+            failed.append({"path": t["editor"], "error": "超时了"})
+        except (OSError, CamError) as e:
+            failed.append({"path": t["editor"], "error": str(e) or type(e).__name__})
+    return {"done": done, "failed": failed, "manual": manual}
+
+
+def cmd_env_plugins(store, args):
+    """cam env plugins [--apply]：列出编辑器里还装着的 Claude Code 插件和各自怎么卸，确认后把能卸的卸掉。"""
+    targets = editor_plugin_targets()
+    if getattr(args, "json", False):
+        print(json.dumps([{"editor": t["editor"], "paths": t["paths"], "auto": t["auto"], "how": t["how"]} for t in targets],
+                         ensure_ascii=False, indent=2))
+        return 0
+    if not targets:
+        print("编辑器里没找到 Claude Code 插件（看了 VS Code 这一类和 JetBrains 的），不用卸")
+        return 0
+    print(color("编辑器里的 Claude Code 插件：", "b"))
+    for t in targets:
+        more = f" 等 {len(t['paths'])} 个" if len(t["paths"]) > 1 else ""
+        print(f"  · {t['editor']}：{short_path(t['paths'][0])}{more}")
+        print(color(f"     → {t['how']}", "d" if t["auto"] else "y"))
+    print(color("插件还装着的话，~/.claude 会被它重新建出来。只卸插件，编辑器本身和它别的插件不动；想再用，在编辑器的扩展面板里重新装", "d"))
+    if not any(t["auto"] for t in targets):
+        print(color("这几个 cam 卸不了，照上面写的自己卸", "y"))
+        return 0
+    if not args.apply and not confirm("\n把能卸的卸掉？"):
+        print(color("没有改任何东西。要卸就加 --apply（或 -y）", "y"))
+        return 0
+    r = env_plugins_uninstall()
+    for x in r["done"]:
+        print(color("✓ 卸掉了：", "g") + x)
+    for x in r["failed"]:
+        print(color("✗ ", "r") + f"{x['path']}：{x['error']}")
+    for x in r["manual"]:
+        print(color("· 要自己卸：", "y") + x)
+    if r["done"]:
+        print(color("开着的编辑器要重新加载窗口（或者重开）插件才真的停用", "d"))
+    return 1 if r["failed"] else 0
+
+
 def desktop_leftover_paths():
     """Claude 桌面版自己的数据、缓存这类，现在有的 [路径]（和卸载桌面版时动的是同一份清单，见 desktop_data_dirs、desktop_junk_paths）。
     cam 给各账号单独开的桌面版配置在 cam 的数据目录里，不算在这。"""
@@ -11687,10 +11789,10 @@ def env_leftovers(store):
             "留着是为了能恢复；确定不要了：cam env clean --drop-backups --apply（面板：“删除备份…”），删了恢复不了")
     for p in native_installer_dirs()[1]:
         add(manual, f"{short_path(p)} 里有官方安装器以外的东西，cam 没动", "打开看一眼，确认没用就删掉")
-    for editor, paths in editor_plugin_leftovers():
-        more = f" 等 {len(paths)} 个" if len(paths) > 1 else ""
-        add(manual, f"{editor} 里的 Claude Code 插件还装着：{short_path(paths[0])}{more}",
-            ("设置 → Plugins 里卸载“Claude Code”" if editor.startswith("JetBrains") else "在编辑器的扩展面板里卸载“Claude Code”")
+    for t in editor_plugin_targets():  # 找得到编辑器命令行的 cam 能卸，别的要人自己卸
+        more = f" 等 {len(t['paths'])} 个" if len(t["paths"]) > 1 else ""
+        add(cam if t["auto"] else manual, f"{t['editor']} 里的 Claude Code 插件还装着：{short_path(t['paths'][0])}{more}",
+            ("cam env plugins：先列出来，确认了用编辑器自己的命令卸" if t["auto"] else t["how"])
             + "。它还装着的话，~/.claude 会被它重新建出来")
     # 桌面版：macOS / Windows 上 cam 能卸（cam desktop uninstall），别的系统、看不出怎么装的要人自己来
     can_desk = IS_MAC or IS_WIN
@@ -11849,7 +11951,7 @@ def env_wipe_plan(store):
     keeps = [f"cam 自己的数据（{short_path(store.root)}）：保存的各个账号的登录都在，清完重装后用 cam switch 就能切回来",
              "搬走的配置和桌面版数据：在 cam 的备份里，cam env clean --restore、cam desktop uninstall --undo 能放回去",
              "账号和聊天记录：在 Anthropic 的服务器上，不受影响",
-             "各个项目文件夹里的 .claude/、CLAUDE.md、.mcp.json；编辑器里的 Claude Code 插件、浏览器里的网站数据（清完会列出来，要自己删）"]
+             "各个项目文件夹里的 .claude/、CLAUDE.md、.mcp.json；编辑器里的 Claude Code 插件（清完会列出来，VS Code 这一类的用 cam env plugins 卸）、浏览器里的网站数据（清完会列出来，要自己删）"]
     if desk and desk.get("keychain"):
         keeps.append(f"钥匙串里的“{DESKTOP_KEYCHAIN}”（桌面版给登录加密用的钥匙）：cam 里各账号的桌面版登录可能靠它解密")
     nothing = not (cc or extras or desk or purge["move"] or purge["env"] or purge["keychain"] or purge["keychain_key"] or shared)
@@ -20639,6 +20741,9 @@ def main(argv=None):
     e.add_argument("--apply", "-y", "--yes", dest="apply", action="store_true", help="不问，直接卸")
     e.add_argument("--reinstall", action="store_true", help="卸完再用官方安装器装一份（不依赖 Node.js）")
     e.add_argument("--force", action="store_true", help="有 claude 正在运行时也卸")
+    e = esub.add_parser("plugins", help="卸载编辑器里的 Claude Code 插件（VS Code 这一类用它自己的命令卸；先列出来再确认）")
+    e.add_argument("--apply", "-y", "--yes", dest="apply", action="store_true", help="不问，直接卸")
+    e.add_argument("--json", action="store_true", help="输出 JSON（只列，不卸）")
     e = esub.add_parser("leftovers", help="残留检查：卸载、彻底清理之后，这台电脑上还剩什么和 Claude 有关的（只看不改）")
     e.add_argument("--json", action="store_true", help="输出 JSON（只有路径和名字，不含任何密钥）")
     e = esub.add_parser("clean", help="清理 Claude Code 环境（默认只预演，不改任何东西）")
@@ -20845,6 +20950,8 @@ def main(argv=None):
             return cmd_env_fix(store, args)
         elif c == "env" and args.env_cmd == "leftovers":
             return cmd_env_leftovers(store, args)
+        elif c == "env" and args.env_cmd == "plugins":
+            return cmd_env_plugins(store, args)
         elif c == "rule":
             cmd_rule(store, args)
         elif c == "risk":

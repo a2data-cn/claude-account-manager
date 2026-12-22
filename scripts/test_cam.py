@@ -7873,6 +7873,56 @@ foreach ($dark in @($false, $true)) {{
             self.assertEqual([t["kind"] for t in cam.uninstall_targets()], ["其它"])
             self.assertTrue(os.path.isdir(share))
 
+    @unittest.skipIf(os.name == "nt", "用 sh 脚本当假的编辑器命令行")
+    def test_env_plugins_uninstalls_with_the_editors_own_cli(self):
+        """cam env plugins：编辑器里的 Claude Code 插件，找得到编辑器自己命令行的用它卸（不直接删文件夹），
+        找不到的、远程用的、JetBrains 的只列出来；不加 --apply 在非交互环境里什么都不动。残留检查里能卸的归到“cam 能清的”。"""
+        cam, home = self.cam, self.tmp
+        bindir = os.path.join(home, "fake-bin")
+        os.makedirs(bindir)
+        log = os.path.join(home, "code-calls.txt")
+        fake = os.path.join(bindir, "code")
+        write(fake, f'#!/bin/sh\necho "$@" >> "{log}"\nrm -rf "{home}"/.vscode/extensions/anthropic.claude-code-*\n')
+        os.chmod(fake, 0o755)
+        bad = os.path.join(bindir, "windsurf")
+        write(bad, "#!/bin/sh\necho 卸不了 >&2\nexit 3\n")
+        os.chmod(bad, 0o755)
+        for d in (".vscode", ".cursor", ".windsurf", ".vscode-server"):
+            os.makedirs(os.path.join(home, d, "extensions", "anthropic.claude-code-2.1.0"))
+        os.makedirs(os.path.join(home, ".vscode", "extensions", "ms-python.python-1.0"))
+        real_cli = cam.editor_cli
+        only_path = lambda key: real_cli(key) if key in (".vscode", ".windsurf") else None  # noqa: E731  这台电脑上真装着的不算
+        with mock.patch.dict(os.environ, {"PATH": bindir + os.pathsep + "/usr/bin:/bin"}), mock.patch.object(cam, "editor_cli", only_path), \
+                mock.patch.object(cam, "IS_MAC", False):
+            ts = {t["editor"]: t for t in cam.editor_plugin_targets()}
+            self.assertEqual({k: t["auto"] for k, t in ts.items()},
+                             {"VS Code": True, "Windsurf": True, "Cursor": False, "VS Code（远程）": False})
+            self.assertEqual(ts["VS Code"]["cmd"], [fake, "--uninstall-extension", "anthropic.claude-code"])
+            self.assertIn("扩展面板", ts["Cursor"]["how"])
+            store = cam.Store()
+            left = cam.env_leftovers(store)
+            self.assertTrue(any(x["text"].startswith("VS Code 里的") and "cam env plugins" in x["advice"] for x in left["cam"]), left["cam"])
+            self.assertTrue(any(x["text"].startswith("Cursor 里的") for x in left["manual"]), left["manual"])
+            args = mock.Mock(apply=False, json=False)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), mock.patch.object(sys, "stdin", io.StringIO("")):
+                self.assertEqual(cam.cmd_env_plugins(store, args), 0)
+            self.assertIn("没有改任何东西", out.getvalue())
+            self.assertFalse(os.path.exists(log))  # 没确认：编辑器的命令一次都没跑
+            args.apply = True
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cam.cmd_env_plugins(store, args), 1)  # Windsurf 那个没卸成
+            text = out.getvalue()
+            self.assertIn("卸掉了：VS Code", text)
+            self.assertIn("Windsurf：卸不了", text)
+            self.assertIn("要自己卸：Cursor", text)
+            with open(log, encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), "--uninstall-extension anthropic.claude-code")
+            self.assertTrue(os.path.isdir(os.path.join(home, ".vscode", "extensions", "ms-python.python-1.0")))  # 别的插件不动
+            self.assertTrue(os.path.isdir(os.path.join(home, ".cursor", "extensions", "anthropic.claude-code-2.1.0")))  # cam 自己不删文件夹
+            self.assertNotIn("VS Code", [t["editor"] for t in cam.editor_plugin_targets()])
+
     def test_leftovers_lists_what_is_left_without_showing_values(self):
         """残留检查（cam env leftovers，面板的 /api/env-leftovers）：只看不改。cam 能清的写用哪条命令，桌面版、编辑器插件、
         一键清理不管的变量只列出来；只给路径和名字，配置文件里那一行的内容、变量的值都不出现。"""
@@ -7886,7 +7936,8 @@ foreach ($dark in @($false, $true)) {{
                "LOCALAPPDATA": os.path.join(home, "AppData", "Local"), "CAM_CLAUDE_DESKTOP_DATA": os.path.join(home, "desk-data")}
         nothing = {"_desktop_candidates": lambda: [], "win_registry_leftovers": lambda: [], "win_credential_leftovers": lambda: [],
                    "win_env_values": lambda system=False: {}, "keychain_has": lambda service: False,
-                   "desktop_appx_packages": lambda: [], "win_service_exists": lambda name: False}
+                   "desktop_appx_packages": lambda: [], "win_service_exists": lambda name: False,
+                   "editor_cli": lambda key: None}  # 这台电脑上真装着的编辑器不算
         patches = [mock.patch.dict(os.environ, env)] + [mock.patch.object(cam, k, v) for k, v in nothing.items()]
         for k in ("XDG_DATA_HOME", "XDG_CONFIG_HOME"):
             os.environ.pop(k, None)

@@ -446,6 +446,12 @@ cam desktop uninstall --drop-backups
 cam env leftovers
 ```
 
+卸载编辑器里的 Claude Code 插件（先列出来，确认了才卸；VS Code、Cursor、Windsurf 这一类用它们自己的命令卸，JetBrains 的只列出来）：
+
+```bash
+cam env plugins
+```
+
 清理缓存，预演（列出将删除的缓存和大小，不改任何东西）：
 
 ```bash

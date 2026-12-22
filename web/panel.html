@@ -2269,6 +2269,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
         ["卸载（每一份按各自的装法卸，配置不动）", "cam env uninstall"],
         ["卸掉再用官方安装器装一份", "cam env uninstall --reinstall", "npm、Node 出问题时用这个"],
         ["残留检查（卸载、彻底清理之后还剩什么，只看不改）", "cam env leftovers"],
+        ["卸载编辑器里的 Claude Code 插件（先列出来再确认）", "cam env plugins", "VS Code、Cursor、Windsurf 这一类用它们自己的命令卸；JetBrains 的只列出来"],
         ["卸载 Claude 桌面版（先列出要动什么再确认；数据搬到备份）", "cam desktop uninstall", "把搬走的数据搬回去：加 --undo；删掉数据备份：加 --drop-backups"],
         ["手动卸载：官方安装器装的", nativeRm], ["手动卸载：npm 装的", "npm uninstall -g @anthropic-ai/claude-code"]].concat(mac ? [["手动卸载：Homebrew 装的", "brew uninstall --cask claude-code"]] : [])],
       ["Claude Code 官方命令（不经过 cam，Anthropic 文档里的写法）", [
