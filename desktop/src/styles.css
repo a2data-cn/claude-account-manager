@@ -624,15 +624,30 @@ details.src[open] summary::before { content: "▾"; }
 .exit-topo path { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .5; vector-effect: non-scaling-stroke; }
 .exit-topo path.now { stroke: var(--live); stroke-width: 2; stroke-dasharray: none; opacity: 1; }
 .exit-topo path.split { stroke: var(--warn); }
+.exit-topo path.unk { stroke-dasharray: 1.5 4; stroke-linecap: round; opacity: .75; }
 .exit-topo .tn { position: absolute; height: 42px; box-sizing: border-box; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); display: flex; flex-direction: column; justify-content: center; min-width: 0; line-height: 1.35; }
 .exit-topo .tn b, .exit-topo .tn .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .exit-topo .tn b { font-weight: 650; }
 .exit-topo .tn .sub { color: var(--muted); }
 .exit-topo .tn.now { border-color: var(--live); }
 .exit-topo .tn.split { border-color: var(--warn); }
-.exit-topo .tn.c0 { left: 0; width: 18%; }
-.exit-topo .tn.c1 { left: 27%; width: 42%; }
-.exit-topo .tn.c2 { left: 78%; width: 22%; }
+.exit-topo .tn.unk { border-style: dashed; }
+.exit-topo .tn.warn { border-color: var(--warn); }
+@media (max-width: 560px) { .exit-topo .tn { padding: 4px 5px; } }
+.exit-moves h4 { margin: 0 0 6px; font-size: 12px; font-weight: 400; color: var(--muted); }
+.exit-moves ul, .exit-kinds ul { list-style: none; margin: 0 0 14px; padding: 0; font-size: 13px; line-height: 1.5; }
+.exit-moves li { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 3px 0; }
+.exit-moves .when { color: var(--muted); font-variant-numeric: tabular-nums; }
+.exit-moves b { font-weight: 650; }
+.exit-moves .sub { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.exit-moves .mv { overflow-wrap: anywhere; }
+.exit-kinds { margin: 0 0 14px; font-size: 13px; }
+.exit-kinds summary { cursor: pointer; color: var(--muted); }
+.exit-kinds ul { margin: 8px 0 0; }
+.exit-kinds li { display: grid; grid-template-columns: minmax(0, 15em) minmax(0, 1fr); gap: 2px 14px; padding: 4px 0; }
+.exit-kinds li b { font-weight: 650; }
+.exit-kinds li span { color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 560px) { .exit-kinds li { grid-template-columns: minmax(0, 1fr); } }
 .exit-topo .flag { font-size: 12px; margin-right: 3px; }
 /* 各账号卡：一个号一行，三列（登录、最近几天用过的地区、最近出的事）；窄屏一个号一块，每格前面带列名 */
 .acct-grid { display: grid; grid-template-columns: minmax(120px, max-content) repeat(3, minmax(0, 1fr)); font-size: 13px; line-height: 1.45; }

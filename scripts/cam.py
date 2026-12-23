@@ -3471,6 +3471,7 @@ def clear_region_history(store):
         data.pop("status_page", None)
         data.pop("risk_log", None)  # 分数变化的说明里带着出口地区，一起清
         data.pop("exit_log", None)
+        data.pop("exit_moves", None)
         for a in data["accounts"]:
             a.pop("regions", None)
             a.pop("region_moves", None)
@@ -6590,6 +6591,7 @@ def diagnostic_text(rep):
     if xl.get("rows"):
         L.append(f"- {exit_log_summary(xl)}；网页版、API、续登录三处分开记，同一个 IP 合成一行")
         L += ["- " + line for line in exit_log_lines(xl)]
+        L += ["- " + line.strip() for line in exit_route_lines(xl)]
     else:
         L.append("- 还没有记录（下一次环境检测之后开始记）")
     L += ["", "## 当前环境"]
@@ -9165,7 +9167,7 @@ def cmd_risk(store, args):
     xl = exit_log_view(store.load())
     if xl["rows"]:
         print(f"\n出口记录（去重，共 {xl['total']} 个 IP）：{exit_log_summary(xl)}")
-        for line in exit_log_lines(xl):
+        for line in exit_log_lines(xl) + exit_route_lines(xl):
             print("  " + line)
     pv = privacy_view(store)
     print(f"\n外部 IP 查询：{pv['ip_lookup']}（{IP_LOOKUP_MODES[pv['ip_lookup']]}）"
@@ -13932,6 +13934,9 @@ EXIT_LOG_KEEP = 90            # 这台电脑测到过的出口（哪一处看到
 EXIT_LOG_SHOWN = 12           # 界面上列最近几个出口 IP
 EXIT_ACCOUNTS_KEEP = 8        # 每条出口记最近几个当时在用的账号
 EXIT_LOG_HOURS = 24           # “最近用过几个出口”看多少小时
+EXIT_MOVES_KEEP = 40          # 哪一处的出口从哪个 IP 换到了哪个，最多记几次
+EXIT_MOVES_SHOWN = 8          # 界面上列最近几次
+MCP_REMOTE_KEEP = 12          # 远程 MCP 服务器（连到别的地址的）最多记几个
 EXIT_MAIN_HOST = "claude.ai"  # 出口记录里网页版那一处的名字（API、续登录用各自的主机名）
 IP_CHANGES_KEEP = 20          # 全局记最近几次”换 IP”（评估 IP 稳定性）
 IP_UNSTABLE_WARN = 4          # 24 小时内换了这么多次 IP 就算”不稳定”（warn）
@@ -16555,7 +16560,7 @@ def local_env():
             "creds_mode": creds_file_mode(), "wifi": wifi_info(), "history_keys": history_keys(), "perm_bypass": bypass,
             "auto_run": auto_run, "config_mode": config_file_mode(), "remote": remote_apps(procs), "lan": lan_exposed(),
             "vpn_procs": vpn_process_scan(procs), "virtual_nics": virtual_interfaces(), "keyboard": keyboard_layout(),
-            "cc_settings": cc_settings_summary()}
+            "cc_settings": cc_settings_summary(), "dest": traffic_dest()}
 
 
 def proxy_vpn_items(env):
@@ -16892,7 +16897,15 @@ def note_exits(data, reg, acc_id=None, at=None):
         return
     at = at or now_iso()
     log = [e for e in (data.get("exit_log") if isinstance(data.get("exit_log"), list) else []) if isinstance(e, dict)]
+    moves = []
     for host, ip, loc in reversed(seen):  # 倒着放：记完以后 claude.ai 那条在最前面
+        prev = next((e for e in log if e.get("host") == host), None)  # 这一处上一次看到的出口
+        if prev and isinstance(prev.get("ip"), str) and prev["ip"] and prev["ip"] != ip:
+            mv = {"host": host, "at": at, "from_ip": prev["ip"], "to_ip": ip}
+            for k, v in (("from_loc", prev.get("loc")), ("to_loc", loc)):
+                if isinstance(v, str) and v:
+                    mv[k] = v
+            moves.insert(0, mv)
         old = next((e for e in log if e.get("host") == host and e.get("ip") == ip), None) or {}
         log = [e for e in log if not (e.get("host") == host and e.get("ip") == ip)]
         entry = {"host": host, "ip": ip, "at": at, "first_at": old.get("first_at") or old.get("at") or at,
@@ -16908,12 +16921,80 @@ def note_exits(data, reg, acc_id=None, at=None):
             entry["accounts"] = accs[:EXIT_ACCOUNTS_KEEP]
         log.insert(0, entry)
     data["exit_log"] = log[:EXIT_LOG_KEEP]
+    if moves:
+        olds = [m for m in (data.get("exit_moves") if isinstance(data.get("exit_moves"), list) else []) if isinstance(m, dict)]
+        data["exit_moves"] = (moves + olds)[:EXIT_MOVES_KEEP]
+
+
+def url_host(v):
+    """地址里的主机名（小写）：去掉协议、账号密码、端口、路径；看不出来返回 None。按字符串处理，和 Rust 版 url_host 一致。"""
+    v = str(v or "").strip()
+    rest = v.split("://", 1)[1] if "://" in v else v
+    for c in "/?#":
+        rest = rest.split(c, 1)[0]
+    rest = rest.rsplit("@", 1)[-1]
+    if rest.startswith("["):
+        host = rest[1:].split("]", 1)[0] if "]" in rest else ""
+    else:
+        host = rest.split(":", 1)[0]
+    host = host.strip().lower()
+    return host if host and " " not in host else None
+
+
+def relay_host(value):
+    """ANTHROPIC_BASE_URL 指到了哪台不是 Anthropic 的主机（第三方中转）：返回主机名；没设、指向官方、看不出来（写的是 $…）返回 None。"""
+    v = str(value or "").strip().strip("'\"")
+    if not v or "$" in v:
+        return None
+    host = url_host(v)
+    return None if not host or host == "anthropic.com" or host.endswith(".anthropic.com") else host
+
+
+def mcp_remote_hosts(d):
+    """~/.claude.json 的内容里连到别的地址的 MCP 服务器（配了 url 的）：[{"name", "host"}]，只留主机名（地址里可能带令牌），
+    所有项目都能用的和各个项目自己的都算，同名同主机只留一个，按名字排，最多 MCP_REMOTE_KEEP 个。本机运行的（command）不算。"""
+    if not isinstance(d, dict):
+        return []
+    groups = [d.get("mcpServers")]
+    projects = d.get("projects") if isinstance(d.get("projects"), dict) else {}
+    groups += [p.get("mcpServers") for p in projects.values() if isinstance(p, dict)]
+    out = []
+    for g in groups:
+        for name, cfg in (g.items() if isinstance(g, dict) else ()):
+            host = url_host(cfg.get("url")) if isinstance(cfg, dict) and isinstance(cfg.get("url"), str) else None
+            item = {"name": str(name)[:40], "host": host}
+            if host and item not in out:
+                out.append(item)
+    return sorted(out, key=lambda x: (x["name"], x["host"]))[:MCP_REMOTE_KEEP]
+
+
+def traffic_dest():
+    """Claude Code 的流量除了 Anthropic 那三处还会去哪：{"relay": 第三方中转的主机名或 None, "mcp": 远程 MCP 服务器 [{"name", "host"}]}。
+    中转看环境变量 ANTHROPIC_BASE_URL，没有再看用户设置和系统统一设置里的 env；只读，不改。"""
+    base = os.environ.get("ANTHROPIC_BASE_URL")
+    for p in [os.path.join(claude_config_dir(), n) for n in ("settings.json", "settings.local.json")] + managed_settings_paths():
+        if base:
+            break
+        try:
+            st = read_json(p, None)
+        except CamError:
+            continue
+        env = st.get("env") if isinstance(st, dict) else None
+        base = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) and isinstance(env.get("ANTHROPIC_BASE_URL"), str) else None
+    try:
+        mcp = mcp_remote_hosts(read_json(claude_json_file(), {}))
+    except CamError:
+        mcp = []
+    return {"relay": relay_host(base), "mcp": mcp}
 
 
 def exit_log_view(data, limit=EXIT_LOG_SHOWN, now=None):
     """界面上的“出口记录”：这台电脑测到过的出口按 IP 去重，一个 IP 一行，最近测到的在前。
     {"since": 从什么时候开始记的, "total": 一共几个 IP, "rows": [最多 limit 行], "day": {"hours", "ips", "locs"} 最近
-    EXIT_LOG_HOURS 小时测到过几个 IP、几个地区, "split": 现在几处看到的出口 IP 不一样（代理按域名分流）}。
+    EXIT_LOG_HOURS 小时测到过几个 IP、几个地区, "split": 现在几处看到的出口 IP 不一样（代理按域名分流）,
+    "moves": 哪一处的出口什么时候从哪个 IP 换到了哪个（最近 EXIT_MOVES_SHOWN 次）[{"host", "at", "from_ip", "from_loc", "to_ip", "to_loc"}],
+    "via": 本机和出口之间 {"proxy": 设的代理（密码遮掉）, "tunnel": 接管整机流量的 VPN 接口名},
+    "dest": 另外会去的地方 {"relay": 第三方中转的主机名, "mcp": 远程 MCP 服务器 [{"name", "host"}]}（via、dest 是上次环境检测时读的）}。
     每行 {"ip", "loc", "hosts": 哪几处看到过（claude.ai 在前）, "now_hosts": 现在哪几处看到的是它（不是当前出口就是 []）,
     "first_at", "at", "times", "org", "city", "ip_type", "accounts": 当时在用的账号的名字}。
     规则和 Rust 版 health::exit_log_view 一致（tests/shared/exit_log.json）。"""
@@ -16943,7 +17024,21 @@ def exit_log_view(data, limit=EXIT_LOG_SHOWN, now=None):
     cutoff = now - dt.timedelta(hours=EXIT_LOG_HOURS)
     recent = [e for e in log if parse_iso(e.get("at")) and parse_iso(e["at"]) >= cutoff]
     since = [r["first_at"] for r in rows if r["first_at"]]
-    return {"since": min(since, key=parse_iso) if since else None, "total": len(rows), "rows": rows[:limit],
+    text = lambda v: v if isinstance(v, str) and v else None  # noqa: E731
+    moves = [{"host": m["host"], "at": text(m.get("at")), "from_ip": m["from_ip"], "from_loc": text(m.get("from_loc")),
+              "to_ip": m["to_ip"], "to_loc": text(m.get("to_loc"))}
+             for m in (data.get("exit_moves") if isinstance(data.get("exit_moves"), list) else [])
+             if isinstance(m, dict) and all(text(m.get(k)) for k in ("host", "from_ip", "to_ip"))]
+    env = reg.get("env") if isinstance(reg.get("env"), dict) else {}
+    tun = env.get("tunnel")
+    dest = env.get("dest") if isinstance(env.get("dest"), dict) else {}
+    via = {"proxy": [p for p in env.get("proxy") or [] if text(p)] if isinstance(env.get("proxy"), list) else [],
+           "tunnel": text(tun[0]) if isinstance(tun, list) and tun else None}
+    dest = {"relay": text(dest.get("relay")),
+            "mcp": [{"name": m["name"], "host": m["host"]} for m in (dest.get("mcp") if isinstance(dest.get("mcp"), list) else [])
+                    if isinstance(m, dict) and text(m.get("name")) and text(m.get("host"))]}
+    return {"moves": moves[:EXIT_MOVES_SHOWN], "via": via, "dest": dest,
+            "since": min(since, key=parse_iso) if since else None, "total": len(rows), "rows": rows[:limit],
             "day": {"hours": EXIT_LOG_HOURS, "ips": len({e["ip"] for e in recent}), "locs": len({e["loc"] for e in recent if e.get("loc")})},
             "split": len({i for _, i, _ in cur}) > 1}
 
@@ -16964,6 +17059,34 @@ def exit_log_lines(view):
                    + f" · 首次 {when(r['first_at'])} · 最近 {when(r['at'])} · {r['times']} 次"
                    + (f" · 当时在用：{'、'.join(r['accounts'])}" if r["accounts"] else "")
                    + ("  ← 现在的出口" if r["now_hosts"] else ""))
+    return out
+
+
+def exit_moves_lines(view):
+    """出口变化写成几行：哪一处、什么时候、从哪个出口换到哪个。"""
+    def when(v):
+        t = parse_iso(v)
+        return t.astimezone().strftime("%m-%d %H:%M") if t else "?"
+    side = lambda ip, loc: f"{region_label(loc) + ' ' if loc else ''}{ip}"  # noqa: E731
+    return [f"{when(m['at'])} {EXIT_HOST_NAMES.get(m['host'], m['host'])}：{side(m['from_ip'], m['from_loc'])} → {side(m['to_ip'], m['to_loc'])}"
+            for m in view.get("moves") or []]
+
+
+def exit_route_lines(view):
+    """出口记录下面补的几行：本机和出口之间隔着什么、另外会去的地方（第三方中转、远程 MCP 服务器）、最近的出口变化。没有的不写。"""
+    via, dest = view.get("via") or {}, view.get("dest") or {}
+    out = []
+    between = list(via.get("proxy") or []) + ([f"VPN 接口 {via['tunnel']}"] if via.get("tunnel") else [])
+    if between:
+        out.append("本机和出口之间：" + "；".join(between))
+    if dest.get("relay"):
+        out.append(f"第三方中转：{dest['relay']}（Claude Code 的对话请求发到这里，不直接到 api.anthropic.com；它的出口没测）")
+    if dest.get("mcp"):
+        out.append("远程 MCP 服务器（直接连它们自己的地址，出口没测）：" + "、".join(f"{m['name']}（{m['host']}）" for m in dest["mcp"]))
+    moves = exit_moves_lines(view)
+    if moves:
+        out.append("最近的出口变化：")
+        out += ["  " + m for m in moves]
     return out
 
 

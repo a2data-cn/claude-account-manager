@@ -1179,77 +1179,208 @@ const EXIT_HOST: Record<string, string> = { "claude.ai": "网页版", "api.anthr
 const EXIT_COLS = ["哪一处看到的", "运营商", "测到的时间"];
 
 const EXIT_TOPO_MAX = 6;
+const EXIT_TOPO_MCP = 3;
 const EXIT_TOPO_PITCH = 50;
 const EXIT_TOPO_NODE = 42;
+const EXIT_USE: Record<string, string> = { "claude.ai": "登录、网页聊天", "api.anthropic.com": "对话、工具、技能", "platform.claude.com": "换新登录凭据" };
+const EXIT_COLS_X = {
+  plain: [
+    [0, 16],
+    [24, 60],
+    [70, 100],
+  ],
+  via: [
+    [0, 11],
+    [16, 31],
+    [37, 65],
+    [73, 100],
+  ],
+};
+interface TopoNode {
+  title: string;
+  sub: string;
+  cls: string;
+  loc?: string | null;
+  tip?: string;
+  left: number;
+  width: number;
+  top: number;
+}
 
-/** 连线图的排法（和网页面板的 exitTopoLayout 一样）：本机 → 出口 IP → 三处服务，现在在走的线是实线，以前走过的是虚线 */
+/** 连线图的排法（和网页面板的 exitTopoLayout 一样）：本机 →（代理 / VPN）→ 出口 IP → 去向。现在在走的线是实线，以前走过的是虚线；
+ *  出口只测得到网页版、API、续登录三处，第三方中转、远程 MCP 服务器、别的网站画在“出口没测”后面，点线 */
 function exitTopoLayout(xl: ExitLog) {
+  const proxy = xl.via?.proxy ?? [];
+  const tunnel = xl.via?.tunnel ?? null;
+  const relay = xl.dest?.relay ?? null;
+  const mcp = xl.dest?.mcp ?? [];
+  const between = proxy
+    .map((p) =>
+      p
+        .replace(/^[A-Za-z_]+=|^系统设置 /, "")
+        .replace(/^[a-z0-9]+:\/\//i, "")
+        .replace(/^\*\*\*@/, ""),
+    )
+    .concat(tunnel ? [tunnel] : []);
+  const hasVia = between.length > 0;
+  const X = hasVia ? EXIT_COLS_X.via : EXIT_COLS_X.plain;
+  const xe = X[X.length - 2];
+  const xd = X[X.length - 1];
   const ips = xl.rows.slice(0, EXIT_TOPO_MAX);
   const seen = new Set(ips.flatMap((r) => r.hosts));
   const hosts = Object.keys(EXIT_HOST)
     .filter((h) => seen.has(h))
     .concat([...seen].filter((h) => !(h in EXIT_HOST)));
+  const others = (relay ? [{ title: "第三方中转", sub: `对话、工具、技能 · ${relay}`, cls: "unk warn" }] : [])
+    .concat(mcp.slice(0, EXIT_TOPO_MCP).map((m) => ({ title: `MCP：${m.name}`, sub: m.host, cls: "unk" })))
+    .concat(
+      mcp.length > EXIT_TOPO_MCP
+        ? [
+            {
+              title: `另外 ${mcp.length - EXIT_TOPO_MCP} 个 MCP`,
+              sub: mcp
+                .slice(EXIT_TOPO_MCP)
+                .map((m) => m.host)
+                .join("、"),
+              cls: "unk",
+            },
+          ]
+        : [],
+    )
+    .concat([{ title: "别的网站", sub: "抓网页、Bash 里的联网命令", cls: "unk" }]);
+  const ne = ips.length + 1;
+  const nd = hosts.length + others.length;
   const span = (k: number) => k * EXIT_TOPO_PITCH - (EXIT_TOPO_PITCH - EXIT_TOPO_NODE);
-  const H = span(Math.max(ips.length, hosts.length, 1));
+  const H = span(Math.max(ne, nd));
   const y = (k: number, i: number) => (H - span(k)) / 2 + i * EXIT_TOPO_PITCH + EXIT_TOPO_NODE / 2;
   const curve = (x1: number, y1: number, x2: number, y2: number) => `M${x1} ${y1}C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}`;
+  const box = (x: number[], yc: number, n: Omit<TopoNode, "left" | "width" | "top">): TopoNode => ({ ...n, left: x[0], width: x[1] - x[0], top: yc - EXIT_TOPO_NODE / 2 });
   const edges: { d: string; cls: string }[] = [];
   const hostNow: Record<string, string> = {};
-  const nodes = ips.map((r, i) => {
+  const nodes: TopoNode[] = [];
+  const anyNow = ips.some((r) => r.now_hosts.length > 0);
+  const from = X[X.length - 3][1]; // 出口左边那一列的右沿
+  nodes.push(box(X[0], H / 2, { title: "本机", sub: "这台电脑", cls: anyNow ? "now" : "" }));
+  if (hasVia) {
+    nodes.push(
+      box(X[1], H / 2, {
+        title: tunnel && proxy.length ? "代理 + VPN" : tunnel ? "VPN" : "代理",
+        sub: between.join("、"),
+        tip: proxy.concat(tunnel ? [`VPN 接口 ${tunnel}`] : []).join("；"),
+        cls: anyNow ? "now" : "",
+      }),
+    );
+    edges.push({ d: curve(X[0][1], H / 2, X[1][0], H / 2), cls: anyNow ? "now" : "" });
+  }
+  ips.forEach((r, i) => {
     const now = r.now_hosts.length > 0;
     const split = now && xl.split && !r.now_hosts.includes("claude.ai");
     const cls = now ? (split ? "now split" : "now") : "";
-    edges.push({ d: curve(18, H / 2, 27, y(ips.length, i)), cls });
+    const yi = y(ne, i);
+    edges.push({ d: curve(from, H / 2, xe[0], yi), cls });
     r.hosts.forEach((h) => {
       const on = r.now_hosts.includes(h);
       if (on) hostNow[h] = cls;
-      edges.push({ d: curve(69, y(ips.length, i), 78, y(hosts.length, hosts.indexOf(h))), cls: on ? cls : "" });
+      edges.push({ d: curve(xe[1], yi, xd[0], y(nd, hosts.indexOf(h))), cls: on ? cls : "" });
     });
-    return { r, top: y(ips.length, i) - EXIT_TOPO_NODE / 2, cls };
+    nodes.push(box(xe, yi, { title: r.ip, loc: r.loc, sub: [r.loc ? regionZh(r.loc) : "", r.org, now ? "" : "以前用过"].filter(Boolean).join(" · "), cls }));
   });
-  edges.sort((a, b) => (a.cls ? 1 : 0) - (b.cls ? 1 : 0)); // 现在在走的线画在上面
-  return { H, nodes, edges, hosts: hosts.map((h, i) => ({ h, top: y(hosts.length, i) - EXIT_TOPO_NODE / 2, cls: hostNow[h] || "" })) };
+  const yu = y(ne, ips.length);
+  nodes.push(box(xe, yu, { title: "出口没测", sub: "走哪个出口看代理的规则", cls: "unk" }));
+  edges.push({ d: curve(from, H / 2, xe[0], yu), cls: "unk" });
+  hosts.forEach((h, i) => nodes.push(box(xd, y(nd, i), { title: EXIT_HOST[h] || h, sub: [relay && h === "api.anthropic.com" ? "用量、资料（对话改走中转）" : EXIT_USE[h], h in EXIT_HOST ? h : ""].filter(Boolean).join(" · "), cls: hostNow[h] || "" })));
+  others.forEach((o, i) => {
+    nodes.push(box(xd, y(nd, hosts.length + i), o));
+    edges.push({ d: curve(xe[1], yu, xd[0], y(nd, hosts.length + i)), cls: "unk" });
+  });
+  const rank = (c: string) => (c.startsWith("now") ? 2 : c ? 1 : 0);
+  edges.sort((a, b) => rank(a.cls) - rank(b.cls)); // 现在在走的线画在上面
+  const label = ips
+    .filter((r) => r.now_hosts.length)
+    .map((r) => `${r.ip} 走${r.now_hosts.map((h) => EXIT_HOST[h] || h).join("、")}`)
+    .join("；");
+  return { H, nodes, edges, label: `出口连线图：${label || "现在的出口还没测到"}` };
 }
 
-/** 出口记录卡里的连线图。本机到出口中间经过什么（代理、路由）测不到，不画 */
+/** 出口记录卡里的连线图。cam 不拦截流量：画的是每类流量发去哪、从哪个出口出去；本机到出口中间经过哪些节点测不到 */
 function ExitTopo({ xl }: { xl: ExitLog }) {
   if (!xl.rows.length) return null;
   const t = exitTopoLayout(xl);
-  const cur = t.nodes
-    .filter((n) => n.cls)
-    .map((n) => `${n.r.ip} 走${n.r.now_hosts.map((h) => EXIT_HOST[h] || h).join("、")}`)
-    .join("；");
-  const tn = (col: string, cls: string) => `tn ${col}${cls ? ` ${cls}` : ""}`;
   return (
-    <div className="exit-topo" style={{ height: t.H }} role="img" aria-label={`出口连线图：${cur || "现在的出口还没测到"}`}>
+    <div className="exit-topo" style={{ height: t.H }} role="img" aria-label={t.label}>
       <svg viewBox={`0 0 100 ${t.H}`} preserveAspectRatio="none" aria-hidden="true">
         {t.edges.map((e, i) => (
           <path d={e.d} className={e.cls || undefined} key={i} />
         ))}
       </svg>
-      <div className={tn("c0", t.nodes.some((n) => n.cls) ? "now" : "")} style={{ top: t.H / 2 - EXIT_TOPO_NODE / 2 }} title="本机">
-        <b>本机</b>
-        <span className="sub">这台电脑</span>
-      </div>
-      {t.nodes.map((n) => {
-        const sub = [n.r.loc ? regionZh(n.r.loc) : "", n.r.org, n.cls ? "" : "以前用过"].filter(Boolean).join(" · ");
-        return (
-          <div className={tn("c1", n.cls)} style={{ top: n.top }} title={n.r.ip} key={n.r.ip}>
-            <b>
-              {!!n.r.loc && <Flag cc={n.r.loc} />}
-              {n.r.ip}
-            </b>
-            {sub ? <span className="sub">{sub}</span> : null}
-          </div>
-        );
-      })}
-      {t.hosts.map((n) => (
-        <div className={tn("c2", n.cls)} style={{ top: n.top }} title={EXIT_HOST[n.h] || n.h} key={n.h}>
-          <b>{EXIT_HOST[n.h] || n.h}</b>
-          <span className="sub">{n.h}</span>
+      {t.nodes.map((n, i) => (
+        <div className={`tn${n.cls ? ` ${n.cls}` : ""}`} style={{ left: `${n.left}%`, width: `${n.width}%`, top: n.top }} title={n.tip || [n.title, n.sub].filter(Boolean).join(" · ")} key={i}>
+          <b>
+            {!!n.loc && <Flag cc={n.loc} />}
+            {n.title}
+          </b>
+          {n.sub ? <span className="sub">{n.sub}</span> : null}
         </div>
       ))}
     </div>
+  );
+}
+
+/** 图下面：最近的出口变化（哪一处什么时候从哪个出口换到哪个） */
+function ExitMoves({ xl }: { xl: ExitLog }) {
+  const moves = xl.moves ?? [];
+  if (!moves.length) return null;
+  const side = (ip: string, loc: string | null) => (
+    <>
+      {!!loc && <Flag cc={loc} />}
+      {ip}
+      {!!loc && <span className="sub">{regionZh(loc)}</span>}
+    </>
+  );
+  return (
+    <div className="exit-moves">
+      <h4>最近的出口变化</h4>
+      <ul>
+        {moves.map((m, i) => (
+          <li key={i}>
+            <span className="when">{m.at ? fmtTime(m.at) : ""}</span>
+            <b>{EXIT_HOST[m.host] || m.host}</b>
+            <span className="mv">
+              {side(m.from_ip, m.from_loc)} → {side(m.to_ip, m.to_loc)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** “各类流量走哪条线”的说明（和网页面板的 exitKinds 一样） */
+function ExitKinds({ xl }: { xl: ExitLog }) {
+  const relay = xl.dest?.relay ?? null;
+  const mcp = xl.dest?.mcp ?? [];
+  const items = [
+    [
+      "对话、调用工具的结果、技能（skill）",
+      `都在发给 API（api.anthropic.com）的请求里：工具在本机执行，结果随下一次请求发出去；技能是本机的文件，自己不联网。${relay ? `现在设了第三方中转，Claude Code 的这些请求改发到 ${relay}。` : ""}`,
+    ],
+    ["联网搜索（WebSearch）", "在 Anthropic 那边执行，本机只发 API 请求。"],
+    ["抓网页（WebFetch）、Bash 里的 curl / git / npm", "从本机直接连目标网站，走本机的代理设置；出口 cam 不测。"],
+    ["MCP 服务器", `${mcp.length ? `远程的 ${mcp.length} 个直接连它们自己的地址（${mcp.map((m) => m.host).join("、")}）；` : "没有配远程的；"}本机运行的由它自己的程序去联网，cam 看不到。`],
+    ["登录、续登录", "登录走 claude.ai，续登录（换新登录凭据）走 platform.claude.com。"],
+  ];
+  return (
+    <details className="exit-kinds">
+      <summary>各类流量走哪条线</summary>
+      <ul>
+        {items.map(([k, v]) => (
+          <li key={k}>
+            <b>{k}</b>
+            <span>{v}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -1279,6 +1410,8 @@ function ExitLogCard({ state }: { state: State }) {
           {xl.split && <span className="chip st-warn">几处出口不一样</span>}
         </h3>
         <ExitTopo xl={xl} />
+        {!!xl.rows.length && <ExitMoves xl={xl} />}
+        {!!xl.rows.length && <ExitKinds xl={xl} />}
         {!!xl.rows.length && (
           <div className="acct-grid">
             <div className="ag-h">出口 IP</div>
@@ -1326,7 +1459,7 @@ function ExitLogCard({ state }: { state: State }) {
           {xl.split ? "现在网页版、API、续登录看到的出口 IP 不一样，多半是代理按域名分流了：Anthropic 在这几处看到的是不同的出口。" : ""}
           {note}
           {xl.rows.length
-            ? `图里实线是现在在走的，虚线是以前走过的${xl.rows.length > EXIT_TOPO_MAX ? `，只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}；本机到出口中间经过什么（代理、路由）测不到，不画。`
+            ? `图里实线是现在在走的，虚线是以前走过的，点线是出口没测的去向${xl.rows.length > EXIT_TOPO_MAX ? `；只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}。cam 不拦截流量：图上是每类流量发去哪、从哪个出口出去，不是逐个请求的记录；本机到出口中间经过哪些节点测不到。代理、中转、MCP 是上次环境检测时读的。`
             : ""}
           同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam
           每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。

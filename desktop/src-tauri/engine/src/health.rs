@@ -128,6 +128,12 @@ pub const EXIT_LOG_SHOWN: usize = 12;
 pub const EXIT_ACCOUNTS_KEEP: usize = 8;
 /// “最近用过几个出口”看多少小时
 pub const EXIT_LOG_HOURS: i64 = 24;
+/// 哪一处的出口从哪个 IP 换到了哪个，最多记几次
+pub const EXIT_MOVES_KEEP: usize = 40;
+/// 界面上列最近几次出口变化
+pub const EXIT_MOVES_SHOWN: usize = 8;
+/// 远程 MCP 服务器（连到别的地址的）最多记几个
+pub const MCP_REMOTE_KEEP: usize = 12;
 /// 出口记录里网页版那一处的名字（API、续登录用各自的主机名）
 pub const EXIT_MAIN_HOST: &str = "claude.ai";
 /// 本机时钟与服务器相差超过这么多秒就提醒
@@ -2551,7 +2557,8 @@ pub fn local_env() -> Value {
         "creds_mode": creds_file_mode(),
         "wifi": wifi_info(),
         "history_keys": history_keys(), "perm_bypass": bypass, "auto_run": auto_run,
-        "config_mode": config_file_mode(), "remote": remote_apps(&process_names()), "lan": lan_exposed()
+        "config_mode": config_file_mode(), "remote": remote_apps(&process_names()), "lan": lan_exposed(),
+        "dest": traffic_dest()
     })
 }
 
@@ -3503,8 +3510,22 @@ pub fn note_exits(data: &mut Value, reg: &Value, acc_id: Option<&str>, at: Optio
     };
     let main_ip = text(reg.get("ip"));
     let mut log = exit_log(data);
+    let mut moves: Vec<Value> = Vec::new();
     // 倒着放：记完以后 claude.ai 那条在最前面
     for (host, ip, loc) in seen.into_iter().rev() {
+        // 这一处上一次看到的出口
+        if let Some(prev) = log.iter().find(|e| s(e, "host") == Some(host.as_str())) {
+            if let Some(from) = text(prev.get("ip")).filter(|p| *p != ip) {
+                let mut mv = json!({"host": host, "at": at, "from_ip": from, "to_ip": ip});
+                if let Some(l) = text(prev.get("loc")) {
+                    mv["from_loc"] = json!(l);
+                }
+                if let Some(l) = &loc {
+                    mv["to_loc"] = json!(l);
+                }
+                moves.insert(0, mv);
+            }
+        }
         let same =
             |e: &Value| s(e, "host") == Some(host.as_str()) && s(e, "ip") == Some(ip.as_str());
         let old = log
@@ -3549,6 +3570,101 @@ pub fn note_exits(data: &mut Value, reg: &Value, acc_id: Option<&str>, at: Optio
     }
     log.truncate(EXIT_LOG_KEEP);
     data["exit_log"] = json!(log);
+    if !moves.is_empty() {
+        let olds = data.get("exit_moves").and_then(|m| m.as_array());
+        moves.extend(
+            olds.into_iter()
+                .flatten()
+                .filter(|m| m.is_object())
+                .cloned(),
+        );
+        moves.truncate(EXIT_MOVES_KEEP);
+        data["exit_moves"] = json!(moves);
+    }
+}
+
+/// 地址里的主机名（小写）：去掉协议、账号密码、端口、路径；看不出来返回 None。按字符串处理，与 cam.py 的 url_host 一致。
+pub fn url_host(v: &str) -> Option<String> {
+    let v = v.trim();
+    let rest = v.find("://").map(|i| &v[i + 3..]).unwrap_or(v);
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let rest = rest.rsplit('@').next().unwrap_or("");
+    let host = match rest.strip_prefix('[') {
+        Some(inner) => inner.find(']').map(|i| &inner[..i]).unwrap_or(""),
+        None => rest.split(':').next().unwrap_or(""),
+    };
+    let host = host.trim().to_lowercase();
+    (!host.is_empty() && !host.contains(' ')).then_some(host)
+}
+
+/// ANTHROPIC_BASE_URL 指到了哪台不是 Anthropic 的主机（第三方中转）：返回主机名；没设、指向官方、看不出来（写的是 $…）返回 None。
+/// 与 cam.py 的 relay_host 一致。
+pub fn relay_host(value: &str) -> Option<String> {
+    let v = value.trim().trim_matches(['\'', '"']);
+    if v.is_empty() || v.contains('$') {
+        return None;
+    }
+    url_host(v).filter(|h| h != "anthropic.com" && !h.ends_with(".anthropic.com"))
+}
+
+/// ~/.claude.json 的内容里连到别的地址的 MCP 服务器（配了 url 的）：[{name, host}]，只留主机名（地址里可能带令牌），
+/// 所有项目都能用的和各个项目自己的都算，同名同主机只留一个，按名字排，最多 MCP_REMOTE_KEEP 个。本机运行的（command）不算。
+/// 与 cam.py 的 mcp_remote_hosts 一致。
+pub fn mcp_remote_hosts(d: &Value) -> Vec<Value> {
+    let Some(obj) = d.as_object() else {
+        return Vec::new();
+    };
+    let projects = obj.get("projects").and_then(|p| p.as_object());
+    let groups = obj.get("mcpServers").into_iter().chain(
+        projects
+            .into_iter()
+            .flat_map(|p| p.values())
+            .filter_map(|p| p.as_object().and_then(|p| p.get("mcpServers"))),
+    );
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, cfg) in groups.filter_map(|g| g.as_object()).flatten() {
+        let Some(host) = s(cfg, "url").and_then(url_host) else {
+            continue;
+        };
+        let item = (name.chars().take(40).collect::<String>(), host);
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out.sort();
+    out.truncate(MCP_REMOTE_KEEP);
+    out.into_iter()
+        .map(|(name, host)| json!({"name": name, "host": host}))
+        .collect()
+}
+
+/// Claude Code 的流量除了 Anthropic 那三处还会去哪：{relay: 第三方中转的主机名或 null, mcp: 远程 MCP 服务器 [{name, host}]}。
+/// 中转看环境变量 ANTHROPIC_BASE_URL，没有再看用户设置和系统统一设置里的 env；只读，不改。与 cam.py 的 traffic_dest 一致。
+fn traffic_dest() -> Value {
+    let dir = crate::claude::claude_config_dir();
+    let mut base = std::env::var("ANTHROPIC_BASE_URL")
+        .ok()
+        .filter(|v| !v.is_empty());
+    for p in [dir.join("settings.json"), dir.join("settings.local.json")]
+        .into_iter()
+        .chain(managed_settings_paths())
+    {
+        if base.is_some() {
+            break;
+        }
+        if let Ok(Some(st)) = read_json(&p) {
+            base = st
+                .get("env")
+                .and_then(|e| s(e, "ANTHROPIC_BASE_URL"))
+                .filter(|v| !v.is_empty())
+                .map(String::from);
+        }
+    }
+    let mcp = match read_json(&crate::claude::claude_json_file()) {
+        Ok(d) => mcp_remote_hosts(&d.unwrap_or(Value::Null)),
+        Err(_) => Vec::new(),
+    };
+    json!({"relay": base.as_deref().and_then(relay_host), "mcp": mcp})
 }
 
 /// 界面上的“出口记录”：这台电脑测到过的出口按 IP 去重，一个 IP 一行，最近测到的在前。
@@ -3673,7 +3789,45 @@ pub fn exit_log_view(data: &Value, limit: usize, now: chrono::DateTime<chrono::U
     now_ips.dedup();
     let total = rows.len();
     rows.truncate(limit);
+    let moves: Vec<Value> = data
+        .get("exit_moves")
+        .and_then(|m| m.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|m| ["host", "from_ip", "to_ip"].iter().all(|k| text(m, k).is_some()))
+        .take(EXIT_MOVES_SHOWN)
+        .map(|m| {
+            json!({"host": text(m, "host"), "at": text(m, "at"), "from_ip": text(m, "from_ip"), "from_loc": text(m, "from_loc"),
+                   "to_ip": text(m, "to_ip"), "to_loc": text(m, "to_loc")})
+        })
+        .collect();
+    let env = reg.get("env").filter(|e| e.is_object()).unwrap_or(&null);
+    let texts = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().filter(|x| !x.is_empty()).map(String::from))
+            .collect()
+    };
+    let tunnel = env
+        .get("tunnel")
+        .and_then(|t| t.as_array())
+        .and_then(|t| t.first())
+        .and_then(|n| n.as_str())
+        .filter(|n| !n.is_empty());
+    let dest = env.get("dest").filter(|d| d.is_object()).unwrap_or(&null);
+    let mcp: Vec<Value> = dest
+        .get("mcp")
+        .and_then(|m| m.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|m| text(m, "name").is_some() && text(m, "host").is_some())
+        .map(|m| json!({"name": text(m, "name"), "host": text(m, "host")}))
+        .collect();
     json!({
+        "moves": moves,
+        "via": {"proxy": texts(env.get("proxy")), "tunnel": tunnel},
+        "dest": {"relay": text(dest, "relay"), "mcp": mcp},
         "since": since.map(|x| x.1),
         "total": total,
         "rows": rows,
@@ -7398,6 +7552,7 @@ pub fn clear_region_history(store: &Store) -> R<Value> {
             o.remove("status_page");
             o.remove("risk_log"); // 分数变化的说明里带着出口地区，一起清
             o.remove("exit_log");
+            o.remove("exit_moves");
         }
         for a in accounts_mut(&mut data) {
             if let Some(o) = a.as_object_mut() {

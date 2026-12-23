@@ -289,6 +289,9 @@ export interface ExitLog {
   rows: ExitRow[]; // 最近测到的在前
   day: { hours: number; ips: number; locs: number }; // 最近 24 小时测到过几个 IP、几个地区
   split: boolean; // 现在几处看到的出口 IP 不一样（代理按域名分流）
+  moves?: { host: string; at: string | null; from_ip: string; from_loc: string | null; to_ip: string; to_loc: string | null }[]; // 哪一处的出口什么时候从哪个 IP 换到了哪个，新的在前（旧版后台没有）
+  via?: { proxy: string[]; tunnel: string | null }; // 本机和出口之间：设的代理（密码遮掉）、接管整机流量的 VPN 接口名（上次环境检测时读的）
+  dest?: { relay: string | null; mcp: { name: string; host: string }[] }; // 另外会去的地方：第三方中转的主机名、远程 MCP 服务器（只有主机名）
 }
 
 export interface PendingSwitch {

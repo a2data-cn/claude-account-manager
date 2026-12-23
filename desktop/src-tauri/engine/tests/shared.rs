@@ -500,8 +500,9 @@ fn account_region_cases() {
 #[test]
 fn exit_log_cases() {
     use cam_engine::health::{
-        exit_log_view, note_exits, EXIT_ACCOUNTS_KEEP, EXIT_LOG_HOURS, EXIT_LOG_KEEP,
-        EXIT_LOG_SHOWN, EXIT_MAIN_HOST,
+        exit_log_view, mcp_remote_hosts, note_exits, relay_host, url_host, EXIT_ACCOUNTS_KEEP,
+        EXIT_LOG_HOURS, EXIT_LOG_KEEP, EXIT_LOG_SHOWN, EXIT_MAIN_HOST, EXIT_MOVES_KEEP,
+        EXIT_MOVES_SHOWN, MCP_REMOTE_KEEP,
     };
     let fx = fixture("exit_log.json");
     assert_eq!(
@@ -522,6 +523,9 @@ fn exit_log_cases() {
     );
     for c in cases(&fx, "cases") {
         let mut data = json!({"exit_log": c["log"]});
+        if !c["moves"].is_null() {
+            data["exit_moves"] = c["moves"].clone();
+        }
         for call in c["calls"].as_array().unwrap() {
             note_exits(
                 &mut data,
@@ -530,6 +534,8 @@ fn exit_log_cases() {
                 call["at"].as_str(),
             );
         }
+        let moves = data.get("exit_moves").cloned().unwrap_or(json!([]));
+        assert_eq!(moves, c["expect_moves"], "{}", c["name"]);
         let log = data["exit_log"].as_array().unwrap();
         if c["expect_len"].is_null() {
             assert_eq!(json!(log), c["expect"], "{}", c["name"]);
@@ -542,6 +548,26 @@ fn exit_log_cases() {
                 c["name"]
             );
         }
+    }
+    assert_eq!(
+        json!([EXIT_MOVES_KEEP, EXIT_MOVES_SHOWN, MCP_REMOTE_KEEP]),
+        json!([fx["moves_keep"], fx["moves_shown"], fx["mcp_keep"]])
+    );
+    for c in cases(&fx, "hosts") {
+        let got = url_host(c["url"].as_str().unwrap_or(""));
+        assert_eq!(json!(got), c["host"], "{}", c["url"]);
+    }
+    for c in cases(&fx, "relays") {
+        let got = relay_host(c["value"].as_str().unwrap_or(""));
+        assert_eq!(json!(got), c["host"], "{}", c["value"]);
+    }
+    for c in cases(&fx, "mcps") {
+        assert_eq!(
+            json!(mcp_remote_hosts(&c["json"])),
+            c["expect"],
+            "{}",
+            c["name"]
+        );
     }
     let now = cam_engine::store::parse_time(fx["now"].as_str().unwrap()).unwrap();
     for v in cases(&fx, "views") {

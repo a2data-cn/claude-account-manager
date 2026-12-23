@@ -1,10 +1,278 @@
 {
-  "_说明": "出口记录（这台电脑测到过的出口，不分账号）。cases 是 note_exits：从 log 开始，按 calls 依次记（reg 当时的出口检测结果：ip / loc 是 claude.ai 看到的，domains 是 API、续登录各自看到的；acc 当时在用的 Claude Code 账号，at 记的时间），expect 是记完以后的整份 exit_log。同一处（host）、同一个 IP 只留一条，再测到就挪到最前面、次数加一；org / city / ip_type 只查了 claude.ai 看到的那个 IP，别处的 IP 和它一样才带上。写了 expect_len 的那条只比条数、最前面那条的 IP（expect_first）和被挤掉的 IP（expect_gone）。views 是 exit_log_view：data 是整份数据，now 是当时的时间，limit 列几行，expect 是界面拿到的那一份（按 IP 去重，一个 IP 一行）。Python 与 Rust 两边按同一份数据跑。",
+  "_说明": "出口记录（这台电脑测到过的出口，不分账号）。cases 是 note_exits：从 log 开始，按 calls 依次记（reg 当时的出口检测结果：ip / loc 是 claude.ai 看到的，domains 是 API、续登录各自看到的；acc 当时在用的 Claude Code 账号，at 记的时间），expect 是记完以后的整份 exit_log。同一处（host）、同一个 IP 只留一条，再测到就挪到最前面、次数加一；org / city / ip_type 只查了 claude.ai 看到的那个 IP，别处的 IP 和它一样才带上。写了 expect_len 的那条只比条数、最前面那条的 IP（expect_first）和被挤掉的 IP（expect_gone）。views 是 exit_log_view：data 是整份数据，now 是当时的时间，limit 列几行，expect 是界面拿到的那一份（按 IP 去重，一个 IP 一行）。每条 case 另有 expect_moves：记完以后的 exit_moves（哪一处的出口从哪个 IP 换到了哪个，新的在前；case 里写了 moves 的从它开始）。hosts 是 url_host（地址里的主机名），relays 是 relay_host（ANTHROPIC_BASE_URL 指到的第三方主机，官方的、看不出来的是 null），mcps 是 mcp_remote_hosts（~/.claude.json 里连到别的地址的 MCP 服务器）。Python 与 Rust 两边按同一份数据跑。",
   "keep": 90,
   "shown": 12,
   "accounts_keep": 8,
   "hours": 24,
   "main_host": "claude.ai",
+  "moves_keep": 40,
+  "moves_shown": 8,
+  "mcp_keep": 12,
+  "hosts": [
+    {
+      "url": "https://MCP.Example.com/sse?token=abc",
+      "host": "mcp.example.com"
+    },
+    {
+      "url": "http://user:pa@ss@h.example.com:8443/x",
+      "host": "h.example.com"
+    },
+    {
+      "url": "h.example.com:8080",
+      "host": "h.example.com"
+    },
+    {
+      "url": "https://[2001:db8::1]:443/mcp",
+      "host": "2001:db8::1"
+    },
+    {
+      "url": "example.com",
+      "host": "example.com"
+    },
+    {
+      "url": "  https://a.b/c#d  ",
+      "host": "a.b"
+    },
+    {
+      "url": "",
+      "host": null
+    },
+    {
+      "url": null,
+      "host": null
+    },
+    {
+      "url": "https://",
+      "host": null
+    },
+    {
+      "url": "http://bad host/",
+      "host": null
+    },
+    {
+      "url": "https://[broken",
+      "host": null
+    },
+    {
+      "url": "wss://x.example.com?k=v",
+      "host": "x.example.com"
+    }
+  ],
+  "relays": [
+    {
+      "value": "https://relay.example.com/v1",
+      "host": "relay.example.com"
+    },
+    {
+      "value": "https://api.anthropic.com",
+      "host": null
+    },
+    {
+      "value": "anthropic.com",
+      "host": null
+    },
+    {
+      "value": "'https://x.anthropic.com.evil.io'",
+      "host": "x.anthropic.com.evil.io"
+    },
+    {
+      "value": "$RELAY",
+      "host": null
+    },
+    {
+      "value": "",
+      "host": null
+    },
+    {
+      "value": null,
+      "host": null
+    },
+    {
+      "value": "\"proxy.local:3000\"",
+      "host": "proxy.local"
+    }
+  ],
+  "mcps": [
+    {
+      "name": "用户级和项目里的都算，只留主机名；本机运行的不算；同名同主机只留一个；按名字排",
+      "json": {
+        "mcpServers": {
+          "b": {
+            "type": "http",
+            "url": "https://b.example.com/mcp?key=secret"
+          },
+          "local": {
+            "command": "npx",
+            "args": [
+              "x"
+            ]
+          },
+          "a": {
+            "type": "sse",
+            "url": "https://a.example.com/sse"
+          }
+        },
+        "projects": {
+          "/p1": {
+            "mcpServers": {
+              "a": {
+                "url": "https://a.example.com/other"
+              },
+              "c": {
+                "url": "http://10.0.0.2:9000"
+              }
+            }
+          },
+          "/p2": "x",
+          "/p3": {
+            "mcpServers": {
+              "a": {
+                "url": "https://a2.example.com"
+              },
+              "bad": {
+                "url": 3
+              },
+              "bad2": "x"
+            }
+          }
+        }
+      },
+      "expect": [
+        {
+          "name": "a",
+          "host": "a.example.com"
+        },
+        {
+          "name": "a",
+          "host": "a2.example.com"
+        },
+        {
+          "name": "b",
+          "host": "b.example.com"
+        },
+        {
+          "name": "c",
+          "host": "10.0.0.2"
+        }
+      ]
+    },
+    {
+      "name": "不是对象",
+      "json": [
+        "x"
+      ],
+      "expect": []
+    },
+    {
+      "name": "没有 MCP",
+      "json": {
+        "projects": {}
+      },
+      "expect": []
+    },
+    {
+      "name": "最多 keep 个",
+      "json": {
+        "mcpServers": {
+          "s00": {
+            "url": "https://h0.example.com"
+          },
+          "s01": {
+            "url": "https://h1.example.com"
+          },
+          "s02": {
+            "url": "https://h2.example.com"
+          },
+          "s03": {
+            "url": "https://h3.example.com"
+          },
+          "s04": {
+            "url": "https://h4.example.com"
+          },
+          "s05": {
+            "url": "https://h5.example.com"
+          },
+          "s06": {
+            "url": "https://h6.example.com"
+          },
+          "s07": {
+            "url": "https://h7.example.com"
+          },
+          "s08": {
+            "url": "https://h8.example.com"
+          },
+          "s09": {
+            "url": "https://h9.example.com"
+          },
+          "s10": {
+            "url": "https://h10.example.com"
+          },
+          "s11": {
+            "url": "https://h11.example.com"
+          },
+          "s12": {
+            "url": "https://h12.example.com"
+          },
+          "s13": {
+            "url": "https://h13.example.com"
+          },
+          "s14": {
+            "url": "https://h14.example.com"
+          }
+        }
+      },
+      "expect": [
+        {
+          "name": "s00",
+          "host": "h0.example.com"
+        },
+        {
+          "name": "s01",
+          "host": "h1.example.com"
+        },
+        {
+          "name": "s02",
+          "host": "h2.example.com"
+        },
+        {
+          "name": "s03",
+          "host": "h3.example.com"
+        },
+        {
+          "name": "s04",
+          "host": "h4.example.com"
+        },
+        {
+          "name": "s05",
+          "host": "h5.example.com"
+        },
+        {
+          "name": "s06",
+          "host": "h6.example.com"
+        },
+        {
+          "name": "s07",
+          "host": "h7.example.com"
+        },
+        {
+          "name": "s08",
+          "host": "h8.example.com"
+        },
+        {
+          "name": "s09",
+          "host": "h9.example.com"
+        },
+        {
+          "name": "s10",
+          "host": "h10.example.com"
+        },
+        {
+          "name": "s11",
+          "host": "h11.example.com"
+        }
+      ]
+    }
+  ],
   "cases": [
     {
       "name": "三处同一个 IP：各记一条，claude.ai 在最前面；运营商三条都带",
@@ -77,7 +345,8 @@
             "a"
           ]
         }
-      ]
+      ],
+      "expect_moves": []
     },
     {
       "name": "再测到同一个：次数加一、最近时间更新、首次时间不变",
@@ -114,7 +383,8 @@
             "a"
           ]
         }
-      ]
+      ],
+      "expect_moves": []
     },
     {
       "name": "API 走了另一个出口：单独一条，不带 claude.ai 那个 IP 的运营商",
@@ -161,7 +431,8 @@
             "a"
           ]
         }
-      ]
+      ],
+      "expect_moves": []
     },
     {
       "name": "换了 IP：新的在前，旧的留着",
@@ -259,6 +530,32 @@
             "a"
           ]
         }
+      ],
+      "expect_moves": [
+        {
+          "host": "claude.ai",
+          "at": "2026-12-20T03:00:00+00:00",
+          "from_ip": "2.2.2.2",
+          "to_ip": "1.1.1.1",
+          "from_loc": "JP",
+          "to_loc": "SG"
+        },
+        {
+          "host": "claude.ai",
+          "at": "2026-12-20T02:00:00+00:00",
+          "from_ip": "1.1.1.1",
+          "to_ip": "2.2.2.2",
+          "from_loc": "SG",
+          "to_loc": "JP"
+        },
+        {
+          "host": "api.anthropic.com",
+          "at": "2026-12-20T02:00:00+00:00",
+          "from_ip": "1.1.1.1",
+          "to_ip": "2.2.2.2",
+          "from_loc": "SG",
+          "to_loc": "JP"
+        }
       ]
     },
     {
@@ -295,7 +592,8 @@
           "times": 1,
           "loc": "SG"
         }
-      ]
+      ],
+      "expect_moves": []
     },
     {
       "name": "claude.ai 没拿到 IP、API 拿到了：只记 API 那条",
@@ -330,7 +628,8 @@
             "a"
           ]
         }
-      ]
+      ],
+      "expect_moves": []
     },
     {
       "name": "这次没查到运营商：沿用上次记的；地区这次没给也沿用",
@@ -372,7 +671,8 @@
             "a"
           ]
         }
-      ]
+      ],
+      "expect_moves": []
     },
     {
       "name": "什么都没测到：不动",
@@ -406,6 +706,131 @@
           "at": "2026-12-20T01:00:00+00:00",
           "first_at": "2026-12-20T01:00:00+00:00",
           "times": 1
+        }
+      ],
+      "expect_moves": []
+    },
+    {
+      "name": "出口变化：原来就有变化记录，新的放最前面；这一处以前没见过的不算变化",
+      "log": [
+        {
+          "host": "claude.ai",
+          "ip": "1.1.1.1",
+          "loc": "SG",
+          "at": "2026-12-20T00:00:00+00:00",
+          "first_at": "2026-12-20T00:00:00+00:00",
+          "times": 1
+        }
+      ],
+      "moves": [
+        {
+          "host": "claude.ai",
+          "at": "2026-12-20T00:00:00+00:00",
+          "from_ip": "8.8.8.8",
+          "from_loc": "US",
+          "to_ip": "1.1.1.1",
+          "to_loc": "SG"
+        },
+        "x"
+      ],
+      "calls": [
+        {
+          "reg": {
+            "ip": "2.2.2.2",
+            "loc": null,
+            "domains": [
+              {
+                "host": "api.anthropic.com",
+                "ip": "2.2.2.2",
+                "loc": "JP"
+              }
+            ]
+          },
+          "acc": "a",
+          "at": "2026-12-20T01:00:00+00:00"
+        },
+        {
+          "reg": {
+            "ip": "2.2.2.2",
+            "loc": "JP",
+            "domains": [
+              {
+                "host": "api.anthropic.com",
+                "ip": "3.3.3.3",
+                "loc": "JP"
+              }
+            ]
+          },
+          "acc": "a",
+          "at": "2026-12-20T02:00:00+00:00"
+        }
+      ],
+      "expect": [
+        {
+          "host": "claude.ai",
+          "ip": "2.2.2.2",
+          "at": "2026-12-20T02:00:00+00:00",
+          "first_at": "2026-12-20T01:00:00+00:00",
+          "times": 2,
+          "loc": "JP",
+          "accounts": [
+            "a"
+          ]
+        },
+        {
+          "host": "api.anthropic.com",
+          "ip": "3.3.3.3",
+          "at": "2026-12-20T02:00:00+00:00",
+          "first_at": "2026-12-20T02:00:00+00:00",
+          "times": 1,
+          "loc": "JP",
+          "accounts": [
+            "a"
+          ]
+        },
+        {
+          "host": "api.anthropic.com",
+          "ip": "2.2.2.2",
+          "at": "2026-12-20T01:00:00+00:00",
+          "first_at": "2026-12-20T01:00:00+00:00",
+          "times": 1,
+          "loc": "JP",
+          "accounts": [
+            "a"
+          ]
+        },
+        {
+          "host": "claude.ai",
+          "ip": "1.1.1.1",
+          "loc": "SG",
+          "at": "2026-12-20T00:00:00+00:00",
+          "first_at": "2026-12-20T00:00:00+00:00",
+          "times": 1
+        }
+      ],
+      "expect_moves": [
+        {
+          "host": "api.anthropic.com",
+          "at": "2026-12-20T02:00:00+00:00",
+          "from_ip": "2.2.2.2",
+          "to_ip": "3.3.3.3",
+          "from_loc": "JP",
+          "to_loc": "JP"
+        },
+        {
+          "host": "claude.ai",
+          "at": "2026-12-20T01:00:00+00:00",
+          "from_ip": "1.1.1.1",
+          "to_ip": "2.2.2.2",
+          "from_loc": "SG"
+        },
+        {
+          "host": "claude.ai",
+          "at": "2026-12-20T00:00:00+00:00",
+          "from_ip": "8.8.8.8",
+          "from_loc": "US",
+          "to_ip": "1.1.1.1",
+          "to_loc": "SG"
         }
       ]
     },
@@ -1146,7 +1571,17 @@
       ],
       "expect_len": 90,
       "expect_first": "1.1.1.1",
-      "expect_gone": "10.0.0.89"
+      "expect_gone": "10.0.0.89",
+      "expect_moves": [
+        {
+          "host": "claude.ai",
+          "at": "2026-12-20T01:00:00+00:00",
+          "from_ip": "10.0.0.0",
+          "to_ip": "1.1.1.1",
+          "from_loc": "SG",
+          "to_loc": "SG"
+        }
+      ]
     }
   ],
   "now": "2026-12-21T12:00:00+00:00",
@@ -1167,6 +1602,15 @@
       },
       "limit": 12,
       "expect": {
+        "moves": [],
+        "via": {
+          "proxy": [],
+          "tunnel": null
+        },
+        "dest": {
+          "relay": null,
+          "mcp": []
+        },
         "since": null,
         "total": 0,
         "rows": [],
@@ -1251,6 +1695,15 @@
         ]
       },
       "expect": {
+        "moves": [],
+        "via": {
+          "proxy": [],
+          "tunnel": null
+        },
+        "dest": {
+          "relay": null,
+          "mcp": []
+        },
         "since": "2026-12-19T08:00:00+00:00",
         "total": 1,
         "rows": [
@@ -1356,6 +1809,15 @@
         ]
       },
       "expect": {
+        "moves": [],
+        "via": {
+          "proxy": [],
+          "tunnel": null
+        },
+        "dest": {
+          "relay": null,
+          "mcp": []
+        },
         "since": "2026-12-18T09:00:00Z",
         "total": 3,
         "rows": [
@@ -1460,6 +1922,15 @@
         ]
       },
       "expect": {
+        "moves": [],
+        "via": {
+          "proxy": [],
+          "tunnel": null
+        },
+        "dest": {
+          "relay": null,
+          "mcp": []
+        },
         "since": "2026-12-21T07:00:00+00:00",
         "total": 2,
         "rows": [
@@ -1483,6 +1954,302 @@
           "hours": 24,
           "ips": 2,
           "locs": 1
+        },
+        "split": false
+      }
+    },
+    {
+      "name": "出口变化、本机和出口之间、另外会去的地方：变化只列最近 moves_shown 次，坏的跳过；代理、VPN、中转、远程 MCP 取上次环境检测读的",
+      "limit": 12,
+      "data": {
+        "accounts": [
+          {
+            "id": "a",
+            "label": "工作号"
+          },
+          {
+            "id": "b",
+            "label": "个人号"
+          }
+        ],
+        "region": {
+          "checked_at": "2026-12-21T12:00:00+00:00",
+          "ip": "1.1.1.1",
+          "loc": "SG",
+          "env": {
+            "proxy": [
+              "HTTPS_PROXY=http://***@127.0.0.1:7890",
+              "",
+              3
+            ],
+            "tunnel": [
+              "utun4",
+              "VPN"
+            ],
+            "dest": {
+              "relay": "relay.example.com",
+              "mcp": [
+                {
+                  "name": "docs",
+                  "host": "mcp.example.com"
+                },
+                {
+                  "name": "",
+                  "host": "x"
+                },
+                "y",
+                {
+                  "name": "z"
+                }
+              ]
+            }
+          }
+        },
+        "exit_log": [
+          {
+            "host": "claude.ai",
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "at": "2026-12-21T11:00:00+00:00",
+            "first_at": "2026-12-21T09:00:00+00:00",
+            "times": 3
+          }
+        ],
+        "exit_moves": [
+          "x",
+          {
+            "host": "claude.ai",
+            "from_ip": "",
+            "to_ip": "1.1.1.1"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T10:00:00+00:00",
+            "from_ip": "10.0.0.0",
+            "to_ip": "10.0.0.1",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T09:00:00+00:00",
+            "from_ip": "10.0.0.1",
+            "to_ip": "10.0.0.2",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T08:00:00+00:00",
+            "from_ip": "10.0.0.2",
+            "to_ip": "10.0.0.3",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T07:00:00+00:00",
+            "from_ip": "10.0.0.3",
+            "to_ip": "10.0.0.4",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T06:00:00+00:00",
+            "from_ip": "10.0.0.4",
+            "to_ip": "10.0.0.5",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T05:00:00+00:00",
+            "from_ip": "10.0.0.5",
+            "to_ip": "10.0.0.6",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T04:00:00+00:00",
+            "from_ip": "10.0.0.6",
+            "to_ip": "10.0.0.7",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T03:00:00+00:00",
+            "from_ip": "10.0.0.7",
+            "to_ip": "10.0.0.8",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T02:00:00+00:00",
+            "from_ip": "10.0.0.8",
+            "to_ip": "10.0.0.9",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T01:00:00+00:00",
+            "from_ip": "10.0.0.9",
+            "to_ip": "10.0.0.10",
+            "to_loc": "JP"
+          }
+        ]
+      },
+      "expect": {
+        "moves": [
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T10:00:00+00:00",
+            "from_ip": "10.0.0.0",
+            "from_loc": null,
+            "to_ip": "10.0.0.1",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T09:00:00+00:00",
+            "from_ip": "10.0.0.1",
+            "from_loc": null,
+            "to_ip": "10.0.0.2",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T08:00:00+00:00",
+            "from_ip": "10.0.0.2",
+            "from_loc": null,
+            "to_ip": "10.0.0.3",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T07:00:00+00:00",
+            "from_ip": "10.0.0.3",
+            "from_loc": null,
+            "to_ip": "10.0.0.4",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T06:00:00+00:00",
+            "from_ip": "10.0.0.4",
+            "from_loc": null,
+            "to_ip": "10.0.0.5",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T05:00:00+00:00",
+            "from_ip": "10.0.0.5",
+            "from_loc": null,
+            "to_ip": "10.0.0.6",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T04:00:00+00:00",
+            "from_ip": "10.0.0.6",
+            "from_loc": null,
+            "to_ip": "10.0.0.7",
+            "to_loc": "JP"
+          },
+          {
+            "host": "api.anthropic.com",
+            "at": "2026-12-21T03:00:00+00:00",
+            "from_ip": "10.0.0.7",
+            "from_loc": null,
+            "to_ip": "10.0.0.8",
+            "to_loc": "JP"
+          }
+        ],
+        "via": {
+          "proxy": [
+            "HTTPS_PROXY=http://***@127.0.0.1:7890"
+          ],
+          "tunnel": "utun4"
+        },
+        "dest": {
+          "relay": "relay.example.com",
+          "mcp": [
+            {
+              "name": "docs",
+              "host": "mcp.example.com"
+            }
+          ]
+        },
+        "since": "2026-12-21T09:00:00+00:00",
+        "total": 1,
+        "rows": [
+          {
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "hosts": [
+              "claude.ai"
+            ],
+            "now_hosts": [
+              "claude.ai"
+            ],
+            "first_at": "2026-12-21T09:00:00+00:00",
+            "at": "2026-12-21T11:00:00+00:00",
+            "times": 3,
+            "accounts": [],
+            "org": null,
+            "city": null,
+            "ip_type": null
+          }
+        ],
+        "day": {
+          "hours": 24,
+          "ips": 1,
+          "locs": 1
+        },
+        "split": false
+      }
+    },
+    {
+      "name": "环境那份是坏的：当没有",
+      "limit": 12,
+      "data": {
+        "accounts": [
+          {
+            "id": "a",
+            "label": "工作号"
+          },
+          {
+            "id": "b",
+            "label": "个人号"
+          }
+        ],
+        "region": {
+          "checked_at": "2026-12-21T12:00:00+00:00",
+          "env": {
+            "proxy": "x",
+            "tunnel": "utun4",
+            "dest": [
+              "a"
+            ]
+          }
+        },
+        "exit_moves": {
+          "a": 1
+        }
+      },
+      "expect": {
+        "moves": [],
+        "via": {
+          "proxy": [],
+          "tunnel": null
+        },
+        "dest": {
+          "relay": null,
+          "mcp": []
+        },
+        "since": null,
+        "total": 0,
+        "rows": [],
+        "day": {
+          "hours": 24,
+          "ips": 0,
+          "locs": 0
         },
         "split": false
       }
@@ -1520,6 +2287,15 @@
         ]
       },
       "expect": {
+        "moves": [],
+        "via": {
+          "proxy": [],
+          "tunnel": null
+        },
+        "dest": {
+          "relay": null,
+          "mcp": []
+        },
         "since": null,
         "total": 1,
         "rows": [

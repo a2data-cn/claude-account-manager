@@ -11195,15 +11195,25 @@ class SharedFixtureTest(unittest.TestCase):
                          [fx["keep"], fx["shown"], fx["accounts_keep"], fx["hours"], fx["main_host"]])
         for c in fx["cases"]:
             data = {"exit_log": json.loads(json.dumps(c["log"]))}
+            if "moves" in c:
+                data["exit_moves"] = json.loads(json.dumps(c["moves"]))
             for call in c["calls"]:
                 self.cam.note_exits(data, call["reg"], call["acc"], call["at"])
             log = data["exit_log"]
+            self.assertEqual(data.get("exit_moves", []), c["expect_moves"], c["name"])
             if "expect_len" in c:
                 self.assertEqual(len(log), c["expect_len"], c["name"])
                 self.assertEqual(log[0]["ip"], c["expect_first"], c["name"])
                 self.assertNotIn(c["expect_gone"], [e["ip"] for e in log], c["name"])
             else:
                 self.assertEqual(log, c["expect"], c["name"])
+        self.assertEqual([self.cam.EXIT_MOVES_KEEP, self.cam.EXIT_MOVES_SHOWN, self.cam.MCP_REMOTE_KEEP], [fx["moves_keep"], fx["moves_shown"], fx["mcp_keep"]])
+        for c in fx["hosts"]:
+            self.assertEqual(self.cam.url_host(c["url"]), c["host"], c["url"])
+        for c in fx["relays"]:
+            self.assertEqual(self.cam.relay_host(c["value"]), c["host"], c["value"])
+        for c in fx["mcps"]:
+            self.assertEqual(self.cam.mcp_remote_hosts(c["json"]), c["expect"], c["name"])
         now = self.cam.parse_iso(fx["now"])
         for v in fx["views"]:
             self.assertEqual(self.cam.exit_log_view(json.loads(json.dumps(v["data"])), v["limit"], now), v["expect"], v["name"])
