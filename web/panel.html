@@ -638,6 +638,19 @@ details.src[open] summary::before { content: "▾"; }
 .exit-topo path.now { stroke: var(--live); stroke-width: 2; stroke-dasharray: none; opacity: 1; }
 .exit-topo path.split { stroke: var(--warn); }
 .exit-topo path.unk { stroke-dasharray: 1.5 4; stroke-linecap: round; opacity: .75; }
+/* 有会话在回答时，对话流量走的那条线上有小点顺着方向流动 */
+.exit-topo path.flow { stroke: var(--surface); stroke-width: 2; stroke-dasharray: 3 11; opacity: 1; animation: topo-flow .9s linear infinite; }
+.exit-topo path.flow.dim { stroke: var(--ink); stroke-dasharray: 2 12; }
+/* 线段长短各浏览器算法不一样（有的按拉伸前算，有的按屏幕算），一个周期都是 14，流动方向和速度感不受影响 */
+@keyframes topo-flow { from { stroke-dashoffset: 14; } to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .exit-topo path.flow { animation: none; } }
+.exit-heads { position: relative; height: 18px; margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+.exit-heads span { position: absolute; top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.exit-live { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 12px; font-size: 13px; }
+.exit-live .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.exit-live.on .dot { background: var(--live); animation: led-blink 1.2s ease-in-out infinite; }
+.exit-live .sub { color: var(--muted); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .exit-live.on .dot { animation: none; } }
 .exit-topo .tn { position: absolute; height: 42px; box-sizing: border-box; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); display: flex; flex-direction: column; justify-content: center; min-width: 0; line-height: 1.35; }
 .exit-topo .tn b, .exit-topo .tn .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .exit-topo .tn b { font-weight: 650; }
@@ -3176,7 +3189,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   const EXIT_TOPO_MAX = 6, EXIT_TOPO_MCP = 3, EXIT_TOPO_PITCH = 50, EXIT_TOPO_NODE = 42;
   const EXIT_USE = { "claude.ai": "登录、网页聊天", "api.anthropic.com": "对话、工具、技能", "platform.claude.com": "换新登录凭据" };
   const EXIT_COLS_X = { plain: [[0, 16], [24, 60], [70, 100]], via: [[0, 11], [16, 31], [37, 65], [73, 100]] };
-  function exitTopoLayout(xl) {
+  function exitTopoLayout(xl, busy) {
     const via = xl.via || {}, dest = xl.dest || {};
     const between = (via.proxy || []).map((p) => p.replace(/^[A-Za-z_]+=|^系统设置 /, "").replace(/^[a-z0-9]+:\/\//i, "").replace(/^\*\*\*@/, "")).concat(via.tunnel ? [via.tunnel] : []);
     const hasVia = between.length > 0, X = hasVia ? EXIT_COLS_X.via : EXIT_COLS_X.plain, xe = X[X.length - 2], xd = X[X.length - 1];
@@ -3195,40 +3208,54 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const curve = (x1, y1, x2, y2) => `M${x1} ${y1}C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}`;
     const box = (x, yc, n) => ({ ...n, left: x[0], width: x[1] - x[0], top: yc - EXIT_TOPO_NODE / 2 });
     const edges = [], hostNow = {}, nodes = [];
+    // 对话流量现在走哪个出口：设了第三方中转就是“出口没测”那条，否则是 API 现在看到的那个 IP
+    const API = "api.anthropic.com", liveIp = busy && !dest.relay ? (ips.find((r) => (r.now_hosts || []).includes(API)) || {}).ip : null;
+    const heads = [[X[0], "本机"]].concat(hasVia ? [[X[1], "代理 / VPN"]] : []).concat([[xe, "出口"], [xd, "去向"]]).map(([x, text]) => ({ left: x[0], width: x[1] - x[0], text }));
     const anyNow = ips.some((r) => (r.now_hosts || []).length), from = X[X.length - 3][1];  // 出口左边那一列的右沿
     nodes.push(box(X[0], H / 2, { title: "本机", sub: "这台电脑", cls: anyNow ? "now" : "" }));
     if (hasVia) {
       nodes.push(box(X[1], H / 2, { title: via.tunnel && (via.proxy || []).length ? "代理 + VPN" : via.tunnel ? "VPN" : "代理", sub: between.join("、"), tip: (via.proxy || []).concat(via.tunnel ? [`VPN 接口 ${via.tunnel}`] : []).join("；"), cls: anyNow ? "now" : "" }));
-      edges.push({ d: curve(X[0][1], H / 2, X[1][0], H / 2), cls: anyNow ? "now" : "" });
+      edges.push({ d: curve(X[0][1], H / 2, X[1][0], H / 2), cls: anyNow ? "now" : "", flow: busy && (!!liveIp || !!dest.relay) });
     }
     ips.forEach((r, i) => {
       const now = (r.now_hosts || []).length > 0, split = now && !!xl.split && !r.now_hosts.includes("claude.ai");
       const cls = now ? (split ? "now split" : "now") : "", yi = y(ne, i);
-      edges.push({ d: curve(from, H / 2, xe[0], yi), cls });
+      edges.push({ d: curve(from, H / 2, xe[0], yi), cls, flow: r.ip === liveIp });
       (r.hosts || []).forEach((h) => {
         const on = (r.now_hosts || []).includes(h);
         if (on) hostNow[h] = cls;
-        edges.push({ d: curve(xe[1], yi, xd[0], y(nd, hosts.indexOf(h))), cls: on ? cls : "" });
+        edges.push({ d: curve(xe[1], yi, xd[0], y(nd, hosts.indexOf(h))), cls: on ? cls : "", flow: r.ip === liveIp && h === API });
       });
       nodes.push(box(xe, yi, { title: r.ip, loc: r.loc, sub: [r.loc ? regionZh(r.loc) : "", r.org, now ? "" : "以前用过"].filter(Boolean).join(" · "), cls }));
     });
     const yu = y(ne, ips.length);
     nodes.push(box(xe, yu, { title: "出口没测", sub: "走哪个出口看代理的规则", cls: "unk" }));
-    edges.push({ d: curve(from, H / 2, xe[0], yu), cls: "unk" });
+    edges.push({ d: curve(from, H / 2, xe[0], yu), cls: "unk", flow: !!busy && !!dest.relay });
     hosts.forEach((h, i) => nodes.push(box(xd, y(nd, i), { title: EXIT_HOST[h] || h, sub: [dest.relay && h === "api.anthropic.com" ? "用量、资料（对话改走中转）" : EXIT_USE[h], h in EXIT_HOST ? h : ""].filter(Boolean).join(" · "), cls: hostNow[h] || "" })));
     others.forEach((o, i) => {
       nodes.push(box(xd, y(nd, hosts.length + i), o));
-      edges.push({ d: curve(xe[1], yu, xd[0], y(nd, hosts.length + i)), cls: "unk" });
+      edges.push({ d: curve(xe[1], yu, xd[0], y(nd, hosts.length + i)), cls: "unk", flow: !!busy && !!dest.relay && i === 0 });
     });
     const rank = (c) => (c.startsWith("now") ? 2 : c ? 1 : 0);
     edges.sort((a, b) => rank(a.cls) - rank(b.cls));  // 现在在走的线画在上面
     const label = ips.filter((r) => (r.now_hosts || []).length).map((r) => `${r.ip} 走${r.now_hosts.map((h) => EXIT_HOST[h] || h).join("、")}`).join("；");
-    return { H, nodes, edges, label: `出口连线图：${label || "现在的出口还没测到"}` };
+    edges.push(...edges.filter((e) => e.flow).map((e) => ({ d: e.d, cls: e.cls.startsWith("now") ? "flow" : "flow dim" })));  // 流动的小点盖在线上
+    return { H, nodes, edges, heads, liveIp, label: `出口连线图：${label || "现在的出口还没测到"}` };
   }
-  function exitTopo(xl) {
+  // 图上面那一行：现在有没有 claude 会话在回答（会话状态每几秒问一次后台），对话流量正走哪个出口；出口是多久以前测的
+  function exitLive(st, t) {
+    const ss = st.sessions || {}, xl = st.exit_log || {}, relay = (xl.dest || {}).relay, at = (st.region || {}).checked_at;
+    const row = (xl.rows || []).find((r) => r.ip === t.liveIp);
+    const where = relay ? `第三方中转 ${esc(relay)}（出口没测）` : row ? `API，出口 ${row.loc ? flag(row.loc) : ""}${esc(row.ip)}${row.loc ? ` ${esc(regionZh(row.loc))}` : ""}` : "API（它的出口还没测到）";
+    const text = ss.busy ? `${ss.answering ? `${esc(ss.answering)} 个会话在回答` : "有会话在执行"}，对话流量正走 ${where}`
+      : ss.count ? `开着 ${esc(ss.count)} 个 claude 会话，现在没有在回答的` : "现在没有开着的 claude 会话";
+    return `<div class="exit-live${ss.busy ? " on" : ""}"><span class="dot" aria-hidden="true"></span><span>${text}</span><span class="sub">${at ? `出口 ${esc(ago(at))}测的` : ""}</span></div>`;
+  }
+  function exitTopo(st) {
+    const xl = st.exit_log;
     if (!(xl.rows || []).length) return "";
-    const t = exitTopoLayout(xl);
-    return `<div class="exit-topo" style="height:${t.H}px" role="img" aria-label="${esc(t.label)}">
+    const t = exitTopoLayout(xl, !!(st.sessions || {}).busy);
+    return `${exitLive(st, t)}<div class="exit-heads" aria-hidden="true">${t.heads.map((h) => `<span style="left:${h.left}%;width:${h.width}%">${esc(h.text)}</span>`).join("")}</div><div class="exit-topo" style="height:${t.H}px" role="img" aria-label="${esc(t.label)}">
       <svg viewBox="0 0 100 ${t.H}" preserveAspectRatio="none" aria-hidden="true">${t.edges.map((e) => `<path d="${e.d}"${e.cls ? ` class="${e.cls}"` : ""}/>`).join("")}</svg>
       ${t.nodes.map((n) => `<div class="tn${n.cls ? " " + n.cls : ""}" style="left:${n.left}%;width:${n.width}%;top:${n.top}px" title="${esc(n.tip || [n.title, n.sub].filter(Boolean).join(" · "))}"><b>${n.loc ? flag(n.loc) : ""}${esc(n.title)}</b>${n.sub ? `<span class="sub">${esc(n.sub)}</span>` : ""}</div>`).join("")}</div>`;
   }
@@ -3273,9 +3300,9 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       : `从 ${esc(fmtTime(xl.since))} 开始记录${more > 0 ? `，这里列最近 ${(xl.rows || []).length} 个，更早的 ${more} 个在“导出诊断”里` : ""}。`;
     const split = xl.split ? "现在网页版、API、续登录看到的出口 IP 不一样，多半是代理按域名分流了：Anthropic 在这几处看到的是不同的出口。" : "";
     return `<div class="cards one"><div class="panel ecard c-exits"><h3><span class="eico"><svg><use href="#i-pin"/></svg></span>出口记录 ${chips}</h3>
-      ${exitTopo(xl)}${rows ? exitMoves(xl) + exitKinds(xl) : ""}
+      ${exitTopo(st)}${rows ? exitMoves(xl) + exitKinds(xl) : ""}
       ${rows ? `<div class="acct-grid"><div class="ag-h">出口 IP</div><div class="ag-h">哪一处看到的</div><div class="ag-h">运营商</div><div class="ag-h">测到的时间</div>${rows}</div>` : ""}
-      <p class="hint">${split}${note}${rows ? `图里实线是现在在走的，虚线是以前走过的，点线是出口没测的去向${(xl.rows || []).length > EXIT_TOPO_MAX ? `；只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}。cam 不拦截流量：图上是每类流量发去哪、从哪个出口出去，不是逐个请求的记录；本机到出口中间经过哪些节点测不到。代理、中转、MCP 是上次环境检测时读的。` : ""}同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam 每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。</p></div></div>`;
+      <p class="hint">${split}${note}${rows ? `图里实线是现在在走的，虚线是以前走过的，点线是出口没测的去向；有 claude 会话在回答时，对话流量走的那条线上有小点在流动（会话状态每几秒更新一次，出口是每次环境检测时测的）${(xl.rows || []).length > EXIT_TOPO_MAX ? `；只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}。cam 不拦截流量：图上是每类流量发去哪、从哪个出口出去，不是逐个请求的记录；本机到出口中间经过哪些节点测不到。代理、中转、MCP 是上次环境检测时读的。` : ""}同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam 每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。</p></div></div>`;
   }
 
   function envCard(st) {
@@ -4240,6 +4267,17 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     } catch (_) { /* 自动查的这一次没成 */ }
     finally { freshening = false; }
   }
+  // 只重画“出口记录”这张卡（连线图跟着会话状态、出口变化动）：别的卡不动，展开着的说明保持展开
+  function renderExitLog() {
+    const old = document.querySelector(".c-exits");
+    if (!old || !state || tab !== "env") return;
+    const open = !!old.querySelector("details[open]"), box = document.createElement("div");
+    box.innerHTML = exitLogCard(state);
+    const fresh = box.querySelector(".c-exits");
+    if (!fresh) return;
+    if (open) fresh.querySelectorAll("details").forEach((d) => { d.open = true; });
+    old.replaceWith(fresh);
+  }
   async function pollLight() {
     if (document.hidden || lightPolling || accountBusy || loadFailed === "auth") return;  // 在输令牌：不打扰
     if (!state) { if (loadFailed) load(); return; }  // 一开始就没连上：隔一会儿再试，后端起来了页面自己恢复
@@ -4252,9 +4290,13 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
         return;
       }
       if (takeUsage(s)) return;  // 后台查到了新的用量：页面开着也跟着换
-      if (JSON.stringify(LIGHT_KEYS.map((k) => s[k])) === JSON.stringify(LIGHT_KEYS.map((k) => state[k]))) return;
+      const mark = (x) => JSON.stringify([x.exit_log, (x.sessions || {}).busy, (x.sessions || {}).count, (x.sessions || {}).answering]);
+      const exitsMoved = mark(s) !== mark(state), lightMoved = JSON.stringify(LIGHT_KEYS.map((k) => s[k])) !== JSON.stringify(LIGHT_KEYS.map((k) => state[k]));
+      if (!exitsMoved && !lightMoved) return;
       LIGHT_KEYS.forEach((k) => { state[k] = s[k]; });
-      renderLight();
+      state.exit_log = s.exit_log;
+      if (lightMoved) renderLight();
+      if (exitsMoved) renderExitLog();
     } catch (e) {
       if (!loadFailed && !document.querySelector("dialog[open]")) await load();  // 后端没了：让 load 把“连不上后端”画出来
     } finally { lightPolling = false; }
@@ -5452,6 +5494,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // 倒计时每分钟重绘；页面回到前台时重新拉取，当前账号的数字旧了就顺手查一次
   setInterval(() => state && !loadFailed && render(), 60000);
   setInterval(pollLight, 15000);
+  setInterval(() => { if (tab === "env") pollLight(); }, 5000);  // 环境页开着：连线图跟得紧一点
   document.addEventListener("visibilitychange", () => { if (!document.hidden) load().then(freshen); });
   if (!fromHash(false)) {  // 地址里没指定页签：回到上次看的那页
     let t = null;

@@ -625,6 +625,19 @@ details.src[open] summary::before { content: "▾"; }
 .exit-topo path.now { stroke: var(--live); stroke-width: 2; stroke-dasharray: none; opacity: 1; }
 .exit-topo path.split { stroke: var(--warn); }
 .exit-topo path.unk { stroke-dasharray: 1.5 4; stroke-linecap: round; opacity: .75; }
+/* 有会话在回答时，对话流量走的那条线上有小点顺着方向流动 */
+.exit-topo path.flow { stroke: var(--surface); stroke-width: 2; stroke-dasharray: 3 11; opacity: 1; animation: topo-flow .9s linear infinite; }
+.exit-topo path.flow.dim { stroke: var(--ink); stroke-dasharray: 2 12; }
+/* 线段长短各浏览器算法不一样（有的按拉伸前算，有的按屏幕算），一个周期都是 14，流动方向和速度感不受影响 */
+@keyframes topo-flow { from { stroke-dashoffset: 14; } to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .exit-topo path.flow { animation: none; } }
+.exit-heads { position: relative; height: 18px; margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+.exit-heads span { position: absolute; top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.exit-live { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 12px; font-size: 13px; }
+.exit-live .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.exit-live.on .dot { background: var(--live); animation: led-blink 1.2s ease-in-out infinite; }
+.exit-live .sub { color: var(--muted); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .exit-live.on .dot { animation: none; } }
 .exit-topo .tn { position: absolute; height: 42px; box-sizing: border-box; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); display: flex; flex-direction: column; justify-content: center; min-width: 0; line-height: 1.35; }
 .exit-topo .tn b, .exit-topo .tn .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .exit-topo .tn b { font-weight: 650; }

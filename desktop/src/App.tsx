@@ -42,7 +42,7 @@ function savedTab(): Tab {
 /** 这几项变了要整份换状态：等着的切换、后端的提醒、当前用的是哪些号 */
 const headOf = (s: State) => JSON.stringify([s.pending_switch ?? null, s.warning ?? null, s.accounts.filter((a) => a.is_active).map((a) => a.id)]);
 /** 红绿灯跟着走的两项：claude 会话（几个、在不在执行）、是不是弹着确认在等你 */
-const lightOf = (s: State) => JSON.stringify([s.sessions ?? null, s.attention ?? null]);
+const lightOf = (s: State) => JSON.stringify([s.sessions ?? null, s.attention ?? null, s.exit_log ?? null]);
 const KIND_ORDER = ["claude_code", "claude_desktop", "claude_web", "api"];
 const CHECK_MARK: Record<ServiceCheckItem["level"], string> = { ok: "正常", bad: "异常", warn: "注意", info: "说明" };
 /** 检测结果分组（和手机面板同样的分组） */
@@ -1209,7 +1209,7 @@ interface TopoNode {
 
 /** 连线图的排法（和网页面板的 exitTopoLayout 一样）：本机 →（代理 / VPN）→ 出口 IP → 去向。现在在走的线是实线，以前走过的是虚线；
  *  出口只测得到网页版、API、续登录三处，第三方中转、远程 MCP 服务器、别的网站画在“出口没测”后面，点线 */
-function exitTopoLayout(xl: ExitLog) {
+function exitTopoLayout(xl: ExitLog, busy: boolean) {
   const proxy = xl.via?.proxy ?? [];
   const tunnel = xl.via?.tunnel ?? null;
   const relay = xl.dest?.relay ?? null;
@@ -1255,9 +1255,13 @@ function exitTopoLayout(xl: ExitLog) {
   const y = (k: number, i: number) => (H - span(k)) / 2 + i * EXIT_TOPO_PITCH + EXIT_TOPO_NODE / 2;
   const curve = (x1: number, y1: number, x2: number, y2: number) => `M${x1} ${y1}C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}`;
   const box = (x: number[], yc: number, n: Omit<TopoNode, "left" | "width" | "top">): TopoNode => ({ ...n, left: x[0], width: x[1] - x[0], top: yc - EXIT_TOPO_NODE / 2 });
-  const edges: { d: string; cls: string }[] = [];
+  const edges: { d: string; cls: string; flow?: boolean }[] = [];
   const hostNow: Record<string, string> = {};
   const nodes: TopoNode[] = [];
+  // 对话流量现在走哪个出口：设了第三方中转就是“出口没测”那条，否则是 API 现在看到的那个 IP
+  const API = "api.anthropic.com";
+  const liveIp = busy && !relay ? (ips.find((r) => r.now_hosts.includes(API))?.ip ?? null) : null;
+  const heads = [{ x: X[0], text: "本机" }, ...(hasVia ? [{ x: X[1], text: "代理 / VPN" }] : []), { x: xe, text: "出口" }, { x: xd, text: "去向" }].map((h) => ({ left: h.x[0], width: h.x[1] - h.x[0], text: h.text }));
   const anyNow = ips.some((r) => r.now_hosts.length > 0);
   const from = X[X.length - 3][1]; // 出口左边那一列的右沿
   nodes.push(box(X[0], H / 2, { title: "本机", sub: "这台电脑", cls: anyNow ? "now" : "" }));
@@ -1270,28 +1274,28 @@ function exitTopoLayout(xl: ExitLog) {
         cls: anyNow ? "now" : "",
       }),
     );
-    edges.push({ d: curve(X[0][1], H / 2, X[1][0], H / 2), cls: anyNow ? "now" : "" });
+    edges.push({ d: curve(X[0][1], H / 2, X[1][0], H / 2), cls: anyNow ? "now" : "", flow: busy && (!!liveIp || !!relay) });
   }
   ips.forEach((r, i) => {
     const now = r.now_hosts.length > 0;
     const split = now && xl.split && !r.now_hosts.includes("claude.ai");
     const cls = now ? (split ? "now split" : "now") : "";
     const yi = y(ne, i);
-    edges.push({ d: curve(from, H / 2, xe[0], yi), cls });
+    edges.push({ d: curve(from, H / 2, xe[0], yi), cls, flow: r.ip === liveIp });
     r.hosts.forEach((h) => {
       const on = r.now_hosts.includes(h);
       if (on) hostNow[h] = cls;
-      edges.push({ d: curve(xe[1], yi, xd[0], y(nd, hosts.indexOf(h))), cls: on ? cls : "" });
+      edges.push({ d: curve(xe[1], yi, xd[0], y(nd, hosts.indexOf(h))), cls: on ? cls : "", flow: r.ip === liveIp && h === API });
     });
     nodes.push(box(xe, yi, { title: r.ip, loc: r.loc, sub: [r.loc ? regionZh(r.loc) : "", r.org, now ? "" : "以前用过"].filter(Boolean).join(" · "), cls }));
   });
   const yu = y(ne, ips.length);
   nodes.push(box(xe, yu, { title: "出口没测", sub: "走哪个出口看代理的规则", cls: "unk" }));
-  edges.push({ d: curve(from, H / 2, xe[0], yu), cls: "unk" });
+  edges.push({ d: curve(from, H / 2, xe[0], yu), cls: "unk", flow: busy && !!relay });
   hosts.forEach((h, i) => nodes.push(box(xd, y(nd, i), { title: EXIT_HOST[h] || h, sub: [relay && h === "api.anthropic.com" ? "用量、资料（对话改走中转）" : EXIT_USE[h], h in EXIT_HOST ? h : ""].filter(Boolean).join(" · "), cls: hostNow[h] || "" })));
   others.forEach((o, i) => {
     nodes.push(box(xd, y(nd, hosts.length + i), o));
-    edges.push({ d: curve(xe[1], yu, xd[0], y(nd, hosts.length + i)), cls: "unk" });
+    edges.push({ d: curve(xe[1], yu, xd[0], y(nd, hosts.length + i)), cls: "unk", flow: busy && !!relay && i === 0 });
   });
   const rank = (c: string) => (c.startsWith("now") ? 2 : c ? 1 : 0);
   edges.sort((a, b) => rank(a.cls) - rank(b.cls)); // 现在在走的线画在上面
@@ -1299,14 +1303,55 @@ function exitTopoLayout(xl: ExitLog) {
     .filter((r) => r.now_hosts.length)
     .map((r) => `${r.ip} 走${r.now_hosts.map((h) => EXIT_HOST[h] || h).join("、")}`)
     .join("；");
-  return { H, nodes, edges, label: `出口连线图：${label || "现在的出口还没测到"}` };
+  edges.push(...edges.filter((e) => e.flow).map((e) => ({ d: e.d, cls: e.cls.startsWith("now") ? "flow" : "flow dim" }))); // 流动的小点盖在线上
+  return { H, nodes, edges, heads, liveIp, label: `出口连线图：${label || "现在的出口还没测到"}` };
 }
 
 /** 出口记录卡里的连线图。cam 不拦截流量：画的是每类流量发去哪、从哪个出口出去；本机到出口中间经过哪些节点测不到 */
-function ExitTopo({ xl }: { xl: ExitLog }) {
-  if (!xl.rows.length) return null;
-  const t = exitTopoLayout(xl);
+function ExitTopo({ state }: { state: State }) {
+  const xl = state.exit_log;
+  if (!xl || !xl.rows.length) return null;
+  const ss = state.sessions;
+  const busy = !!ss?.busy;
+  const t = exitTopoLayout(xl, busy);
+  const relay = xl.dest?.relay ?? null;
+  const row = xl.rows.find((r) => r.ip === t.liveIp);
+  const at = state.region?.checked_at;
   return (
+    <>
+      <div className={`exit-live${busy ? " on" : ""}`}>
+        <span className="dot" aria-hidden="true" />
+        <span>
+          {busy ? (
+            <>
+              {ss?.answering ? `${ss.answering} 个会话在回答` : "有会话在执行"}，对话流量正走{" "}
+              {relay ? (
+                `第三方中转 ${relay}（出口没测）`
+              ) : row ? (
+                <>
+                  API，出口 {!!row.loc && <Flag cc={row.loc} />}
+                  {row.ip}
+                  {row.loc ? ` ${regionZh(row.loc)}` : ""}
+                </>
+              ) : (
+                "API（它的出口还没测到）"
+              )}
+            </>
+          ) : ss?.count ? (
+            `开着 ${ss.count} 个 claude 会话，现在没有在回答的`
+          ) : (
+            "现在没有开着的 claude 会话"
+          )}
+        </span>
+        <span className="sub">{at ? `出口 ${ago(at)}测的` : ""}</span>
+      </div>
+      <div className="exit-heads" aria-hidden="true">
+        {t.heads.map((h) => (
+          <span style={{ left: `${h.left}%`, width: `${h.width}%` }} key={h.text}>
+            {h.text}
+          </span>
+        ))}
+      </div>
     <div className="exit-topo" style={{ height: t.H }} role="img" aria-label={t.label}>
       <svg viewBox={`0 0 100 ${t.H}`} preserveAspectRatio="none" aria-hidden="true">
         {t.edges.map((e, i) => (
@@ -1323,6 +1368,7 @@ function ExitTopo({ xl }: { xl: ExitLog }) {
         </div>
       ))}
     </div>
+    </>
   );
 }
 
@@ -1409,7 +1455,7 @@ function ExitLogCard({ state }: { state: State }) {
           )}
           {xl.split && <span className="chip st-warn">几处出口不一样</span>}
         </h3>
-        <ExitTopo xl={xl} />
+        <ExitTopo state={state} />
         {!!xl.rows.length && <ExitMoves xl={xl} />}
         {!!xl.rows.length && <ExitKinds xl={xl} />}
         {!!xl.rows.length && (
@@ -1459,7 +1505,7 @@ function ExitLogCard({ state }: { state: State }) {
           {xl.split ? "现在网页版、API、续登录看到的出口 IP 不一样，多半是代理按域名分流了：Anthropic 在这几处看到的是不同的出口。" : ""}
           {note}
           {xl.rows.length
-            ? `图里实线是现在在走的，虚线是以前走过的，点线是出口没测的去向${xl.rows.length > EXIT_TOPO_MAX ? `；只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}。cam 不拦截流量：图上是每类流量发去哪、从哪个出口出去，不是逐个请求的记录；本机到出口中间经过哪些节点测不到。代理、中转、MCP 是上次环境检测时读的。`
+            ? `图里实线是现在在走的，虚线是以前走过的，点线是出口没测的去向；有 claude 会话在回答时，对话流量走的那条线上有小点在流动（会话状态每几秒更新一次，出口是每次环境检测时测的）${xl.rows.length > EXIT_TOPO_MAX ? `；只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}。cam 不拦截流量：图上是每类流量发去哪、从哪个出口出去，不是逐个请求的记录；本机到出口中间经过哪些节点测不到。代理、中转、MCP 是上次环境检测时读的。`
             : ""}
           同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam
           每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。
@@ -1604,6 +1650,8 @@ export default function App() {
     }
   };
   const [tab, setTabRaw] = useState<Tab>(savedTab);
+  const tabRef = useRef<Tab>(tab);
+  tabRef.current = tab;
   const [vault, setVault] = useState(false); // 账号资料与邮箱：开着时占整页，页签都不选中
   const setTab = (t: Tab) => {
     setTabRaw(t);
@@ -1690,7 +1738,7 @@ export default function App() {
         putState(s);
         setError(null);
       } else if (lightOf(s) !== lightOf(cur)) {
-        setState((p) => p && { ...p, sessions: s.sessions, attention: s.attention });
+        setState((p) => p && { ...p, sessions: s.sessions, attention: s.attention, exit_log: s.exit_log });
       }
     } catch {
       /* 这一轮没问到：灯先不动，下一轮再问 */
@@ -1724,6 +1772,7 @@ export default function App() {
     ];
     const t = window.setInterval(() => tick((n) => n + 1), 60000); // 倒计时每分钟更新
     const light = window.setInterval(() => void pollLight(), 15000);
+    const fast = window.setInterval(() => tabRef.current === "env" && void pollLight(), 5000); // 环境页开着：连线图跟得紧一点
     const vis = () => {
       if (document.hidden) return;
       void load();
@@ -1742,6 +1791,7 @@ export default function App() {
       unsubs.forEach((p) => p.then((f) => f()));
       window.clearInterval(t);
       window.clearInterval(light);
+      window.clearInterval(fast);
       document.removeEventListener("visibilitychange", vis);
       document.removeEventListener("click", copyCode);
     };
