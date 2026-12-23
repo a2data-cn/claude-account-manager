@@ -26,7 +26,7 @@ import { AccountVault, type VaultWaitFor } from "./components/AccountVault";
 import type { VaultState } from "./vault";
 import { Rules } from "./components/Rules";
 import { StatusLight } from "./components/StatusLight";
-import type { Account, CheckProgress, CheckStep, RegionInfo, RegionsInfo, RiskChange, ServiceCheckItem, State, SwitchResult, UsageSamples } from "./types";
+import type { Account, CheckProgress, CheckStep, ExitLog, RegionInfo, RegionsInfo, RiskChange, ServiceCheckItem, State, SwitchResult, UsageSamples } from "./types";
 
 /** 页签：账号 / 用量 / 会话 / 环境 / 设置，和网页面板一样；“账号资料与邮箱”是标题栏右边的按钮，打开后占整页 */
 type Tab = "accounts" | "usage" | "sessions" | "env" | "settings";
@@ -1178,6 +1178,81 @@ function acctIncident(a: Account): AcctCell {
 const EXIT_HOST: Record<string, string> = { "claude.ai": "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录" };
 const EXIT_COLS = ["哪一处看到的", "运营商", "测到的时间"];
 
+const EXIT_TOPO_MAX = 6;
+const EXIT_TOPO_PITCH = 50;
+const EXIT_TOPO_NODE = 42;
+
+/** 连线图的排法（和网页面板的 exitTopoLayout 一样）：本机 → 出口 IP → 三处服务，现在在走的线是实线，以前走过的是虚线 */
+function exitTopoLayout(xl: ExitLog) {
+  const ips = xl.rows.slice(0, EXIT_TOPO_MAX);
+  const seen = new Set(ips.flatMap((r) => r.hosts));
+  const hosts = Object.keys(EXIT_HOST)
+    .filter((h) => seen.has(h))
+    .concat([...seen].filter((h) => !(h in EXIT_HOST)));
+  const span = (k: number) => k * EXIT_TOPO_PITCH - (EXIT_TOPO_PITCH - EXIT_TOPO_NODE);
+  const H = span(Math.max(ips.length, hosts.length, 1));
+  const y = (k: number, i: number) => (H - span(k)) / 2 + i * EXIT_TOPO_PITCH + EXIT_TOPO_NODE / 2;
+  const curve = (x1: number, y1: number, x2: number, y2: number) => `M${x1} ${y1}C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}`;
+  const edges: { d: string; cls: string }[] = [];
+  const hostNow: Record<string, string> = {};
+  const nodes = ips.map((r, i) => {
+    const now = r.now_hosts.length > 0;
+    const split = now && xl.split && !r.now_hosts.includes("claude.ai");
+    const cls = now ? (split ? "now split" : "now") : "";
+    edges.push({ d: curve(18, H / 2, 27, y(ips.length, i)), cls });
+    r.hosts.forEach((h) => {
+      const on = r.now_hosts.includes(h);
+      if (on) hostNow[h] = cls;
+      edges.push({ d: curve(69, y(ips.length, i), 78, y(hosts.length, hosts.indexOf(h))), cls: on ? cls : "" });
+    });
+    return { r, top: y(ips.length, i) - EXIT_TOPO_NODE / 2, cls };
+  });
+  edges.sort((a, b) => (a.cls ? 1 : 0) - (b.cls ? 1 : 0)); // 现在在走的线画在上面
+  return { H, nodes, edges, hosts: hosts.map((h, i) => ({ h, top: y(hosts.length, i) - EXIT_TOPO_NODE / 2, cls: hostNow[h] || "" })) };
+}
+
+/** 出口记录卡里的连线图。本机到出口中间经过什么（代理、路由）测不到，不画 */
+function ExitTopo({ xl }: { xl: ExitLog }) {
+  if (!xl.rows.length) return null;
+  const t = exitTopoLayout(xl);
+  const cur = t.nodes
+    .filter((n) => n.cls)
+    .map((n) => `${n.r.ip} 走${n.r.now_hosts.map((h) => EXIT_HOST[h] || h).join("、")}`)
+    .join("；");
+  const tn = (col: string, cls: string) => `tn ${col}${cls ? ` ${cls}` : ""}`;
+  return (
+    <div className="exit-topo" style={{ height: t.H }} role="img" aria-label={`出口连线图：${cur || "现在的出口还没测到"}`}>
+      <svg viewBox={`0 0 100 ${t.H}`} preserveAspectRatio="none" aria-hidden="true">
+        {t.edges.map((e, i) => (
+          <path d={e.d} className={e.cls || undefined} key={i} />
+        ))}
+      </svg>
+      <div className={tn("c0", t.nodes.some((n) => n.cls) ? "now" : "")} style={{ top: t.H / 2 - EXIT_TOPO_NODE / 2 }} title="本机">
+        <b>本机</b>
+        <span className="sub">这台电脑</span>
+      </div>
+      {t.nodes.map((n) => {
+        const sub = [n.r.loc ? regionZh(n.r.loc) : "", n.r.org, n.cls ? "" : "以前用过"].filter(Boolean).join(" · ");
+        return (
+          <div className={tn("c1", n.cls)} style={{ top: n.top }} title={n.r.ip} key={n.r.ip}>
+            <b>
+              {!!n.r.loc && <Flag cc={n.r.loc} />}
+              {n.r.ip}
+            </b>
+            {sub ? <span className="sub">{sub}</span> : null}
+          </div>
+        );
+      })}
+      {t.hosts.map((n) => (
+        <div className={tn("c2", n.cls)} style={{ top: n.top }} title={EXIT_HOST[n.h] || n.h} key={n.h}>
+          <b>{EXIT_HOST[n.h] || n.h}</b>
+          <span className="sub">{n.h}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** “出口记录”卡（state.exit_log）：这台电脑测到过的出口按 IP 去重，一个 IP 一行——哪几处看到过（网页版 claude.ai、
  *  Claude Code 的 API、续登录的地址，代理按域名分流时三处可能不一样）、运营商和 IP 类型、第一次和最近一次测到、当时在用的号 */
 function ExitLogCard({ state }: { state: State }) {
@@ -1203,6 +1278,7 @@ function ExitLogCard({ state }: { state: State }) {
           )}
           {xl.split && <span className="chip st-warn">几处出口不一样</span>}
         </h3>
+        <ExitTopo xl={xl} />
         {!!xl.rows.length && (
           <div className="acct-grid">
             <div className="ag-h">出口 IP</div>
@@ -1249,6 +1325,9 @@ function ExitLogCard({ state }: { state: State }) {
         <p className="hint">
           {xl.split ? "现在网页版、API、续登录看到的出口 IP 不一样，多半是代理按域名分流了：Anthropic 在这几处看到的是不同的出口。" : ""}
           {note}
+          {xl.rows.length
+            ? `图里实线是现在在走的，虚线是以前走过的${xl.rows.length > EXIT_TOPO_MAX ? `，只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}；本机到出口中间经过什么（代理、路由）测不到，不画。`
+            : ""}
           同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam
           每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。
         </p>

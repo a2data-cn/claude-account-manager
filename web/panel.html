@@ -631,6 +631,22 @@ details.src[open] summary::before { content: "▾"; }
 .score-rules li b { font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; }
 .score-rules li span { color: var(--muted); overflow-wrap: anywhere; }
 .score-rules .hint { margin: 8px 0 0; font-size: 12px; line-height: 1.55; }
+/* 出口记录卡里的连线图：本机 → 出口 IP → 三处服务。三列用百分比定位，连线是铺满的 svg（横向跟着拉伸，线宽不变） */
+.exit-topo { position: relative; margin: 2px 0 16px; font-size: 12px; }
+.exit-topo svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.exit-topo path { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .5; vector-effect: non-scaling-stroke; }
+.exit-topo path.now { stroke: var(--live); stroke-width: 2; stroke-dasharray: none; opacity: 1; }
+.exit-topo path.split { stroke: var(--warn); }
+.exit-topo .tn { position: absolute; height: 42px; box-sizing: border-box; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); display: flex; flex-direction: column; justify-content: center; min-width: 0; line-height: 1.35; }
+.exit-topo .tn b, .exit-topo .tn .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.exit-topo .tn b { font-weight: 650; }
+.exit-topo .tn .sub { color: var(--muted); }
+.exit-topo .tn.now { border-color: var(--live); }
+.exit-topo .tn.split { border-color: var(--warn); }
+.exit-topo .tn.c0 { left: 0; width: 18%; }
+.exit-topo .tn.c1 { left: 27%; width: 42%; }
+.exit-topo .tn.c2 { left: 78%; width: 22%; }
+.exit-topo .flag { font-size: 12px; margin-right: 3px; }
 /* 各账号卡：一个号一行，三列（登录、最近几天用过的地区、最近出的事）；窄屏一个号一块，每格前面带列名 */
 .acct-grid { display: grid; grid-template-columns: minmax(120px, max-content) repeat(3, minmax(0, 1fr)); font-size: 13px; line-height: 1.45; }
 .acct-grid > div { padding: 10px 14px 10px 0; border-top: 1px solid var(--line); min-width: 0; }
@@ -3139,6 +3155,43 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // Claude Code 的 API、续登录的地址，代理按域名分流时三处可能不一样）、运营商和 IP 类型、第一次和最近一次测到、当时在用的号。
   // 都是后台每次环境检测时记的，这里不联网
   const EXIT_HOST = { "claude.ai": "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录" };
+  // 连线图：本机 → 出口 IP → 三处服务。现在在走的线是实线，以前走过的是虚线；分流时没带网页版的那个出口标成提醒色。
+  // 只画最近几个 IP（EXIT_TOPO_MAX），本机到出口中间经过什么（代理、路由）测不到，不画
+  const EXIT_TOPO_MAX = 6, EXIT_TOPO_PITCH = 50, EXIT_TOPO_NODE = 42;
+  function exitTopoLayout(xl) {
+    const ips = (xl.rows || []).slice(0, EXIT_TOPO_MAX);
+    const seen = new Set(ips.flatMap((r) => r.hosts || []));
+    const hosts = Object.keys(EXIT_HOST).filter((h) => seen.has(h)).concat([...seen].filter((h) => !(h in EXIT_HOST)));
+    const span = (k) => k * EXIT_TOPO_PITCH - (EXIT_TOPO_PITCH - EXIT_TOPO_NODE);
+    const H = span(Math.max(ips.length, hosts.length, 1));
+    const y = (k, i) => (H - span(k)) / 2 + i * EXIT_TOPO_PITCH + EXIT_TOPO_NODE / 2;
+    const curve = (x1, y1, x2, y2) => `M${x1} ${y1}C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}`;
+    const edges = [], hostNow = {};
+    const nodes = ips.map((r, i) => {
+      const now = (r.now_hosts || []).length > 0, split = now && !!xl.split && !r.now_hosts.includes("claude.ai");
+      const cls = now ? (split ? "now split" : "now") : "";
+      edges.push({ d: curve(18, H / 2, 27, y(ips.length, i)), cls });
+      (r.hosts || []).forEach((h) => {
+        const on = (r.now_hosts || []).includes(h);
+        if (on) hostNow[h] = split ? "now split" : "now";
+        edges.push({ d: curve(69, y(ips.length, i), 78, y(hosts.length, hosts.indexOf(h))), cls: on ? cls : "" });
+      });
+      return { r, top: y(ips.length, i) - EXIT_TOPO_NODE / 2, cls };
+    });
+    edges.sort((a, b) => (a.cls ? 1 : 0) - (b.cls ? 1 : 0));  // 现在在走的线画在上面
+    return { H, nodes, edges, hosts: hosts.map((h, i) => ({ h, top: y(hosts.length, i) - EXIT_TOPO_NODE / 2, cls: hostNow[h] || "" })) };
+  }
+  function exitTopo(xl) {
+    if (!(xl.rows || []).length) return "";
+    const t = exitTopoLayout(xl);
+    const node = (col, n, title, sub) => `<div class="tn ${col}${n.cls ? " " + n.cls : ""}" style="top:${n.top}px" title="${esc(title)}"><b>${n.html || esc(title)}</b>${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</div>`;
+    const cur = t.nodes.filter((n) => n.cls).map((n) => `${n.r.ip} 走${(n.r.now_hosts || []).map((h) => EXIT_HOST[h] || h).join("、")}`).join("；");
+    return `<div class="exit-topo" style="height:${t.H}px" role="img" aria-label="${esc(`出口连线图：${cur || "现在的出口还没测到"}`)}">
+      <svg viewBox="0 0 100 ${t.H}" preserveAspectRatio="none" aria-hidden="true">${t.edges.map((e) => `<path d="${e.d}"${e.cls ? ` class="${e.cls}"` : ""}/>`).join("")}</svg>
+      ${node("c0", { top: t.H / 2 - EXIT_TOPO_NODE / 2, cls: t.nodes.some((n) => n.cls) ? "now" : "" }, "本机", "这台电脑")}
+      ${t.nodes.map((n) => node("c1", { ...n, html: `${n.r.loc ? flag(n.r.loc) : ""}${esc(n.r.ip)}` }, n.r.ip, [n.r.loc ? regionZh(n.r.loc) : "", n.r.org, n.cls ? "" : "以前用过"].filter(Boolean).join(" · "))).join("")}
+      ${t.hosts.map((n) => node("c2", n, EXIT_HOST[n.h] || n.h, n.h)).join("")}</div>`;
+  }
   function exitLogCard(st) {
     const xl = st.exit_log;
     if (!xl) return "";  // 旧版后台不记
@@ -3163,8 +3216,9 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       : `从 ${esc(fmtTime(xl.since))} 开始记录${more > 0 ? `，这里列最近 ${(xl.rows || []).length} 个，更早的 ${more} 个在“导出诊断”里` : ""}。`;
     const split = xl.split ? "现在网页版、API、续登录看到的出口 IP 不一样，多半是代理按域名分流了：Anthropic 在这几处看到的是不同的出口。" : "";
     return `<div class="cards one"><div class="panel ecard c-exits"><h3><span class="eico"><svg><use href="#i-pin"/></svg></span>出口记录 ${chips}</h3>
+      ${exitTopo(xl)}
       ${rows ? `<div class="acct-grid"><div class="ag-h">出口 IP</div><div class="ag-h">哪一处看到的</div><div class="ag-h">运营商</div><div class="ag-h">测到的时间</div>${rows}</div>` : ""}
-      <p class="hint">${split}${note}同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam 每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。</p></div></div>`;
+      <p class="hint">${split}${note}${rows ? `图里实线是现在在走的，虚线是以前走过的${(xl.rows || []).length > EXIT_TOPO_MAX ? `，只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}；本机到出口中间经过什么（代理、路由）测不到，不画。` : ""}同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam 每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。</p></div></div>`;
   }
 
   function envCard(st) {

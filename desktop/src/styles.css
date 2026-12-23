@@ -618,6 +618,22 @@ details.src[open] summary::before { content: "▾"; }
 .score-rules li b { font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; }
 .score-rules li span { color: var(--muted); overflow-wrap: anywhere; }
 .score-rules .hint { margin: 8px 0 0; font-size: 12px; line-height: 1.55; }
+/* 出口记录卡里的连线图：本机 → 出口 IP → 三处服务。三列用百分比定位，连线是铺满的 svg（横向跟着拉伸，线宽不变） */
+.exit-topo { position: relative; margin: 2px 0 16px; font-size: 12px; }
+.exit-topo svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.exit-topo path { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .5; vector-effect: non-scaling-stroke; }
+.exit-topo path.now { stroke: var(--live); stroke-width: 2; stroke-dasharray: none; opacity: 1; }
+.exit-topo path.split { stroke: var(--warn); }
+.exit-topo .tn { position: absolute; height: 42px; box-sizing: border-box; padding: 4px 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); display: flex; flex-direction: column; justify-content: center; min-width: 0; line-height: 1.35; }
+.exit-topo .tn b, .exit-topo .tn .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.exit-topo .tn b { font-weight: 650; }
+.exit-topo .tn .sub { color: var(--muted); }
+.exit-topo .tn.now { border-color: var(--live); }
+.exit-topo .tn.split { border-color: var(--warn); }
+.exit-topo .tn.c0 { left: 0; width: 18%; }
+.exit-topo .tn.c1 { left: 27%; width: 42%; }
+.exit-topo .tn.c2 { left: 78%; width: 22%; }
+.exit-topo .flag { font-size: 12px; margin-right: 3px; }
 /* 各账号卡：一个号一行，三列（登录、最近几天用过的地区、最近出的事）；窄屏一个号一块，每格前面带列名 */
 .acct-grid { display: grid; grid-template-columns: minmax(120px, max-content) repeat(3, minmax(0, 1fr)); font-size: 13px; line-height: 1.45; }
 .acct-grid > div { padding: 10px 14px 10px 0; border-top: 1px solid var(--line); min-width: 0; }
