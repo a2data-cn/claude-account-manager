@@ -630,7 +630,22 @@ details.src[open] summary::before { content: "▾"; }
 .exit-topo path.flow.dim { stroke: var(--ink); stroke-dasharray: 2 12; }
 /* 线段长短各浏览器算法不一样（有的按拉伸前算，有的按屏幕算），一个周期都是 14，流动方向和速度感不受影响 */
 @keyframes topo-flow { from { stroke-dashoffset: 14; } to { stroke-dashoffset: 0; } }
-@media (prefers-reduced-motion: reduce) { .exit-topo path.flow { animation: none; } }
+.exit-topo path.flow { animation-duration: var(--flow-dur, .9s); }
+.exit-topo path.bad { stroke: var(--hot); }
+.exit-topo path.ping { animation: topo-ping 1.4s ease-out 1; }
+@keyframes topo-ping { 0% { stroke-width: 2; } 30% { stroke-width: 5; opacity: .55; } 100% { stroke-width: 2; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .exit-topo path.flow, .exit-topo path.ping { animation: none; } }
+.exit-topo .tn.bad { border-color: var(--hot); }
+.exit-topo .tn .ms { position: absolute; top: 3px; right: 7px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; background: var(--surface); padding-left: 4px; }
+.exit-topo .tn.bad .ms { color: var(--hot); }
+.exit-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: -8px 0 14px; font-size: 12px; color: var(--muted); }
+.exit-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.exit-legend i { display: inline-block; width: 22px; height: 0; border-top: 2px solid var(--live); }
+.exit-legend i.past { border-top: 1.5px dashed var(--muted); opacity: .6; }
+.exit-legend i.unk { border-top: 2px dotted var(--muted); }
+.exit-legend i.flow { border-top: 2px dotted var(--live); }
+.exit-legend i.split { border-top-color: var(--warn); }
+.exit-legend i.bad { border-top-color: var(--hot); }
 .exit-heads { position: relative; height: 18px; margin: 0 0 4px; font-size: 12px; color: var(--muted); }
 .exit-heads span { position: absolute; top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .exit-live { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 12px; font-size: 13px; }

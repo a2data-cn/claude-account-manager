@@ -134,6 +134,12 @@ pub const EXIT_MOVES_KEEP: usize = 40;
 pub const EXIT_MOVES_SHOWN: usize = 8;
 /// 远程 MCP 服务器（连到别的地址的）最多记几个
 pub const MCP_REMOTE_KEEP: usize = 12;
+/// 最多看几个项目文件夹里的 .mcp.json
+pub const MCP_PROJECTS_SCAN: usize = 60;
+/// 出口检测时问的地址是哪一类：Anthropic 自己的、第三方中转、远程 MCP 服务器
+pub const PROBE_KINDS: &[&str] = &["anthropic", "relay", "mcp"];
+/// 问到了；有回答但不是 trace（不在 Cloudflare 后面，测不了）；没连上
+pub const PROBE_STATES: &[&str] = &["ok", "noinfo", "down"];
 /// 出口记录里网页版那一处的名字（API、续登录用各自的主机名）
 pub const EXIT_MAIN_HOST: &str = "claude.ai";
 /// 本机时钟与服务器相差超过这么多秒就提醒
@@ -1030,33 +1036,58 @@ fn detect_region_prog(cfg: &LookupConfig, prev: &Value, prog: &Progress) -> Opti
     if doms.is_empty() {
         prog.skip("domains", "没有别的地址要问");
     }
-    let dom_jobs: Vec<(String, TraceJob)> = doms
+    // 第三方中转、远程 MCP 服务器看到的出口：不是 Anthropic 的地址，“外部 IP 查询”关掉时不问。只发一个不带账号信息的请求
+    let extra: Vec<Value> = if off {
+        Vec::new()
+    } else {
+        probe_targets(&traffic_dest())
+            .into_iter()
+            .filter(|t| {
+                let h = s(t, "host").unwrap_or("");
+                h != EXIT_MAIN_HOST && !doms.iter().any(|d| d.0 == h)
+            })
+            .collect()
+    };
+    let dom_jobs: Vec<(Value, mpsc::Receiver<Value>)> = doms
         .into_iter()
         .map(|(h, u)| {
             let job = tracked(
                 prog,
                 "domains",
                 "没查到",
-                |v: &Option<(Option<String>, Option<String>)>| {
-                    v.as_ref().is_some_and(|x| x.1.is_some())
-                },
-                move || trace_only(&u),
+                |v: &Value| s(v, "loc").is_some(),
+                move || trace_probe(&u),
             );
-            (h, job)
+            (json!({"host": h, "kind": "anthropic", "name": null}), job)
         })
         .collect();
-    let domains = |end: Instant| -> Value {
-        let got: Vec<Value> = dom_jobs
-            .iter()
-            .filter_map(|(h, j)| match wait_job(j, end).flatten() {
-                Some((ip, Some(loc))) => Some(json!({"host": h, "ip": ip, "loc": loc})),
-                _ => None,
-            })
-            .collect();
-        json!(got)
+    let ext_jobs: Vec<(Value, mpsc::Receiver<Value>)> = extra
+        .into_iter()
+        .map(|t| {
+            let u = probe_url(s(&t, "host").unwrap_or(""));
+            (t, spawn_job(move || trace_probe(&u)))
+        })
+        .collect();
+    // 每一处问得怎么样（延迟、Cloudflare 入口机房，没连上的也留着）；没等到的算没连上。返回 (domains, probes)
+    let probes = |end: Instant| -> (Value, Value) {
+        let mut domains: Vec<Value> = Vec::new();
+        let mut all: Vec<Value> = Vec::new();
+        for (t, j) in dom_jobs.iter().chain(ext_jobs.iter()) {
+            let mut r = wait_job(j, end).unwrap_or_else(|| trace_result(0, "", None));
+            if s(t, "kind") == Some("anthropic") && s(&r, "loc").is_some() {
+                domains.push(json!({"host": t["host"], "ip": r["ip"], "loc": r["loc"]}));
+            }
+            for k in ["host", "kind", "name"] {
+                r[k] = t[k].clone();
+            }
+            all.push(r);
+        }
+        (json!(domains), json!(all))
     };
     if off {
-        out["domains"] = domains(Instant::now() + meta_budget());
+        let (d, p) = probes(Instant::now() + meta_budget());
+        out["domains"] = d;
+        out["probes"] = p;
         prog.expire(&["domains"]);
         return Some(out);
     }
@@ -1116,7 +1147,9 @@ fn detect_region_prog(cfg: &LookupConfig, prev: &Value, prog: &Progress) -> Opti
     let v6 = wait_job(&j6, end).flatten();
     let meta = jm.and_then(|j| wait_job(&j, end)).flatten();
     let rdap = jr.and_then(|j| wait_job(&j, end)).flatten();
-    out["domains"] = domains(end);
+    let (d, p) = probes(end);
+    out["domains"] = d;
+    out["probes"] = p;
     prog.expire(&["domains", "isp", "stack"]);
     if reuse {
         for k in META_FIELDS {
@@ -1317,7 +1350,82 @@ pub fn fetch_ip_registration(ip: &str, timeout: Duration) -> Option<String> {
 }
 
 /// 只用某一个协议（IPv4 或 IPv6 的 IP 直连）访问 Cloudflare trace，返回 (ip, loc) 或 None（该协议不可用）。
-type TraceJob = mpsc::Receiver<Option<(Option<String>, Option<String>)>>;
+/// 主机名是不是本机或内网的（localhost、.local 这类、不带点的名字、内网 IP）：这种地址不从出口出去，不测。
+/// 与 cam.py 的 is_local_host 一致。
+pub fn is_local_host(host: &str) -> bool {
+    let h = host.trim().to_lowercase();
+    h.is_empty()
+        || h == "localhost"
+        || [".local", ".localhost", ".internal", ".lan"]
+            .iter()
+            .any(|e| h.ends_with(e))
+        || (!h.contains('.') && !h.contains(':'))
+        || is_private_ip(&h)
+}
+
+/// 出口检测时另外要问的地址 [{host, kind, name}]：第三方中转在前，然后是远程 MCP 服务器（同一台主机只问一次，
+/// 名字用排在前面的那个）。本机、内网的地址不问。dest 是 traffic_dest() 的结果。与 cam.py 的 probe_targets 一致。
+pub fn probe_targets(dest: &Value) -> Vec<Value> {
+    let mut items: Vec<(&str, Option<&str>, Option<&str>)> =
+        vec![("relay", None, s(dest, "relay"))];
+    for m in dest
+        .get("mcp")
+        .and_then(|m| m.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|m| m.is_object())
+    {
+        items.push(("mcp", s(m, "name"), s(m, "host")));
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for (kind, name, host) in items {
+        let Some(host) = host.filter(|h| !h.is_empty() && !is_local_host(h)) else {
+            continue;
+        };
+        if !out.iter().any(|o| s(o, "host") == Some(host)) {
+            out.push(json!({"host": host, "kind": kind, "name": name.filter(|n| !n.is_empty())}));
+        }
+    }
+    out
+}
+
+/// 一次 /cdn-cgi/trace 的回答读成 {state, ip, loc, colo, ms}：ok 问到了出口 IP；noinfo 有回答但不是 trace
+/// （这个地址不在 Cloudflare 后面，测不了）；down 没连上（status 是 0）。与 cam.py 的 trace_result 一致。
+pub fn trace_result(status: u16, text: &str, ms: Option<u64>) -> Value {
+    let blank =
+        |state: &str| json!({"state": state, "ip": null, "loc": null, "colo": null, "ms": null});
+    if status == 0 {
+        return blank("down");
+    }
+    // 同一个名字出现几次用最后一次的（和 cam.py 里读成字典一样）
+    let get = |k: &str| {
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .rfind(|(key, _)| *key == k)
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let Some(ip) = get("ip").filter(|_| status == 200) else {
+        return blank("noinfo");
+    };
+    json!({"state": "ok", "ip": ip, "loc": get("loc").map(|l| l.to_uppercase()), "colo": get("colo"), "ms": ms})
+}
+
+/// 问一个地址的 /cdn-cgi/trace，带上花了多少毫秒。返回 trace_result 的那一份。
+pub fn trace_probe(url: &str) -> Value {
+    let t0 = Instant::now();
+    let (st, txt) = http_text(url, 4);
+    trace_result(st, &txt, Some(t0.elapsed().as_millis() as u64))
+}
+
+/// 第三方中转、远程 MCP 服务器的 trace 地址：只知道主机名，按 https 问。
+fn probe_url(host: &str) -> String {
+    if host.contains(':') {
+        format!("https://[{}]/cdn-cgi/trace", host)
+    } else {
+        format!("https://{}/cdn-cgi/trace", host)
+    }
+}
 
 /// 除了 claude.ai，还要问出口地区的 Anthropic 地址 [(主机, trace 地址)]：Claude Code 用的 API、续登录的地址。
 /// 代理可能按域名分流，Anthropic 在这几处看到的出口不一定一样。和 claude.ai（或彼此）是同一个地址的不重复问。
@@ -3474,6 +3582,16 @@ fn exit_sightings(reg: &Value) -> Vec<(String, String, Option<String>)> {
     {
         seen.push((text(d.get("host")), text(d.get("ip")), text(d.get("loc"))));
     }
+    // 测到了的第三方中转、远程 MCP 服务器（reg["probes"] 里 kind 是 relay / mcp 的）
+    for p in reg
+        .get("probes")
+        .and_then(|p| p.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|p| matches!(s(p, "kind"), Some("relay") | Some("mcp")))
+    {
+        seen.push((text(p.get("host")), text(p.get("ip")), text(p.get("loc"))));
+    }
     let mut out: Vec<(String, String, Option<String>)> = Vec::new();
     for (host, ip, loc) in seen {
         if let (Some(host), Some(ip)) = (host, ip) {
@@ -3661,10 +3779,31 @@ fn traffic_dest() -> Value {
         }
     }
     let mcp = match read_json(&crate::claude::claude_json_file()) {
-        Ok(d) => mcp_remote_hosts(&d.unwrap_or(Value::Null)),
+        Ok(d) => mcp_remote_hosts(&with_project_mcp(d.unwrap_or(Value::Null))),
         Err(_) => Vec::new(),
     };
     json!({"relay": base.as_deref().and_then(relay_host), "mcp": mcp})
+}
+
+/// ~/.claude.json 的内容，加上它记着的各个项目文件夹里 .mcp.json 配的 MCP 服务器（当成那个项目自己的）。
+/// 最多看 MCP_PROJECTS_SCAN 个项目；读不了、坏掉的跳过。只读。与 cam.py 的 with_project_mcp 一致。
+fn with_project_mcp(mut d: Value) -> Value {
+    let paths: Vec<String> = d
+        .get("projects")
+        .and_then(|p| p.as_object())
+        .map(|p| p.keys().take(MCP_PROJECTS_SCAN).cloned().collect())
+        .unwrap_or_default();
+    for path in paths {
+        let f = std::path::Path::new(&path).join(".mcp.json");
+        if !f.is_file() {
+            continue;
+        }
+        let Ok(Some(j)) = read_json(&f) else { continue };
+        if let Some(servers) = j.get("mcpServers").filter(|m| m.is_object()) {
+            d["projects"][f.to_string_lossy().as_ref()] = json!({"mcpServers": servers});
+        }
+    }
+    d
 }
 
 /// 界面上的“出口记录”：这台电脑测到过的出口按 IP 去重，一个 IP 一行，最近测到的在前。
@@ -3824,10 +3963,44 @@ pub fn exit_log_view(data: &Value, limit: usize, now: chrono::DateTime<chrono::U
         .filter(|m| text(m, "name").is_some() && text(m, "host").is_some())
         .map(|m| json!({"name": text(m, "name"), "host": text(m, "host")}))
         .collect();
+    let mut links: Vec<Value> = Vec::new();
+    if s(reg, "checked_at").is_some() {
+        let link = |p: &Value, host: &str, kind: &str, state: &str| {
+            json!({"host": host, "kind": kind, "name": text(p, "name"), "state": state, "ip": text(p, "ip"), "loc": text(p, "loc"),
+                   "colo": text(p, "colo"), "ms": p.get("ms").and_then(|v| v.as_u64())})
+        };
+        let state = if text(reg, "ip").is_some() {
+            "ok"
+        } else {
+            "down"
+        };
+        let mut main = link(reg, EXIT_MAIN_HOST, "anthropic", state);
+        main["name"] = Value::Null;
+        links.push(main);
+        for p in reg
+            .get("probes")
+            .and_then(|p| p.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let (Some(host), Some(kind), Some(state)) =
+                (text(p, "host"), s(p, "kind"), s(p, "state"))
+            else {
+                continue;
+            };
+            if PROBE_KINDS.contains(&kind)
+                && PROBE_STATES.contains(&state)
+                && !links.iter().any(|x| s(x, "host") == Some(host.as_str()))
+            {
+                links.push(link(p, &host, kind, state));
+            }
+        }
+    }
     json!({
         "moves": moves,
         "via": {"proxy": texts(env.get("proxy")), "tunnel": tunnel},
         "dest": {"relay": text(dest, "relay"), "mcp": mcp},
+        "links": links,
         "since": since.map(|x| x.1),
         "total": total,
         "rows": rows,
@@ -4141,6 +4314,7 @@ fn check_region_with(store: &Store, max_age: i64, note: bool, prog: &Progress) -
             reg[*k] = r.get(*k).cloned().unwrap_or(Value::Null);
         }
         reg["domains"] = r.get("domains").cloned().unwrap_or_else(|| json!([]));
+        reg["probes"] = r.get("probes").cloned().unwrap_or_else(|| json!([]));
         // 中间失败过一次也和最后一次知道的出口比，出口变化不漏报（与 cam.py 一致）
         let last = s(&old, "loc")
             .or_else(|| s(&old, "last_loc"))
@@ -7439,6 +7613,12 @@ pub fn privacy_sources(cfg: &LookupConfig) -> Vec<Value> {
     out.push(src(
         "cp.cloudflare.com（http）",
         "看没加密的网页有没有被中途改动：只取一个空白页，不带任何本机信息",
+        "third",
+        false,
+    ));
+    out.push(src(
+        "第三方中转、远程 MCP 服务器的 /cdn-cgi/trace",
+        "设了中转、配了远程 MCP 才问：它们看到的出口 IP。不带账号信息，也不带配置里的密钥",
         "third",
         false,
     ));

@@ -22,6 +22,8 @@
 | 自动 `auto`（默认） | 上面两个，加 `www.cloudflare.com/cdn-cgi/trace`（claude.ai 两秒内没回音或连不上时才问）、`cp.cloudflare.com/generate_204`（明文的 http，看没加密的网页有没有被中途改动，只取一个空白页）、`api.ipapi.is` → `ipinfo.io` → `speed.cloudflare.com`（按顺序，第一个查到的为准）、`rdap.org`、`1.1.1.1` 和 Cloudflare IPv6 | 都可以商用。ipapi.is 免费注册 key 每天 1000 次、带机房 / VPN / Tor 标记（官方写明可商用）；不配 key 每天 30 次、不带标记。ipinfo.io 免费版可商用但要求注明来源，界面上会写"数据：ipinfo.io" |
 | 加上 ip-api `ip-api` | 自动的那些，并优先用 `ip-api.com` | ip-api.com 免费接口**仅限非商业用途**、只有 http，个人自用才选 |
 
+设了第三方中转（`ANTHROPIC_BASE_URL`）或配了远程 MCP 服务器时，“自动”和“加上 ip-api”两档还会问这些地址的 `/cdn-cgi/trace`，看它们看到的出口 IP：只发一个不带账号信息的请求，不带配置里的密钥；本机、内网的地址不问；选“关闭”时不问。
+
 出口 IP 没变时，运营商这些信息一天只查一次，第三方请求很少。这些第三方查询同时进行，合起来最多等 8 秒：到点还没答的那几项这次空着，不拖着出口地区和评分。
 
 ```bash

@@ -1,5 +1,5 @@
 {
-  "_说明": "出口记录（这台电脑测到过的出口，不分账号）。cases 是 note_exits：从 log 开始，按 calls 依次记（reg 当时的出口检测结果：ip / loc 是 claude.ai 看到的，domains 是 API、续登录各自看到的；acc 当时在用的 Claude Code 账号，at 记的时间），expect 是记完以后的整份 exit_log。同一处（host）、同一个 IP 只留一条，再测到就挪到最前面、次数加一；org / city / ip_type 只查了 claude.ai 看到的那个 IP，别处的 IP 和它一样才带上。写了 expect_len 的那条只比条数、最前面那条的 IP（expect_first）和被挤掉的 IP（expect_gone）。views 是 exit_log_view：data 是整份数据，now 是当时的时间，limit 列几行，expect 是界面拿到的那一份（按 IP 去重，一个 IP 一行）。每条 case 另有 expect_moves：记完以后的 exit_moves（哪一处的出口从哪个 IP 换到了哪个，新的在前；case 里写了 moves 的从它开始）。hosts 是 url_host（地址里的主机名），relays 是 relay_host（ANTHROPIC_BASE_URL 指到的第三方主机，官方的、看不出来的是 null），mcps 是 mcp_remote_hosts（~/.claude.json 里连到别的地址的 MCP 服务器）。Python 与 Rust 两边按同一份数据跑。",
+  "_说明": "出口记录（这台电脑测到过的出口，不分账号）。cases 是 note_exits：从 log 开始，按 calls 依次记（reg 当时的出口检测结果：ip / loc 是 claude.ai 看到的，domains 是 API、续登录各自看到的；acc 当时在用的 Claude Code 账号，at 记的时间），expect 是记完以后的整份 exit_log。同一处（host）、同一个 IP 只留一条，再测到就挪到最前面、次数加一；org / city / ip_type 只查了 claude.ai 看到的那个 IP，别处的 IP 和它一样才带上。写了 expect_len 的那条只比条数、最前面那条的 IP（expect_first）和被挤掉的 IP（expect_gone）。views 是 exit_log_view：data 是整份数据，now 是当时的时间，limit 列几行，expect 是界面拿到的那一份（按 IP 去重，一个 IP 一行）。每条 case 另有 expect_moves：记完以后的 exit_moves（哪一处的出口从哪个 IP 换到了哪个，新的在前；case 里写了 moves 的从它开始）。hosts 是 url_host（地址里的主机名），relays 是 relay_host（ANTHROPIC_BASE_URL 指到的第三方主机，官方的、看不出来的是 null），mcps 是 mcp_remote_hosts（~/.claude.json 里连到别的地址的 MCP 服务器）。reg 里的 probes 是那次检测每一处问得怎么样（kind 是 relay / mcp、拿到 IP 的也记成出口）；local_hosts 是 is_local_host（本机、内网的地址不测），targets 是 probe_targets（另外要问的地址），traces 是 trace_result（一次 /cdn-cgi/trace 的回答读成什么）。Python 与 Rust 两边按同一份数据跑。",
   "keep": 90,
   "shown": 12,
   "accounts_keep": 8,
@@ -271,6 +271,266 @@
           "host": "h11.example.com"
         }
       ]
+    }
+  ],
+  "probe_kinds": [
+    "anthropic",
+    "relay",
+    "mcp"
+  ],
+  "probe_states": [
+    "ok",
+    "noinfo",
+    "down"
+  ],
+  "local_hosts": [
+    {
+      "host": "localhost",
+      "local": true
+    },
+    {
+      "host": "LOCALHOST",
+      "local": true
+    },
+    {
+      "host": "router",
+      "local": true
+    },
+    {
+      "host": "nas.local",
+      "local": true
+    },
+    {
+      "host": "a.localhost",
+      "local": true
+    },
+    {
+      "host": "svc.internal",
+      "local": true
+    },
+    {
+      "host": "box.lan",
+      "local": true
+    },
+    {
+      "host": "127.0.0.1",
+      "local": true
+    },
+    {
+      "host": "10.1.2.3",
+      "local": true
+    },
+    {
+      "host": "192.168.1.9",
+      "local": true
+    },
+    {
+      "host": "172.16.0.1",
+      "local": true
+    },
+    {
+      "host": "::1",
+      "local": true
+    },
+    {
+      "host": "fe80::1",
+      "local": true
+    },
+    {
+      "host": "",
+      "local": true
+    },
+    {
+      "host": "8.8.8.8",
+      "local": false
+    },
+    {
+      "host": "relay.example.com",
+      "local": false
+    },
+    {
+      "host": "2606:4700::1111",
+      "local": false
+    },
+    {
+      "host": "local.example.com",
+      "local": false
+    }
+  ],
+  "targets": [
+    {
+      "name": "中转在前，然后是 MCP；同一台主机只问一次；本机、内网的不问；没名字的 name 是 null",
+      "dest": {
+        "relay": "relay.example.com",
+        "mcp": [
+          {
+            "name": "a",
+            "host": "mcp.example.com"
+          },
+          {
+            "name": "b",
+            "host": "mcp.example.com"
+          },
+          {
+            "name": "c",
+            "host": "localhost"
+          },
+          {
+            "name": "d",
+            "host": "10.0.0.2"
+          },
+          {
+            "name": "",
+            "host": "other.example.com"
+          },
+          {
+            "name": "e",
+            "host": "relay.example.com"
+          },
+          "x",
+          {
+            "name": "f"
+          },
+          {
+            "name": "g",
+            "host": 3
+          }
+        ]
+      },
+      "expect": [
+        {
+          "host": "relay.example.com",
+          "kind": "relay",
+          "name": null
+        },
+        {
+          "host": "mcp.example.com",
+          "kind": "mcp",
+          "name": "a"
+        },
+        {
+          "host": "other.example.com",
+          "kind": "mcp",
+          "name": null
+        }
+      ]
+    },
+    {
+      "name": "中转在本机：不问",
+      "dest": {
+        "relay": "127.0.0.1",
+        "mcp": []
+      },
+      "expect": []
+    },
+    {
+      "name": "没有",
+      "dest": {
+        "relay": null,
+        "mcp": []
+      },
+      "expect": []
+    },
+    {
+      "name": "坏的",
+      "dest": [
+        "x"
+      ],
+      "expect": []
+    },
+    {
+      "name": "mcp 不是列表",
+      "dest": {
+        "relay": "r.example.com",
+        "mcp": "x"
+      },
+      "expect": [
+        {
+          "host": "r.example.com",
+          "kind": "relay",
+          "name": null
+        }
+      ]
+    }
+  ],
+  "traces": [
+    {
+      "name": "问到了",
+      "status": 200,
+      "text": "fl=1\nh=x\nip=1.2.3.4\nts=1.5\ncolo=NRT\nloc=jp\nwarp=off\n",
+      "ms": 123,
+      "expect": {
+        "state": "ok",
+        "ip": "1.2.3.4",
+        "loc": "JP",
+        "colo": "NRT",
+        "ms": 123
+      }
+    },
+    {
+      "name": "没有 loc、colo 也算问到",
+      "status": 200,
+      "text": "ip= 2001:db8::1 \n",
+      "ms": 5,
+      "expect": {
+        "state": "ok",
+        "ip": "2001:db8::1",
+        "loc": null,
+        "colo": null,
+        "ms": 5
+      }
+    },
+    {
+      "name": "回的是网页：测不了",
+      "status": 200,
+      "text": "<html><a href=\"x?ip=1\">loc=</a></html>",
+      "ms": 40,
+      "expect": {
+        "state": "noinfo",
+        "ip": null,
+        "loc": null,
+        "colo": null,
+        "ms": null
+      }
+    },
+    {
+      "name": "404：测不了",
+      "status": 404,
+      "text": "ip=1.2.3.4\nloc=US\n",
+      "ms": 40,
+      "expect": {
+        "state": "noinfo",
+        "ip": null,
+        "loc": null,
+        "colo": null,
+        "ms": null
+      }
+    },
+    {
+      "name": "ip 是空的：测不了",
+      "status": 200,
+      "text": "ip=\nloc=US\n",
+      "ms": 40,
+      "expect": {
+        "state": "noinfo",
+        "ip": null,
+        "loc": null,
+        "colo": null,
+        "ms": null
+      }
+    },
+    {
+      "name": "没连上",
+      "status": 0,
+      "text": "网络错误",
+      "ms": 4000,
+      "expect": {
+        "state": "down",
+        "ip": null,
+        "loc": null,
+        "colo": null,
+        "ms": null
+      }
     }
   ],
   "cases": [
@@ -831,6 +1091,180 @@
           "from_loc": "US",
           "to_ip": "1.1.1.1",
           "to_loc": "SG"
+        }
+      ]
+    },
+    {
+      "name": "中转、远程 MCP 测到了出口也各记一条；Anthropic 那几处在 probes 里的不重复记；没测到的、坏的不记；出口换了记变化",
+      "log": [],
+      "calls": [
+        {
+          "reg": {
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "domains": [
+              {
+                "host": "api.anthropic.com",
+                "ip": "1.1.1.1",
+                "loc": "SG"
+              }
+            ],
+            "probes": [
+              {
+                "host": "api.anthropic.com",
+                "kind": "anthropic",
+                "name": null,
+                "state": "ok",
+                "ip": "7.7.7.7",
+                "loc": "US",
+                "colo": "LAX",
+                "ms": 80
+              },
+              {
+                "host": "relay.example.com",
+                "kind": "relay",
+                "name": null,
+                "state": "ok",
+                "ip": "1.1.1.1",
+                "loc": "SG",
+                "colo": "SIN",
+                "ms": 120
+              },
+              {
+                "host": "mcp.example.com",
+                "kind": "mcp",
+                "name": "docs",
+                "state": "ok",
+                "ip": "4.4.4.4",
+                "loc": "JP",
+                "colo": "NRT",
+                "ms": 60
+              },
+              {
+                "host": "plain.example.com",
+                "kind": "mcp",
+                "name": "x",
+                "state": "noinfo",
+                "ip": null,
+                "loc": null,
+                "colo": null,
+                "ms": null
+              },
+              "bad",
+              {
+                "kind": "mcp",
+                "ip": "5.5.5.5"
+              }
+            ]
+          },
+          "acc": "a",
+          "at": "2026-12-20T01:00:00+00:00"
+        },
+        {
+          "reg": {
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "domains": [
+              {
+                "host": "api.anthropic.com",
+                "ip": "1.1.1.1",
+                "loc": "SG"
+              }
+            ],
+            "probes": [
+              {
+                "host": "relay.example.com",
+                "kind": "relay",
+                "name": null,
+                "state": "ok",
+                "ip": "6.6.6.6",
+                "loc": "US",
+                "colo": "SJC",
+                "ms": 200
+              }
+            ]
+          },
+          "acc": "a",
+          "at": "2026-12-20T02:00:00+00:00"
+        },
+        {
+          "reg": {
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "domains": [],
+            "probes": {
+              "a": 1
+            }
+          },
+          "acc": "a",
+          "at": "2026-12-20T03:00:00+00:00"
+        }
+      ],
+      "expect": [
+        {
+          "host": "claude.ai",
+          "ip": "1.1.1.1",
+          "at": "2026-12-20T03:00:00+00:00",
+          "first_at": "2026-12-20T01:00:00+00:00",
+          "times": 3,
+          "loc": "SG",
+          "accounts": [
+            "a"
+          ]
+        },
+        {
+          "host": "api.anthropic.com",
+          "ip": "1.1.1.1",
+          "at": "2026-12-20T02:00:00+00:00",
+          "first_at": "2026-12-20T01:00:00+00:00",
+          "times": 2,
+          "loc": "SG",
+          "accounts": [
+            "a"
+          ]
+        },
+        {
+          "host": "relay.example.com",
+          "ip": "6.6.6.6",
+          "at": "2026-12-20T02:00:00+00:00",
+          "first_at": "2026-12-20T02:00:00+00:00",
+          "times": 1,
+          "loc": "US",
+          "accounts": [
+            "a"
+          ]
+        },
+        {
+          "host": "relay.example.com",
+          "ip": "1.1.1.1",
+          "at": "2026-12-20T01:00:00+00:00",
+          "first_at": "2026-12-20T01:00:00+00:00",
+          "times": 1,
+          "loc": "SG",
+          "accounts": [
+            "a"
+          ]
+        },
+        {
+          "host": "mcp.example.com",
+          "ip": "4.4.4.4",
+          "at": "2026-12-20T01:00:00+00:00",
+          "first_at": "2026-12-20T01:00:00+00:00",
+          "times": 1,
+          "loc": "JP",
+          "accounts": [
+            "a"
+          ]
+        }
+      ],
+      "expect_moves": [
+        {
+          "host": "relay.example.com",
+          "at": "2026-12-20T02:00:00+00:00",
+          "from_ip": "1.1.1.1",
+          "to_ip": "6.6.6.6",
+          "from_loc": "SG",
+          "to_loc": "US"
         }
       ]
     },
@@ -1611,6 +2045,7 @@
           "relay": null,
           "mcp": []
         },
+        "links": [],
         "since": null,
         "total": 0,
         "rows": [],
@@ -1704,6 +2139,18 @@
           "relay": null,
           "mcp": []
         },
+        "links": [
+          {
+            "host": "claude.ai",
+            "kind": "anthropic",
+            "name": null,
+            "state": "ok",
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "colo": null,
+            "ms": null
+          }
+        ],
         "since": "2026-12-19T08:00:00+00:00",
         "total": 1,
         "rows": [
@@ -1818,6 +2265,18 @@
           "relay": null,
           "mcp": []
         },
+        "links": [
+          {
+            "host": "claude.ai",
+            "kind": "anthropic",
+            "name": null,
+            "state": "ok",
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "colo": null,
+            "ms": null
+          }
+        ],
         "since": "2026-12-18T09:00:00Z",
         "total": 3,
         "rows": [
@@ -1931,6 +2390,7 @@
           "relay": null,
           "mcp": []
         },
+        "links": [],
         "since": "2026-12-21T07:00:00+00:00",
         "total": 2,
         "rows": [
@@ -2176,6 +2636,18 @@
             }
           ]
         },
+        "links": [
+          {
+            "host": "claude.ai",
+            "kind": "anthropic",
+            "name": null,
+            "state": "ok",
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "colo": null,
+            "ms": null
+          }
+        ],
         "since": "2026-12-21T09:00:00+00:00",
         "total": 1,
         "rows": [
@@ -2201,6 +2673,322 @@
           "hours": 24,
           "ips": 1,
           "locs": 1
+        },
+        "split": false
+      }
+    },
+    {
+      "name": "每一处问得怎么样（links）：claude.ai 在最前面，带延迟和入口机房；没连上的、测不了的留着；坏的、重复的跳过；中转测到的出口算进“现在”和 split",
+      "limit": 12,
+      "data": {
+        "accounts": [
+          {
+            "id": "a",
+            "label": "工作号"
+          },
+          {
+            "id": "b",
+            "label": "个人号"
+          }
+        ],
+        "region": {
+          "checked_at": "2026-12-21T12:00:00+00:00",
+          "ip": "1.1.1.1",
+          "loc": "SG",
+          "colo": "SIN",
+          "ms": 95,
+          "domains": [
+            {
+              "host": "api.anthropic.com",
+              "ip": "1.1.1.1",
+              "loc": "SG"
+            }
+          ],
+          "probes": [
+            {
+              "host": "api.anthropic.com",
+              "kind": "anthropic",
+              "name": null,
+              "state": "ok",
+              "ip": "1.1.1.1",
+              "loc": "SG",
+              "colo": "SIN",
+              "ms": 130
+            },
+            {
+              "host": "platform.claude.com",
+              "kind": "anthropic",
+              "name": null,
+              "state": "down",
+              "ip": null,
+              "loc": null,
+              "colo": null,
+              "ms": null
+            },
+            {
+              "host": "relay.example.com",
+              "kind": "relay",
+              "name": null,
+              "state": "ok",
+              "ip": "6.6.6.6",
+              "loc": "US",
+              "colo": "SJC",
+              "ms": 210
+            },
+            {
+              "host": "mcp.example.com",
+              "kind": "mcp",
+              "name": "docs",
+              "state": "noinfo",
+              "ms": -1,
+              "colo": 3
+            },
+            {
+              "host": "relay.example.com",
+              "kind": "relay",
+              "state": "down"
+            },
+            {
+              "host": "x.example.com",
+              "kind": "other",
+              "state": "ok"
+            },
+            {
+              "host": "y.example.com",
+              "kind": "mcp",
+              "state": "?"
+            },
+            {
+              "host": "",
+              "kind": "mcp",
+              "state": "ok"
+            },
+            "bad",
+            {
+              "host": "z.example.com",
+              "kind": "mcp",
+              "name": "",
+              "state": "ok",
+              "ip": "",
+              "ms": true
+            }
+          ],
+          "env": {
+            "dest": {
+              "relay": "relay.example.com",
+              "mcp": [
+                {
+                  "name": "docs",
+                  "host": "mcp.example.com"
+                }
+              ]
+            }
+          }
+        },
+        "exit_log": [
+          {
+            "host": "claude.ai",
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "at": "2026-12-21T11:00:00+00:00",
+            "first_at": "2026-12-21T09:00:00+00:00",
+            "times": 3
+          },
+          {
+            "host": "api.anthropic.com",
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "at": "2026-12-21T11:00:00+00:00",
+            "first_at": "2026-12-21T09:00:00+00:00",
+            "times": 3
+          },
+          {
+            "host": "relay.example.com",
+            "ip": "6.6.6.6",
+            "loc": "US",
+            "at": "2026-12-21T11:00:00+00:00",
+            "first_at": "2026-12-21T09:00:00+00:00",
+            "times": 3
+          }
+        ]
+      },
+      "expect": {
+        "moves": [],
+        "via": {
+          "proxy": [],
+          "tunnel": null
+        },
+        "dest": {
+          "relay": "relay.example.com",
+          "mcp": [
+            {
+              "name": "docs",
+              "host": "mcp.example.com"
+            }
+          ]
+        },
+        "links": [
+          {
+            "host": "claude.ai",
+            "kind": "anthropic",
+            "name": null,
+            "state": "ok",
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "colo": "SIN",
+            "ms": 95
+          },
+          {
+            "host": "api.anthropic.com",
+            "kind": "anthropic",
+            "name": null,
+            "state": "ok",
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "colo": "SIN",
+            "ms": 130
+          },
+          {
+            "host": "platform.claude.com",
+            "kind": "anthropic",
+            "name": null,
+            "state": "down",
+            "ip": null,
+            "loc": null,
+            "colo": null,
+            "ms": null
+          },
+          {
+            "host": "relay.example.com",
+            "kind": "relay",
+            "name": null,
+            "state": "ok",
+            "ip": "6.6.6.6",
+            "loc": "US",
+            "colo": "SJC",
+            "ms": 210
+          },
+          {
+            "host": "mcp.example.com",
+            "kind": "mcp",
+            "name": "docs",
+            "state": "noinfo",
+            "ip": null,
+            "loc": null,
+            "colo": null,
+            "ms": null
+          },
+          {
+            "host": "z.example.com",
+            "kind": "mcp",
+            "name": null,
+            "state": "ok",
+            "ip": null,
+            "loc": null,
+            "colo": null,
+            "ms": null
+          }
+        ],
+        "since": "2026-12-21T09:00:00+00:00",
+        "total": 2,
+        "rows": [
+          {
+            "ip": "1.1.1.1",
+            "loc": "SG",
+            "hosts": [
+              "claude.ai",
+              "api.anthropic.com"
+            ],
+            "now_hosts": [
+              "claude.ai",
+              "api.anthropic.com"
+            ],
+            "first_at": "2026-12-21T09:00:00+00:00",
+            "at": "2026-12-21T11:00:00+00:00",
+            "times": 3,
+            "accounts": [],
+            "org": null,
+            "city": null,
+            "ip_type": null
+          },
+          {
+            "ip": "6.6.6.6",
+            "loc": "US",
+            "hosts": [
+              "relay.example.com"
+            ],
+            "now_hosts": [
+              "relay.example.com"
+            ],
+            "first_at": "2026-12-21T09:00:00+00:00",
+            "at": "2026-12-21T11:00:00+00:00",
+            "times": 3,
+            "accounts": [],
+            "org": null,
+            "city": null,
+            "ip_type": null
+          }
+        ],
+        "day": {
+          "hours": 24,
+          "ips": 2,
+          "locs": 2
+        },
+        "split": true
+      }
+    },
+    {
+      "name": "出口没拿到 IP：claude.ai 那一处算没连上；probes 不是列表当没有",
+      "limit": 12,
+      "data": {
+        "accounts": [
+          {
+            "id": "a",
+            "label": "工作号"
+          },
+          {
+            "id": "b",
+            "label": "个人号"
+          }
+        ],
+        "region": {
+          "checked_at": "2026-12-21T12:00:00+00:00",
+          "loc": "SG",
+          "ms": "x",
+          "probes": {
+            "a": 1
+          }
+        }
+      },
+      "expect": {
+        "moves": [],
+        "via": {
+          "proxy": [],
+          "tunnel": null
+        },
+        "dest": {
+          "relay": null,
+          "mcp": []
+        },
+        "links": [
+          {
+            "host": "claude.ai",
+            "kind": "anthropic",
+            "name": null,
+            "state": "down",
+            "ip": null,
+            "loc": "SG",
+            "colo": null,
+            "ms": null
+          }
+        ],
+        "since": null,
+        "total": 0,
+        "rows": [],
+        "day": {
+          "hours": 24,
+          "ips": 0,
+          "locs": 0
         },
         "split": false
       }
@@ -2243,6 +3031,18 @@
           "relay": null,
           "mcp": []
         },
+        "links": [
+          {
+            "host": "claude.ai",
+            "kind": "anthropic",
+            "name": null,
+            "state": "down",
+            "ip": null,
+            "loc": null,
+            "colo": null,
+            "ms": null
+          }
+        ],
         "since": null,
         "total": 0,
         "rows": [],
@@ -2296,6 +3096,7 @@
           "relay": null,
           "mcp": []
         },
+        "links": [],
         "since": null,
         "total": 1,
         "rows": [

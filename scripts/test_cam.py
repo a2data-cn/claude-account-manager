@@ -11214,6 +11214,13 @@ class SharedFixtureTest(unittest.TestCase):
             self.assertEqual(self.cam.relay_host(c["value"]), c["host"], c["value"])
         for c in fx["mcps"]:
             self.assertEqual(self.cam.mcp_remote_hosts(c["json"]), c["expect"], c["name"])
+        self.assertEqual([list(self.cam.PROBE_KINDS), list(self.cam.PROBE_STATES)], [fx["probe_kinds"], fx["probe_states"]])
+        for c in fx["local_hosts"]:
+            self.assertEqual(self.cam.is_local_host(c["host"]), c["local"], c["host"])
+        for c in fx["targets"]:
+            self.assertEqual(self.cam.probe_targets(c["dest"]), c["expect"], c["name"])
+        for c in fx["traces"]:
+            self.assertEqual(self.cam.trace_result(c["status"], c["text"], c["ms"]), c["expect"], c["name"])
         now = self.cam.parse_iso(fx["now"])
         for v in fx["views"]:
             self.assertEqual(self.cam.exit_log_view(json.loads(json.dumps(v["data"])), v["limit"], now), v["expect"], v["name"])

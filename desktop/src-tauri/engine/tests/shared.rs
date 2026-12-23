@@ -500,9 +500,10 @@ fn account_region_cases() {
 #[test]
 fn exit_log_cases() {
     use cam_engine::health::{
-        exit_log_view, mcp_remote_hosts, note_exits, relay_host, url_host, EXIT_ACCOUNTS_KEEP,
-        EXIT_LOG_HOURS, EXIT_LOG_KEEP, EXIT_LOG_SHOWN, EXIT_MAIN_HOST, EXIT_MOVES_KEEP,
-        EXIT_MOVES_SHOWN, MCP_REMOTE_KEEP,
+        exit_log_view, is_local_host, mcp_remote_hosts, note_exits, probe_targets, relay_host,
+        trace_result, url_host, EXIT_ACCOUNTS_KEEP, EXIT_LOG_HOURS, EXIT_LOG_KEEP, EXIT_LOG_SHOWN,
+        EXIT_MAIN_HOST, EXIT_MOVES_KEEP, EXIT_MOVES_SHOWN, MCP_REMOTE_KEEP, PROBE_KINDS,
+        PROBE_STATES,
     };
     let fx = fixture("exit_log.json");
     assert_eq!(
@@ -568,6 +569,30 @@ fn exit_log_cases() {
             "{}",
             c["name"]
         );
+    }
+    assert_eq!(
+        json!([PROBE_KINDS, PROBE_STATES]),
+        json!([fx["probe_kinds"], fx["probe_states"]])
+    );
+    for c in cases(&fx, "local_hosts") {
+        let host = c["host"].as_str().unwrap();
+        assert_eq!(json!(is_local_host(host)), c["local"], "{}", host);
+    }
+    for c in cases(&fx, "targets") {
+        assert_eq!(
+            json!(probe_targets(&c["dest"])),
+            c["expect"],
+            "{}",
+            c["name"]
+        );
+    }
+    for c in cases(&fx, "traces") {
+        let got = trace_result(
+            c["status"].as_u64().unwrap() as u16,
+            c["text"].as_str().unwrap(),
+            c["ms"].as_u64(),
+        );
+        assert_eq!(got, c["expect"], "{}", c["name"]);
     }
     let now = cam_engine::store::parse_time(fx["now"].as_str().unwrap()).unwrap();
     for v in cases(&fx, "views") {

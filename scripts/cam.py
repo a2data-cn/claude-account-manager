@@ -3404,7 +3404,8 @@ def privacy_sources(cfg):
             src("rdap.org", "出口 IP 的注册国"),
             src("1.1.1.1 / Cloudflare IPv6", "分别测 IPv4、IPv6 出口"),
             src("www.cloudflare.com", "claude.ai 连不上或两秒没回音时，代替它看出口国家"),
-            src("cp.cloudflare.com（http）", "看没加密的网页有没有被中途改动：只取一个空白页，不带任何本机信息")]
+            src("cp.cloudflare.com（http）", "看没加密的网页有没有被中途改动：只取一个空白页，不带任何本机信息"),
+            src("第三方中转、远程 MCP 服务器的 /cdn-cgi/trace", "设了中转、配了远程 MCP 才问：它们看到的出口 IP。不带账号信息，也不带配置里的密钥")]
     if cfg.get("abuseipdb_key"):
         out.append(src("api.abuseipdb.com", "出口 IP 的滥用举报记录（需要 key，免费每天 1000 次）"))
     return out
@@ -13937,6 +13938,9 @@ EXIT_LOG_HOURS = 24           # “最近用过几个出口”看多少小时
 EXIT_MOVES_KEEP = 40          # 哪一处的出口从哪个 IP 换到了哪个，最多记几次
 EXIT_MOVES_SHOWN = 8          # 界面上列最近几次
 MCP_REMOTE_KEEP = 12          # 远程 MCP 服务器（连到别的地址的）最多记几个
+MCP_PROJECTS_SCAN = 60        # 最多看几个项目文件夹里的 .mcp.json
+PROBE_KINDS = ("anthropic", "relay", "mcp")  # 出口检测时问的地址是哪一类：Anthropic 自己的、第三方中转、远程 MCP 服务器
+PROBE_STATES = ("ok", "noinfo", "down")      # 问到了；有回答但不是 trace（不在 Cloudflare 后面，测不了）；没连上
 EXIT_MAIN_HOST = "claude.ai"  # 出口记录里网页版那一处的名字（API、续登录用各自的主机名）
 IP_CHANGES_KEEP = 20          # 全局记最近几次”换 IP”（评估 IP 稳定性）
 IP_UNSTABLE_WARN = 4          # 24 小时内换了这么多次 IP 就算”不稳定”（warn）
@@ -14379,20 +14383,29 @@ def detect_region(timeout=6, cfg=None, prev=None, prog=None):
     out["lookup_mode"] = cfg["mode"]
     # Claude Code 用的 API、续登录的地址各自看到的出口地区：问的是 Anthropic 自己的地址，“外部 IP 查询”关掉也照问
     doms = domain_trace_urls()
-    dom_jobs = {f"dom:{h}": tracked(prog, "domains", lambda u=u: trace_only(u), lambda v: bool(v and v[1]), "没查到")
+    dom_jobs = {f"dom:{h}": tracked(prog, "domains", lambda u=u: trace_probe(u), lambda v: bool(v and v.get("loc")), "没查到")
                 for h, u in doms}
     if not doms:
         prog.skip("domains", "没有别的地址要问")
+    # 第三方中转、远程 MCP 服务器看到的出口：不是 Anthropic 的地址，“外部 IP 查询”关掉时不问。只发一个不带账号信息的请求
+    asked = {EXIT_MAIN_HOST} | {h for h, _ in doms}
+    extra = [] if off else [t for t in probe_targets(traffic_dest()) if t["host"] not in asked]
+    ext_jobs = {f"ext:{t['host']}": (lambda h=t["host"]: trace_probe(probe_url(h))) for t in extra}
 
     def domains(res):
-        return [{"host": h, "ip": res[f"dom:{h}"][0], "loc": res[f"dom:{h}"][1]} for h, _ in doms
-                if res.get(f"dom:{h}") and res[f"dom:{h}"][1]]
+        return [{"host": h, "ip": res[f"dom:{h}"]["ip"], "loc": res[f"dom:{h}"]["loc"]} for h, _ in doms
+                if res.get(f"dom:{h}") and res[f"dom:{h}"].get("loc")]
+
+    def probes(res):  # 每一处问得怎么样（延迟、Cloudflare 入口机房、没连上的也留着）；没等到的算没连上
+        down = trace_result(0, "")
+        return ([dict(res.get(f"dom:{h}") or down, host=h, kind="anthropic", name=None) for h, _ in doms]
+                + [dict(res.get(f"ext:{t['host']}") or down, **t) for t in extra])
     if off:
         try:
             res = run_parallel(dom_jobs, META_BUDGET_SECS) if dom_jobs else {}
         finally:
             prog.expire(("domains",))
-        out["domains"] = domains(res)
+        out["domains"], out["probes"] = domains(res), probes(res)
         return out
     prev = prev or {}
     age = _age_secs(prev.get("meta_at"))
@@ -14401,7 +14414,7 @@ def detect_region(timeout=6, cfg=None, prev=None, prog=None):
     t0 = time.monotonic()
     # 没有 IPv6 的网络很常见，IPv6 那一问答不上来不算这一步没成
     jobs = {"v4": tracked(prog, "stack", lambda: trace_only(CF_TRACE4_URL), bool, "没查到"),
-            "v6": tracked(prog, "stack", lambda: trace_only(CF_TRACE6_URL)), **dom_jobs}
+            "v6": tracked(prog, "stack", lambda: trace_only(CF_TRACE6_URL)), **dom_jobs, **ext_jobs}
     if not reuse:
         jobs["meta"] = tracked(prog, "isp", lambda: fetch_exit_meta(cfg), bool, "没查到")
         if not cfg["ipapi_key"]:  # 带 key 的 ipapi.is 自己会给注册国
@@ -14414,7 +14427,7 @@ def detect_region(timeout=6, cfg=None, prev=None, prog=None):
         res = run_parallel(jobs, META_BUDGET_SECS)
     finally:
         prog.expire(("domains", "isp", "stack"))
-    out["domains"] = domains(res)
+    out["domains"], out["probes"] = domains(res), probes(res)
     if reuse:
         out.update({k: prev.get(k) for k in META_FIELDS})
     else:
@@ -14610,6 +14623,52 @@ def domain_trace_urls():
             seen.add(u.netloc)
             out.append((u.hostname, f"{u.scheme}://{u.netloc}/cdn-cgi/trace"))
     return out
+
+
+def is_local_host(host):
+    """主机名是不是本机或内网的（localhost、.local 这类、不带点的名字、内网 IP）：这种地址不从出口出去，不测。"""
+    h = str(host or "").strip().lower()
+    return (not h or h == "localhost" or h.endswith((".local", ".localhost", ".internal", ".lan"))
+            or ("." not in h and ":" not in h) or is_private_ip(h))
+
+
+def probe_targets(dest):
+    """出口检测时另外要问的地址 [{"host", "kind", "name"}]：第三方中转在前，然后是远程 MCP 服务器（同一台主机只问一次，
+    名字用排在前面的那个）。本机、内网的地址不问。dest 是 traffic_dest() 的结果。和 Rust 版 probe_targets 一致。"""
+    dest = dest if isinstance(dest, dict) else {}
+    items = [("relay", None, dest.get("relay"))]
+    items += [("mcp", m.get("name"), m.get("host")) for m in (dest.get("mcp") if isinstance(dest.get("mcp"), list) else [])
+              if isinstance(m, dict)]
+    out = []
+    for kind, name, host in items:
+        if isinstance(host, str) and host and not is_local_host(host) and not any(o["host"] == host for o in out):
+            out.append({"host": host, "kind": kind, "name": name if isinstance(name, str) and name else None})
+    return out
+
+
+def trace_result(status, text, ms=None):
+    """一次 /cdn-cgi/trace 的回答读成 {"state", "ip", "loc", "colo", "ms"}：ok 问到了出口 IP；noinfo 有回答但不是 trace
+    （这个地址不在 Cloudflare 后面，测不了）；down 没连上（status 是 0）。和 Rust 版 trace_result 一致。"""
+    out = {"state": "down", "ip": None, "loc": None, "colo": None, "ms": None}
+    if not status:
+        return out
+    kv = dict(line.split("=", 1) for line in (text if isinstance(text, str) else "").splitlines() if "=" in line)
+    get = lambda k: (kv.get(k) or "").strip() or None  # noqa: E731
+    if status != 200 or not get("ip"):
+        return dict(out, state="noinfo")
+    return {"state": "ok", "ip": get("ip"), "loc": (get("loc") or "").upper() or None, "colo": get("colo"), "ms": ms}
+
+
+def trace_probe(url, timeout=4):
+    """问一个地址的 /cdn-cgi/trace，带上花了多少毫秒。返回 trace_result 的那一份。"""
+    t0 = time.time()
+    st, txt = http_text(url, timeout)
+    return trace_result(st, txt, int((time.time() - t0) * 1000))
+
+
+def probe_url(host):
+    """第三方中转、远程 MCP 服务器的 trace 地址：只知道主机名，按 https 问。"""
+    return f"https://{'[' + host + ']' if ':' in host else host}/cdn-cgi/trace"
 
 
 def trace_only(url, timeout=4):
@@ -16874,10 +16933,13 @@ def note_account_region(data, acc_id, loc, reg=None):
 
 def exit_sightings(reg):
     """一次出口检测里各处看到的出口 [(哪一处, ip, 地区)]：claude.ai（EXIT_MAIN_HOST）在前，后面是 Claude Code 的 API、
-    续登录的地址（reg["domains"]）。没拿到 IP 的不算。"""
+    续登录的地址（reg["domains"]），再后面是测到了的第三方中转、远程 MCP 服务器（reg["probes"] 里 kind 是 relay / mcp 的）。
+    没拿到 IP 的不算。"""
     reg = reg if isinstance(reg, dict) else {}
     seen = [(EXIT_MAIN_HOST, reg.get("ip"), reg.get("loc"))]
     seen += [(d.get("host"), d.get("ip"), d.get("loc")) for d in reg.get("domains") or [] if isinstance(d, dict)]
+    seen += [(p.get("host"), p.get("ip"), p.get("loc")) for p in (reg.get("probes") if isinstance(reg.get("probes"), list) else [])
+             if isinstance(p, dict) and p.get("kind") in ("relay", "mcp")]
     out = []
     for host, ip, loc in seen:
         if isinstance(host, str) and host and isinstance(ip, str) and ip and not any(o[0] == host for o in out):
@@ -16982,10 +17044,27 @@ def traffic_dest():
         env = st.get("env") if isinstance(st, dict) else None
         base = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) and isinstance(env.get("ANTHROPIC_BASE_URL"), str) else None
     try:
-        mcp = mcp_remote_hosts(read_json(claude_json_file(), {}))
+        mcp = mcp_remote_hosts(with_project_mcp(read_json(claude_json_file(), {})))
     except CamError:
         mcp = []
     return {"relay": relay_host(base), "mcp": mcp}
+
+
+def with_project_mcp(d):
+    """~/.claude.json 的内容，加上它记着的各个项目文件夹里 .mcp.json 配的 MCP 服务器（当成那个项目自己的）。
+    最多看 MCP_PROJECTS_SCAN 个项目；读不了、坏掉的跳过。只读。"""
+    if not isinstance(d, dict) or not isinstance(d.get("projects"), dict):
+        return d
+    projects = dict(d["projects"])
+    for path in list(d["projects"])[:MCP_PROJECTS_SCAN]:
+        f = os.path.join(str(path), ".mcp.json")
+        try:
+            j = read_json(f, None) if os.path.isfile(f) else None
+        except (CamError, OSError, ValueError):
+            continue
+        if isinstance(j, dict) and isinstance(j.get("mcpServers"), dict):
+            projects[f] = {"mcpServers": j["mcpServers"]}
+    return dict(d, projects=projects)
 
 
 def exit_log_view(data, limit=EXIT_LOG_SHOWN, now=None):
@@ -16994,7 +17073,9 @@ def exit_log_view(data, limit=EXIT_LOG_SHOWN, now=None):
     EXIT_LOG_HOURS 小时测到过几个 IP、几个地区, "split": 现在几处看到的出口 IP 不一样（代理按域名分流）,
     "moves": 哪一处的出口什么时候从哪个 IP 换到了哪个（最近 EXIT_MOVES_SHOWN 次）[{"host", "at", "from_ip", "from_loc", "to_ip", "to_loc"}],
     "via": 本机和出口之间 {"proxy": 设的代理（密码遮掉）, "tunnel": 接管整机流量的 VPN 接口名},
-    "dest": 另外会去的地方 {"relay": 第三方中转的主机名, "mcp": 远程 MCP 服务器 [{"name", "host"}]}（via、dest 是上次环境检测时读的）}。
+    "dest": 另外会去的地方 {"relay": 第三方中转的主机名, "mcp": 远程 MCP 服务器 [{"name", "host"}]}（via、dest 是上次环境检测时读的）,
+    "links": 上次出口检测每一处问得怎么样 [{"host", "kind": anthropic / relay / mcp, "name", "state": ok / noinfo（测不了）/ down（没连上）,
+    "ip", "loc", "colo": Cloudflare 入口机房, "ms": 延迟}]（claude.ai 在最前面；还没检测过是 []）}。
     每行 {"ip", "loc", "hosts": 哪几处看到过（claude.ai 在前）, "now_hosts": 现在哪几处看到的是它（不是当前出口就是 []）,
     "first_at", "at", "times", "org", "city", "ip_type", "accounts": 当时在用的账号的名字}。
     规则和 Rust 版 health::exit_log_view 一致（tests/shared/exit_log.json）。"""
@@ -17037,7 +17118,17 @@ def exit_log_view(data, limit=EXIT_LOG_SHOWN, now=None):
     dest = {"relay": text(dest.get("relay")),
             "mcp": [{"name": m["name"], "host": m["host"]} for m in (dest.get("mcp") if isinstance(dest.get("mcp"), list) else [])
                     if isinstance(m, dict) and text(m.get("name")) and text(m.get("host"))]}
-    return {"moves": moves[:EXIT_MOVES_SHOWN], "via": via, "dest": dest,
+    num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None  # noqa: E731
+    links = []
+    if reg.get("checked_at"):
+        links.append({"host": EXIT_MAIN_HOST, "kind": "anthropic", "name": None, "state": "ok" if text(reg.get("ip")) else "down",
+                      "ip": text(reg.get("ip")), "loc": text(reg.get("loc")), "colo": text(reg.get("colo")), "ms": num(reg.get("ms"))})
+        for p in (reg.get("probes") if isinstance(reg.get("probes"), list) else []):
+            if (isinstance(p, dict) and text(p.get("host")) and p.get("kind") in PROBE_KINDS and p.get("state") in PROBE_STATES
+                    and not any(x["host"] == p["host"] for x in links)):
+                links.append({"host": p["host"], "kind": p["kind"], "name": text(p.get("name")), "state": p["state"],
+                              "ip": text(p.get("ip")), "loc": text(p.get("loc")), "colo": text(p.get("colo")), "ms": num(p.get("ms"))})
+    return {"moves": moves[:EXIT_MOVES_SHOWN], "via": via, "dest": dest, "links": links,
             "since": min(since, key=parse_iso) if since else None, "total": len(rows), "rows": rows[:limit],
             "day": {"hours": EXIT_LOG_HOURS, "ips": len({e["ip"] for e in recent}), "locs": len({e["loc"] for e in recent if e.get("loc")})},
             "split": len({i for _, i, _ in cur}) > 1}
@@ -17079,10 +17170,26 @@ def exit_route_lines(view):
     between = list(via.get("proxy") or []) + ([f"VPN 接口 {via['tunnel']}"] if via.get("tunnel") else [])
     if between:
         out.append("本机和出口之间：" + "；".join(between))
+    links = {x["host"]: x for x in view.get("links") or []}
+
+    def exit_of(host):
+        x = links.get(host)
+        if not x:
+            return "出口没测"
+        if x["state"] == "ok":
+            return (f"出口 {region_label(x['loc']) + ' ' if x.get('loc') else ''}{x['ip']}"
+                    + (f"，{x['ms']} 毫秒" if x.get("ms") is not None else ""))
+        return "出口测不了：这个地址不在 Cloudflare 后面" if x["state"] == "noinfo" else "这次没连上"
     if dest.get("relay"):
-        out.append(f"第三方中转：{dest['relay']}（Claude Code 的对话请求发到这里，不直接到 api.anthropic.com；它的出口没测）")
+        out.append(f"第三方中转：{dest['relay']}（Claude Code 的对话请求发到这里，不直接到 api.anthropic.com；{exit_of(dest['relay'])}）")
     if dest.get("mcp"):
-        out.append("远程 MCP 服务器（直接连它们自己的地址，出口没测）：" + "、".join(f"{m['name']}（{m['host']}）" for m in dest["mcp"]))
+        out.append("远程 MCP 服务器（直接连它们自己的地址）：" + "、".join(f"{m['name']}（{m['host']}，{exit_of(m['host'])}）" for m in dest["mcp"]))
+    own = [x for x in links.values() if x["kind"] == "anthropic"]
+    if any(x["state"] != "ok" or x.get("ms") is not None for x in own):
+        out.append("上次检测各处的情况：" + "、".join(
+            f"{EXIT_HOST_NAMES.get(x['host'], x['host'])} " + ((f"{x['ms']} 毫秒" if x.get("ms") is not None else "通")
+                                                             + (f"（经 {x['colo']}）" if x.get("colo") else "")
+                                                             if x["state"] == "ok" else "没连上") for x in own))
     moves = exit_moves_lines(view)
     if moves:
         out.append("最近的出口变化：")
@@ -17267,6 +17374,7 @@ def check_region(store, max_age=300, note=True, prog=None):
         if r.get("loc") or not old.get("loc"):
             reg = {k: r.get(k) for k in ("loc", "ip", "colo", "ms", "skew") + META_FIELDS + STACK_FIELDS}
             reg["domains"] = r.get("domains") or []
+            reg["probes"] = r.get("probes") or []
             for ak in ("abuse_score", "abuse_reports", "abuse_usage"):
                 if r.get(ak) is not None:
                     reg[ak] = r[ak]
