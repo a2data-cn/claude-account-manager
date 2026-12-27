@@ -15362,8 +15362,113 @@ LOCAL_PROXY_PORTS = (
     (7897, "Clash Verge"), (9050, "Tor"), (9150, "Tor 浏览器"), (10808, "V2Ray SOCKS"), (10809, "V2Ray"), (20170, "v2rayA SOCKS"), (20171, "v2rayA"),
 )
 LOCAL_PORT_SECS = 0.3
-LOCAL_PORTS_ADVICE = ("这些是代理软件默认用的端口，这里只是连一下看开没开，别的软件也可能用同一个端口。本机在听哪些端口，装在这台电脑上的程序都"
-                      "看得出来（Claude 的客户端也是本机的程序），所以代理软件开没开瞒不住。代理软件不用时退出就没有了。cam 不关它，也不替你藏。只列出来，不扣分。")
+LOCAL_PORTS_ADVICE = ("本机在听哪些端口、是哪个程序开的，装在这台电脑上的程序都查得出来（Claude 的客户端也是本机的程序），所以代理软件开没开瞒不住。这里按进"
+                      "程名和代理软件默认的端口认，别的软件碰巧用同一个端口也会列上。代理软件不用时退出就没有了；“对所有网卡开着”的，同一个网络里的人也连得到。想看全部：macOS "
+                      "用 lsof -nP -iTCP -sTCP:LISTEN，Linux 用 ss -ltnp，Windows 用 netstat -ano。cam 不关它，也不替你藏。只列出来，不扣分。")
+# 代理软件的进程名（小写、不带路径和 .exe）：以这些开头的 / 正好是这些的。和 Rust 版一致
+PROXY_PROCS_PREFIX = ("clash", "mihomo", "verge-mihomo", "v2ray", "xray", "sing-box", "surge", "shadowsocks", "ss-local", "sslocal",
+                      "trojan", "naive", "hysteria", "nekoray", "nekobox", "stash")
+PROXY_PROCS_EXACT = ("tor", "brook", "tuic", "privoxy", "gost")
+LISTEN_WIDE = ("*", "0.0.0.0", "::", "")  # 在所有网卡上听
+
+
+def is_proxy_proc(name):
+    """进程名像不像代理软件。可以带路径和 .exe，不分大小写。"""
+    b = re.split(r"[\\/]", str(name or "").strip())[-1].lower()
+    b = b[:-4] if b.endswith(".exe") else b
+    return bool(b) and (b in PROXY_PROCS_EXACT or b.startswith(PROXY_PROCS_PREFIX))
+
+
+def parse_listen(text, flavor):
+    """系统命令的输出 → 在听的 TCP 端口 [{port, addr, proc}]。flavor：lsof（lsof -nP +c 0 -iTCP -sTCP:LISTEN）、ss（ss -ltnp）、
+    netstat（Windows 的 netstat -ano -p TCP，proc 是进程号）。addr 去掉方括号和 %网卡；看不懂的行跳过。"""
+    out = []
+    for line in str(text or "").splitlines():
+        f = line.split()
+        local = proc = None
+        if flavor == "lsof":
+            if len(f) >= 3 and f[-1] == "(LISTEN)":
+                local, proc = f[-2], f[0].replace("\\x20", " ")
+        elif flavor == "ss":
+            if len(f) >= 5 and f[0] == "LISTEN":
+                m = re.search(r'users:\(\("([^"]*)"', line)
+                local, proc = f[3], m.group(1) if m else ""
+        elif flavor == "netstat":
+            if len(f) >= 5 and f[0].upper() == "TCP" and f[2] in ("0.0.0.0:0", "[::]:0"):
+                local, proc = f[1], f[4]
+        if not local or ":" not in local:
+            continue
+        addr, _, port = local.rpartition(":")
+        if not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) < 65536:
+            continue
+        out.append({"port": int(port), "addr": addr.strip("[]").split("%")[0], "proc": proc})
+    return out
+
+
+def listen_summary(socks):
+    """在听的端口 → {n: 一共几个端口, proxy: [{port, name, proc, wide}]}。proxy 只留代理软件的：进程名像（is_proxy_proc）或者端口是
+    LOCAL_PROXY_PORTS 里的；一个端口一条，按端口号排；wide：在所有网卡上听。"""
+    names = dict(LOCAL_PROXY_PORTS)
+    by = {}
+    for x in socks:
+        e = by.setdefault(x["port"], {"port": x["port"], "name": names.get(x["port"], ""), "proc": "", "wide": False})
+        e["proc"] = e["proc"] or x["proc"]
+        e["wide"] = e["wide"] or x["addr"] in LISTEN_WIDE
+    return {"n": len(by), "proxy": [e for _, e in sorted(by.items()) if e["name"] or is_proxy_proc(e["proc"])]}
+
+
+def listen_entries(env):
+    """环境快照里的 listen → 要列出来的 [{port, name, proc, wide}]：名字按 LOCAL_PROXY_PORTS 重新对一遍，既不是默认端口、
+    也没有进程名的不要，按端口号排。"""
+    names = dict(LOCAL_PROXY_PORTS)
+    by = {}
+    for p in (env or {}).get("listen") or []:
+        port = p.get("port") if isinstance(p, dict) else None
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+            continue
+        e = {"port": port, "name": names.get(port, ""), "proc": p["proc"] if isinstance(p.get("proc"), str) else "",
+             "wide": p.get("wide") is True}
+        if e["name"] or e["proc"]:
+            by[port] = e
+    return [by[k] for k in sorted(by)]
+
+
+def listen_text(env):
+    """“本机开着的代理端口”那一条的正文，没有要列的是 ""。"""
+    parts = []
+    for e in listen_entries(env):
+        bits = [e["name"]] if e["name"] else []
+        if e["proc"]:
+            bits.append("进程 " + e["proc"])
+        if e["wide"]:
+            bits.append("对所有网卡开着")
+        parts.append(f"{e['port']}（{'，'.join(bits)}）")
+    if not parts:
+        return ""
+    n = (env or {}).get("listen_n")
+    more = f"；这次看到本机一共 {n} 个端口在听" if isinstance(n, int) and not isinstance(n, bool) and n > 0 else ""
+    return "本机开着代理软件的端口：" + "、".join(parts) + more
+
+
+def listen_sockets():
+    """问系统现在哪些 TCP 端口在听，[{port, addr, proc}]；查不出来是 []。不是管理员时别的用户的进程看不到。"""
+    try:
+        if IS_WIN:
+            r = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace", timeout=10,
+                               **NO_WINDOW)
+            socks = parse_listen(r.stdout, "netstat")
+            try:
+                names = {str(pid): name for pid, _, name, *_ in windows_processes(WIN_PROCS_SECS)}
+            except OSError:
+                names = {}
+            for x in socks:
+                x["proc"] = names.get(x["proc"], "")
+            return socks
+        cmd, flavor = (["lsof", "-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN"], "lsof") if IS_MAC else (["ss", "-ltnp"], "ss")
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=10)
+        return parse_listen(r.stdout, flavor)
+    except (OSError, subprocess.SubprocessError):
+        return []
 
 
 def local_port_labels(ports):
@@ -15373,10 +15478,12 @@ def local_port_labels(ports):
 
 
 def local_ports():
-    """本机（127.0.0.1）上开着的常见代理端口，[{port, name}]。只连一下，不发数据。测试用 CAM_TEST_LISTEN="7890,1080"（空字符串：都没开）。"""
+    """本机开着的代理端口：(要列的 [{port, name, proc, wide}], 一共几个端口在听 或 None)。先问系统（listen_sockets），
+    再从 127.0.0.1 把默认端口连一遍（别的用户开的进程系统不给看），连得上、前面又没有的补上。只连一下，不发数据。
+    测试用 CAM_TEST_LISTEN="7890,1080"（空字符串：都没开），这时不问系统。"""
     t = os.environ.get("CAM_TEST_LISTEN")
     if t is not None:
-        return local_port_labels([int(x) for x in t.split(",") if x.strip().isdigit()])
+        return [dict(p, proc="", wide=False) for p in local_port_labels([int(x) for x in t.split(",") if x.strip().isdigit()])], None
 
     def _open(port):
         try:
@@ -15385,9 +15492,13 @@ def local_ports():
         except OSError:
             return None
 
+    summary = listen_summary(listen_sockets())
+    have = {e["port"] for e in summary["proxy"]}
     from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
     with ThreadPoolExecutor(max_workers=len(LOCAL_PROXY_PORTS)) as pool:
-        return local_port_labels([p for p in pool.map(_open, [p for p, _ in LOCAL_PROXY_PORTS]) if p])
+        extra = local_port_labels([p for p in pool.map(_open, [p for p, _ in LOCAL_PROXY_PORTS]) if p and p not in have])
+    out = sorted(summary["proxy"] + [dict(p, proc="", wide=False) for p in extra], key=lambda e: e["port"])
+    return out, summary["n"] or None
 
 
 def process_names():
@@ -16640,7 +16751,7 @@ def local_env():
     creds_mode：登录凭据文件别的用户也读得到时是它的权限，正常是 None；wifi：连着的 Wi-Fi 的名字和加没加密，有线、没查到是 None。
     安全项：history_keys（命令历史里留着密钥的文件）、perm_bypass（设成不问就执行的那份设置）、auto_run（钩子和 MCP 服务器）、
     config_mode（~/.claude.json 别人也读得到时的权限）、remote（在跑的远程控制软件）、lan（对局域网开放的面板和代理）、
-    listen（本机开着的常见代理端口）。
+    listen（本机开着的代理端口）、listen_n（一共几个端口在听，没问到是 None）。
     cc_settings：第三方中转、API Key 这类设置和多装的 claude 的摘要（cc_settings_summary；只有脚本版查，桌面版引擎没有这一项）。
     安全项第二批（security2）不在这里查：它们慢一些，check_region 另起一件事去查（security2_scan），查完放进同一份 env。"""
     tz = system_timezone()
@@ -16648,12 +16759,13 @@ def local_env():
     tun = default_route_tunnel()
     bypass, auto_run = auto_run_info()
     procs = process_names()
+    listen, listen_n = local_ports()
     return {"tz": tz[0] if tz else None, "tz_cc": tz[1] if tz else [],
             "locale": lc[0] if lc else None, "locale_cc": lc[1] if lc else None, "dns": system_dns_servers(),
             "proxy": proxy_parts(), "tunnel": list(tun) if tun else None, "hosts": hosts_overrides(),
             "creds_mode": creds_file_mode(), "wifi": wifi_info(), "history_keys": history_keys(), "perm_bypass": bypass,
             "auto_run": auto_run, "config_mode": config_file_mode(), "remote": remote_apps(procs), "lan": lan_exposed(),
-            "listen": local_ports(),
+            "listen": listen, "listen_n": listen_n,
             "vpn_procs": vpn_process_scan(procs), "virtual_nics": virtual_interfaces(), "keyboard": keyboard_layout(),
             "cc_settings": cc_settings_summary(), "dest": traffic_dest()}
 
@@ -17694,10 +17806,8 @@ def risk_items(data, include_region=True, note_age=True):
     if (env or {}).get("remote"):
         out.append({"kind": "remote_app", "level": "info", "text": f"正在运行远程控制软件：{'、'.join(env['remote'])}" + env_old,
                     "advice": REMOTE_APP_ADVICE})
-    ports = local_port_labels([p.get("port") for p in (env or {}).get("listen") or [] if isinstance(p, dict)])
-    if ports:
-        out.append({"kind": "local_ports", "level": "info", "advice": LOCAL_PORTS_ADVICE,
-                    "text": "本机开着代理软件常用的端口：" + "、".join(f"{p['port']}（{p['name']}）" for p in ports) + env_old})
+    if listen_text(env):
+        out.append({"kind": "local_ports", "level": "info", "advice": LOCAL_PORTS_ADVICE, "text": listen_text(env) + env_old})
     cs = (env or {}).get("cc_settings")
     if isinstance(cs, dict) and isinstance(cs.get("n"), int) and not isinstance(cs["n"], bool) and cs["n"] > 0:
         # 本机的 Claude Code 设置（第三方中转、API Key、多装的 claude）：只列出来，算“说明”，不扣分——是你自己设的就没事，
@@ -17917,7 +18027,7 @@ RISK_METHODS = (
     (("remote_app",), "远程控制软件", "measured", "env",
      "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
     (("local_ports",), "本机开着的代理端口", "measured", "env",
-     "从本机（127.0.0.1）去连代理软件默认用的那些端口（Clash 7890 / 7897、V2Ray 10808 / 10809、Surge 6152、sing-box 2080、Tor 9050 这类），连得上就算开着，不发数据；改过端口的代理软件看不出来。只说明，不扣分。"),
+     "问系统现在有哪些 TCP 端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。只说明，不扣分。"),
     (("store_exposed",), "保存的登录放在哪", "measured", "env",
      "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。"),
     (("old_backups",), "放了很久的备份", "measured", "env",

@@ -9285,7 +9285,7 @@ foreach ($dark in @($false, $true)) {{
         self.assertEqual((got["auto_run"]["level"], got["auto_run"]["points"]), ("info", 0))
         self.assertIn("1 个钩子（Stop → done.py）；1 个 MCP 服务器（m）", got["auto_run"]["text"])
         self.assertEqual((got["remote_app"]["level"], got["remote_app"]["text"]), ("info", "正在运行远程控制软件：ToDesk"))
-        self.assertEqual((got["local_ports"]["points"], got["local_ports"]["text"]), (0, "本机开着代理软件常用的端口：7890（Clash）"))
+        self.assertEqual((got["local_ports"]["points"], got["local_ports"]["text"]), (0, "本机开着代理软件的端口：7890（Clash）"))
         dumped = json.dumps(st, ensure_ascii=False)
         self.assertNotIn(fake, dumped)
         self.assertNotIn("abc123", dumped)
@@ -11384,6 +11384,12 @@ class SharedFixtureTest(unittest.TestCase):
             self.assertEqual(cam.remote_apps(c["names"]), c["want"], c["name"])
         for c in fx["local_ports"]:
             self.assertEqual(cam.local_port_labels(c["ports"]), c["want"], c["name"])
+        for c in fx["proxy_procs"]:
+            self.assertEqual(cam.is_proxy_proc(c["name"]), c["want"], c["name"])
+        for c in fx["listen_parse"]:
+            self.assertEqual(cam.parse_listen(c["text"], c["flavor"]), c["want"], c["name"])
+        for c in fx["listen_summary"]:
+            self.assertEqual(cam.listen_summary(c["socks"]), c["want"], c["name"])
         now = dt.datetime.now(dt.timezone.utc).isoformat()
         kinds = ("history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "auto_run", "remote_app", "local_ports", "wifi")
         for c in fx["risk"]:

@@ -49,6 +49,32 @@
     {"name": "都不是代理软件常用的", "ports": [22, 80, 443, 8787], "want": []},
     {"name": "没有", "ports": [], "want": []}
   ],
+  "proxy_procs": [
+    {"name": "verge-mihomo", "want": true},
+    {"name": "/Applications/ClashX Pro.app/Contents/MacOS/ClashX Pro", "want": true},
+    {"name": "C:\\Program Files\\v2rayN\\bin\\Xray.exe", "want": true},
+    {"name": "sing-box", "want": true},
+    {"name": "tor", "want": true},
+    {"name": "Tor.exe", "want": true},
+    {"name": "monitor", "want": false},
+    {"name": "storaged", "want": false},
+    {"name": "torrent", "want": false},
+    {"name": "node", "want": false},
+    {"name": "myclash", "want": false},
+    {"name": "", "want": false}
+  ],
+  "listen_parse": [
+    {"name": "macOS 的 lsof：进程名里的空格、IPv6、带网卡名的地址；端口号不对的、不是在听的跳过", "flavor": "lsof", "text": "COMMAND     PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\nRustDesk    701 me     12u  IPv6 0xabc      0t0  TCP *:21118 (LISTEN)\nverge-mihomo 900 me     9u  IPv4 0xabd      0t0  TCP 127.0.0.1:7897 (LISTEN)\nverge-mihomo 900 me    10u  IPv6 0xabe      0t0  TCP [::1]:7897 (LISTEN)\nClash\\x20Verge 901 me   11u  IPv4 0xabf      0t0  TCP *:33331 (LISTEN)\nnode        950 me     20u  IPv6 0xac0      0t0  TCP [fe80::1%lo0]:1080 (LISTEN)\nnode        950 me     21u  IPv4 0xac1      0t0  TCP 127.0.0.1:99999 (LISTEN)\ncurl        951 me      5u  IPv4 0xac2      0t0  TCP 10.0.0.2:51000->1.1.1.1:443 (ESTABLISHED)\n", "want": [{"port": 21118, "addr": "*", "proc": "RustDesk"}, {"port": 7897, "addr": "127.0.0.1", "proc": "verge-mihomo"}, {"port": 7897, "addr": "::1", "proc": "verge-mihomo"}, {"port": 33331, "addr": "*", "proc": "Clash Verge"}, {"port": 1080, "addr": "fe80::1", "proc": "node"}]},
+    {"name": "Linux 的 ss：看不到进程的是空的，几个进程取第一个", "flavor": "ss", "text": "State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0      4096       127.0.0.1:7890      0.0.0.0:*    users:((\"mihomo\",pid=123,fd=5))\nLISTEN 0      128             [::]:22           [::]:*\nLISTEN 0      4096               *:9090            *:*    users:((\"mihomo\",pid=123,fd=7))\nLISTEN 0      511          0.0.0.0:10808     0.0.0.0:*    users:((\"nginx\",pid=77,fd=6),(\"nginx\",pid=78,fd=6))\n", "want": [{"port": 7890, "addr": "127.0.0.1", "proc": "mihomo"}, {"port": 22, "addr": "::", "proc": ""}, {"port": 9090, "addr": "*", "proc": "mihomo"}, {"port": 10808, "addr": "0.0.0.0", "proc": "nginx"}]},
+    {"name": "Windows 的 netstat：中文表头，proc 是进程号", "flavor": "netstat", "text": "\r\n活动连接\r\n\r\n  协议  本地地址          外部地址        状态           PID\r\n  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1044\r\n  TCP    127.0.0.1:7890         0.0.0.0:0              LISTENING       5120\r\n  TCP    192.168.1.5:50123      20.1.2.3:443           ESTABLISHED     800\r\n  TCP    [::]:445               [::]:0                 LISTENING       4\r\n", "want": [{"port": 135, "addr": "0.0.0.0", "proc": "1044"}, {"port": 7890, "addr": "127.0.0.1", "proc": "5120"}, {"port": 445, "addr": "::", "proc": "4"}]},
+    {"name": "不认识的写法", "flavor": "other", "text": "COMMAND     PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\nRustDesk    701 me     12u  IPv6 0xabc      0t0  TCP *:21118 (LISTEN)\nverge-mihomo 900 me     9u  IPv4 0xabd      0t0  TCP 127.0.0.1:7897 (LISTEN)\nverge-mihomo 900 me    10u  IPv6 0xabe      0t0  TCP [::1]:7897 (LISTEN)\nClash\\x20Verge 901 me   11u  IPv4 0xabf      0t0  TCP *:33331 (LISTEN)\nnode        950 me     20u  IPv6 0xac0      0t0  TCP [fe80::1%lo0]:1080 (LISTEN)\nnode        950 me     21u  IPv4 0xac1      0t0  TCP 127.0.0.1:99999 (LISTEN)\ncurl        951 me      5u  IPv4 0xac2      0t0  TCP 10.0.0.2:51000->1.1.1.1:443 (ESTABLISHED)\n", "want": []},
+    {"name": "空的", "flavor": "lsof", "text": "", "want": []}
+  ],
+  "listen_summary": [
+    {"name": "按进程名和默认端口认；同一个端口并成一条，有一处在所有网卡上听就算", "socks": [{"port": 21118, "addr": "*", "proc": "RustDesk"}, {"port": 7897, "addr": "127.0.0.1", "proc": "verge-mihomo"}, {"port": 7897, "addr": "::1", "proc": "verge-mihomo"}, {"port": 33331, "addr": "*", "proc": "Clash Verge"}, {"port": 1080, "addr": "fe80::1", "proc": "node"}, {"port": 9090, "addr": "127.0.0.1", "proc": ""}, {"port": 9090, "addr": "0.0.0.0", "proc": "mihomo"}], "want": {"n": 5, "proxy": [{"port": 1080, "name": "SOCKS", "proc": "node", "wide": false}, {"port": 7897, "name": "Clash Verge", "proc": "verge-mihomo", "wide": false}, {"port": 9090, "name": "", "proc": "mihomo", "wide": true}, {"port": 33331, "name": "", "proc": "Clash Verge", "wide": true}]}},
+    {"name": "没有代理软件", "socks": [{"port": 22, "addr": "::", "proc": ""}, {"port": 5432, "addr": "127.0.0.1", "proc": "postgres"}], "want": {"n": 2, "proxy": []}},
+    {"name": "空的", "socks": [], "want": {"n": 0, "proxy": []}}
+  ],
   "risk": [
     {"name": "命令历史里有密钥：扣 5 分，说在哪几处，不显示内容", "env": {"proxy": [], "tunnel": null, "history_keys": [{"path": "~/.zsh_history", "count": 2, "kinds": ["API Key"]}, {"path": "~/.bash_history", "count": 1, "kinds": ["登录凭据", "API Key"]}]}, "want": [{"kind": "history_key", "level": "warn", "text": "命令历史里留着 Claude 的密钥（API Key、登录凭据）：~/.zsh_history（2 处）、~/.bash_history（1 处）", "points": 5, "advice_head": "在命令行里直接写的密钥会"}], "score": 95},
     {"name": "历史文件超过 3 个", "env": {"proxy": [], "tunnel": null, "history_keys": [{"path": "~/h0", "count": 1, "kinds": []}, {"path": "~/h1", "count": 1, "kinds": []}, {"path": "~/h2", "count": 1, "kinds": []}, {"path": "~/h3", "count": 1, "kinds": []}, {"path": "~/h4", "count": 1, "kinds": []}]}, "want": [{"kind": "history_key", "level": "warn", "text": "命令历史里留着 Claude 的密钥：~/h0（1 处）、~/h1（1 处）、~/h2（1 处）等 5 个文件", "points": 5, "advice_head": "在命令行里直接写的密钥会"}], "score": 95},
@@ -59,7 +85,8 @@
     {"name": "钩子和 MCP 服务器：只列出来", "env": {"proxy": [], "tunnel": null, "auto_run": {"hooks": ["Stop → a", "Stop → b"], "hooks_n": 3, "mcp": ["m1"], "mcp_n": 1, "mcp_local": 2}}, "want": [{"kind": "auto_run", "level": "info", "text": "Claude Code 会自动运行的：3 个钩子（Stop → a、Stop → b 等）；1 个 MCP 服务器（m1）；另有 2 个只在某个项目里用的 MCP 服务器", "points": 0, "advice_head": "钩子会在 Claude "}], "score": 100},
     {"name": "只有项目里的 MCP", "env": {"proxy": [], "tunnel": null, "auto_run": {"hooks": [], "hooks_n": 0, "mcp": [], "mcp_n": 0, "mcp_local": 1}}, "want": [{"kind": "auto_run", "level": "info", "text": "Claude Code 会自动运行的：另有 1 个只在某个项目里用的 MCP 服务器", "points": 0, "advice_head": "钩子会在 Claude "}], "score": 100},
     {"name": "远程控制软件：只列出来", "env": {"proxy": [], "tunnel": null, "remote": ["ToDesk", "向日葵"]}, "want": [{"kind": "remote_app", "level": "info", "text": "正在运行远程控制软件：ToDesk、向日葵", "points": 0, "advice_head": "远程控制软件开着时，别人"}], "score": 100},
-    {"name": "本机开着代理端口：只列出来", "env": {"proxy": [], "tunnel": null, "listen": [{"port": 7897, "name": "Clash Verge"}, {"port": 1080, "name": "SOCKS"}, {"port": 22, "name": "x"}]}, "want": [{"kind": "local_ports", "level": "info", "text": "本机开着代理软件常用的端口：1080（SOCKS）、7897（Clash Verge）", "points": 0, "advice_head": "这些是代理软件默认用的端"}], "score": 100},
+    {"name": "本机开着代理端口：只列出来", "env": {"proxy": [], "tunnel": null, "listen": [{"port": 7897, "name": "Clash Verge"}, {"port": 1080, "name": "SOCKS"}, {"port": 22, "name": "x"}]}, "want": [{"kind": "local_ports", "level": "info", "text": "本机开着代理软件的端口：1080（SOCKS）、7897（Clash Verge）", "points": 0, "advice_head": "本机在听哪些端口、是哪个"}], "score": 100},
+    {"name": "本机开着代理端口：带进程名、对所有网卡开着、一共几个", "env": {"proxy": [], "tunnel": null, "listen_n": 23, "listen": [{"port": 33331, "name": "", "proc": "Clash Verge", "wide": true}, {"port": 7897, "name": "x", "proc": "verge-mihomo", "wide": false}, {"port": 1080, "name": "SOCKS", "proc": "", "wide": true}, {"port": 5000, "name": "", "proc": "", "wide": true}, {"port": 70000, "name": "", "proc": "clash", "wide": false}, "bad"]}, "want": [{"kind": "local_ports", "level": "info", "points": 0, "advice_head": "本机在听哪些端口、是哪个", "text": "本机开着代理软件的端口：1080（SOCKS，对所有网卡开着）、7897（Clash Verge，进程 verge-mihomo）、33331（进程 Clash Verge，对所有网卡开着）；这次看到本机一共 23 个端口在听"}], "score": 100},
     {"name": "都没有", "env": {"proxy": [], "tunnel": null, "history_keys": [], "perm_bypass": null, "lan": {"panel": null, "proxy": []}, "auto_run": null, "remote": [], "config_mode": null, "listen": []}, "want": [], "score": 100}
   ],
   "config_perm": {"env": {"proxy": [], "tunnel": null, "config_mode": "644"}, "level": "info", "points": 0, "text_has": "的权限是 0644，这台电脑上的其他用户也读得到", "advice_has": "chmod 600"},

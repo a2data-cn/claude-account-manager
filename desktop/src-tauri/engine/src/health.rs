@@ -2509,7 +2509,185 @@ pub const LOCAL_PROXY_PORTS: &[(u16, &str)] = &[
     (20171, "v2rayA"),
 ];
 const LOCAL_PORT_MS: u64 = 300;
-const LOCAL_PORTS_ADVICE: &str = "这些是代理软件默认用的端口，这里只是连一下看开没开，别的软件也可能用同一个端口。本机在听哪些端口，装在这台电脑上的程序都看得出来（Claude 的客户端也是本机的程序），所以代理软件开没开瞒不住。代理软件不用时退出就没有了。cam 不关它，也不替你藏。只列出来，不扣分。";
+const LOCAL_PORTS_ADVICE: &str = "本机在听哪些端口、是哪个程序开的，装在这台电脑上的程序都查得出来（Claude 的客户端也是本机的程序），所以代理软件开没开瞒不住。这里按进程名和代理软件默认的端口认，别的软件碰巧用同一个端口也会列上。代理软件不用时退出就没有了；“对所有网卡开着”的，同一个网络里的人也连得到。想看全部：macOS 用 lsof -nP -iTCP -sTCP:LISTEN，Linux 用 ss -ltnp，Windows 用 netstat -ano。cam 不关它，也不替你藏。只列出来，不扣分。";
+/// 代理软件的进程名（小写、不带路径和 .exe）：以这些开头的 / 正好是这些的。与 cam.py 一致
+pub const PROXY_PROCS_PREFIX: &[&str] = &[
+    "clash",
+    "mihomo",
+    "verge-mihomo",
+    "v2ray",
+    "xray",
+    "sing-box",
+    "surge",
+    "shadowsocks",
+    "ss-local",
+    "sslocal",
+    "trojan",
+    "naive",
+    "hysteria",
+    "nekoray",
+    "nekobox",
+    "stash",
+];
+pub const PROXY_PROCS_EXACT: &[&str] = &["tor", "brook", "tuic", "privoxy", "gost"];
+/// 在所有网卡上听
+const LISTEN_WIDE: &[&str] = &["*", "0.0.0.0", "::", ""];
+
+fn local_port_name(port: u64) -> &'static str {
+    LOCAL_PROXY_PORTS
+        .iter()
+        .find(|(p, _)| u64::from(*p) == port)
+        .map(|(_, n)| *n)
+        .unwrap_or("")
+}
+
+/// 进程名像不像代理软件。可以带路径和 .exe，不分大小写。与 cam.py 的 is_proxy_proc 一致。
+pub fn is_proxy_proc(name: &str) -> bool {
+    let b = name
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    let b = b.strip_suffix(".exe").unwrap_or(&b);
+    !b.is_empty()
+        && (PROXY_PROCS_EXACT.contains(&b) || PROXY_PROCS_PREFIX.iter().any(|p| b.starts_with(p)))
+}
+
+/// 系统命令的输出 → 在听的 TCP 端口 [{port, addr, proc}]。flavor：lsof、ss、netstat（proc 是进程号）。
+/// addr 去掉方括号和 %网卡；看不懂的行跳过。与 cam.py 的 parse_listen 一致（tests/shared/security.json）。
+pub fn parse_listen(text: &str, flavor: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let (local, proc) = match flavor {
+            "lsof" if f.len() >= 3 && f[f.len() - 1] == "(LISTEN)" => {
+                (f[f.len() - 2], f[0].replace("\\x20", " "))
+            }
+            "ss" if f.len() >= 5 && f[0] == "LISTEN" => {
+                let p = line
+                    .split_once("users:((\"")
+                    .and_then(|(_, r)| r.split_once('"'))
+                    .map(|(n, _)| n.to_string())
+                    .unwrap_or_default();
+                (f[3], p)
+            }
+            "netstat"
+                if f.len() >= 5
+                    && f[0].eq_ignore_ascii_case("TCP")
+                    && (f[2] == "0.0.0.0:0" || f[2] == "[::]:0") =>
+            {
+                (f[1], f[4].to_string())
+            }
+            _ => continue,
+        };
+        let Some((addr, port)) = local.rsplit_once(':') else {
+            continue;
+        };
+        if port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let port: u64 = port.parse().unwrap_or(0);
+        if port == 0 || port > 65535 {
+            continue;
+        }
+        let addr = addr.trim_matches(|c| c == '[' || c == ']');
+        let addr = addr.split('%').next().unwrap_or("");
+        out.push(json!({"port": port, "addr": addr, "proc": proc}));
+    }
+    out
+}
+
+/// 在听的端口 → {n: 一共几个端口, proxy: [{port, name, proc, wide}]}。proxy 只留代理软件的：进程名像或者端口是
+/// LOCAL_PROXY_PORTS 里的；一个端口一条，按端口号排。与 cam.py 的 listen_summary 一致。
+pub fn listen_summary(socks: &[Value]) -> Value {
+    let mut by: std::collections::BTreeMap<u64, (String, bool)> = Default::default();
+    for x in socks {
+        let Some(port) = x["port"].as_u64() else {
+            continue;
+        };
+        let e = by.entry(port).or_default();
+        if e.0.is_empty() {
+            e.0 = x["proc"].as_str().unwrap_or("").to_string();
+        }
+        e.1 = e.1 || LISTEN_WIDE.contains(&x["addr"].as_str().unwrap_or(""));
+    }
+    let proxy: Vec<Value> = by
+        .iter()
+        .filter_map(|(port, (proc, wide))| {
+            let name = local_port_name(*port);
+            (!name.is_empty() || is_proxy_proc(proc))
+                .then(|| json!({"port": port, "name": name, "proc": proc, "wide": wide}))
+        })
+        .collect();
+    json!({"n": by.len(), "proxy": proxy})
+}
+
+/// “本机开着的代理端口”那一条的正文，没有要列的是空的。与 cam.py 的 listen_entries + listen_text 一致。
+pub fn listen_text(env: &Value) -> String {
+    let mut by: std::collections::BTreeMap<u64, String> = Default::default();
+    for p in env
+        .get("listen")
+        .and_then(|l| l.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let Some(port) = p.get("port").and_then(|x| x.as_u64()) else {
+            continue;
+        };
+        if port == 0 || port > 65535 {
+            continue;
+        }
+        let name = local_port_name(port);
+        let proc = p.get("proc").and_then(|x| x.as_str()).unwrap_or("");
+        if name.is_empty() && proc.is_empty() {
+            continue;
+        }
+        let mut bits: Vec<String> = Vec::new();
+        if !name.is_empty() {
+            bits.push(name.to_string());
+        }
+        if !proc.is_empty() {
+            bits.push(format!("进程 {proc}"));
+        }
+        if p.get("wide").and_then(|x| x.as_bool()) == Some(true) {
+            bits.push("对所有网卡开着".to_string());
+        }
+        by.insert(port, format!("{port}（{}）", bits.join("，")));
+    }
+    if by.is_empty() {
+        return String::new();
+    }
+    let more = match env.get("listen_n").and_then(|n| n.as_u64()) {
+        Some(n) if n > 0 => format!("；这次看到本机一共 {n} 个端口在听"),
+        _ => String::new(),
+    };
+    let parts: Vec<String> = by.into_values().collect();
+    format!("本机开着代理软件的端口：{}{more}", parts.join("、"))
+}
+
+/// 问系统现在哪些 TCP 端口在听，查不出来是空的。不是管理员时别的用户的进程看不到。
+fn listen_sockets() -> Vec<Value> {
+    if cfg!(windows) {
+        let mut socks = parse_listen(&run_text("netstat", &["-ano", "-p", "TCP"]), "netstat");
+        let rows = win_processes(Duration::from_secs(3)).unwrap_or_default();
+        for x in socks.iter_mut() {
+            let pid = x["proc"].as_str().unwrap_or("").to_string();
+            let name = rows
+                .iter()
+                .find(|r| r.0.to_string() == pid)
+                .map(|r| r.2.clone())
+                .unwrap_or_default();
+            x["proc"] = json!(name);
+        }
+        return socks;
+    }
+    if cfg!(target_os = "macos") {
+        let out = run_text("lsof", &["-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN"]);
+        return parse_listen(&out, "lsof");
+    }
+    parse_listen(&run_text("ss", &["-ltnp"]), "ss")
+}
 
 /// 端口号 → [{port, name}]：只留 LOCAL_PROXY_PORTS 里有的，去重，按端口号从小到大。与 cam.py 的 local_port_labels 一致。
 pub fn local_port_labels(ports: &[u64]) -> Vec<Value> {
@@ -2524,11 +2702,19 @@ pub fn local_port_labels(ports: &[u64]) -> Vec<Value> {
         .collect()
 }
 
-/// 本机（127.0.0.1）上开着的常见代理端口。只连一下，不发数据。测试用 CAM_TEST_LISTEN="7890,1080"（空字符串：都没开）。
-fn local_ports() -> Vec<Value> {
+/// 本机开着的代理端口：(要列的 [{port, name, proc, wide}], 一共几个端口在听)。先问系统，再从 127.0.0.1 把默认端口连一遍
+/// （别的用户开的进程系统不给看），连得上、前面又没有的补上。只连一下，不发数据。
+/// 测试用 CAM_TEST_LISTEN="7890,1080"（空字符串：都没开），这时不问系统。
+fn local_ports() -> (Vec<Value>, Option<u64>) {
+    let plain = |ports: &[u64]| -> Vec<Value> {
+        local_port_labels(ports)
+            .into_iter()
+            .map(|p| json!({"port": p["port"], "name": p["name"], "proc": "", "wide": false}))
+            .collect()
+    };
     if let Ok(t) = std::env::var("CAM_TEST_LISTEN") {
         let ports: Vec<u64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-        return local_port_labels(&ports);
+        return (plain(&ports), None);
     }
     let jobs: Vec<_> = LOCAL_PROXY_PORTS
         .iter()
@@ -2542,11 +2728,16 @@ fn local_ports() -> Vec<Value> {
             })
         })
         .collect();
+    let summary = listen_summary(&listen_sockets());
+    let mut out: Vec<Value> = summary["proxy"].as_array().cloned().unwrap_or_default();
     let open: Vec<u64> = jobs
         .into_iter()
         .filter_map(|j| j.join().ok().flatten())
+        .filter(|p| !out.iter().any(|e| e["port"].as_u64() == Some(*p)))
         .collect();
-    local_port_labels(&open)
+    out.extend(plain(&open));
+    out.sort_by_key(|e| e["port"].as_u64().unwrap_or(0));
+    (out, summary["n"].as_u64().filter(|n| *n > 0))
 }
 
 /// 本机在跑的进程名（远程控制软件那一项用），查不出来是空的。测试用 CAM_TEST_PROCS="ToDesk.exe,foo"。
@@ -2715,6 +2906,7 @@ pub fn local_env() -> Value {
     let lc = system_locale();
     let tun = default_route_tunnel();
     let (bypass, auto_run) = auto_run_info();
+    let listen = local_ports();
     json!({
         "tz": tz.as_ref().map(|t| t.0.clone()), "tz_cc": tz.as_ref().map(|t| t.1.clone()).unwrap_or_default(),
         "locale": lc.as_ref().map(|l| l.0.clone()), "locale_cc": lc.as_ref().and_then(|l| l.1.clone()),
@@ -2725,7 +2917,7 @@ pub fn local_env() -> Value {
         "wifi": wifi_info(),
         "history_keys": history_keys(), "perm_bypass": bypass, "auto_run": auto_run,
         "config_mode": config_file_mode(), "remote": remote_apps(&process_names()), "lan": lan_exposed(),
-        "listen": local_ports(),
+        "listen": listen.0, "listen_n": listen.1,
         "dest": traffic_dest()
     })
 }
@@ -4700,34 +4892,12 @@ fn security_items(env: Option<&Value>, env_old: &str, add: &dyn Fn(&str, &str, S
             REMOTE_APP_ADVICE,
         );
     }
-    let listen: Vec<u64> = env
-        .get("listen")
-        .and_then(|l| l.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|p| p.get("port").and_then(|x| x.as_u64()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let ports: Vec<String> = local_port_labels(&listen)
-        .iter()
-        .map(|p| {
-            format!(
-                "{}（{}）",
-                p["port"].as_u64().unwrap_or(0),
-                p["name"].as_str().unwrap_or("")
-            )
-        })
-        .collect();
-    if !ports.is_empty() {
+    let listen = listen_text(env);
+    if !listen.is_empty() {
         add(
             "local_ports",
             "info",
-            format!(
-                "本机开着代理软件常用的端口：{}{}",
-                ports.join("、"),
-                env_old
-            ),
+            format!("{listen}{env_old}"),
             LOCAL_PORTS_ADVICE,
         );
     }
@@ -5942,7 +6112,7 @@ const RISK_METHODS: &[(&[&str], &str, &str, &str, &str)] = &[
     (&["remote_app"], "远程控制软件", "measured", "env",
      "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
     (&["local_ports"], "本机开着的代理端口", "measured", "env",
-     "从本机（127.0.0.1）去连代理软件默认用的那些端口（Clash 7890 / 7897、V2Ray 10808 / 10809、Surge 6152、sing-box 2080、Tor 9050 这类），连得上就算开着，不发数据；改过端口的代理软件看不出来。只说明，不扣分。"),
+     "问系统现在有哪些 TCP 端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。只说明，不扣分。"),
     (&["store_exposed"], "保存的登录放在哪", "measured", "env",
      "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。"),
     (&["old_backups"], "放了很久的备份", "measured", "env",

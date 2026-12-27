@@ -1368,7 +1368,8 @@ fn session_cases() {
 fn security_cases() {
     use cam_engine::health::{clean_history, key_assignment};
     use cam_engine::health::{
-        hook_name, local_port_labels, mcp_servers, remote_apps, scan_keys, settings_security,
+        hook_name, is_proxy_proc, listen_summary, local_port_labels, mcp_servers, parse_listen,
+        remote_apps, scan_keys, settings_security,
     };
     let fx = fixture("security.json");
     let head =
@@ -1437,6 +1438,18 @@ fn security_cases() {
             .filter_map(|p| p.as_u64())
             .collect();
         assert_eq!(json!(local_port_labels(&ports)), c["want"], "{}", c["name"]);
+    }
+    for c in cases(&fx, "proxy_procs") {
+        let name = c["name"].as_str().unwrap();
+        assert_eq!(json!(is_proxy_proc(name)), c["want"], "{name}");
+    }
+    for c in cases(&fx, "listen_parse") {
+        let got = parse_listen(c["text"].as_str().unwrap(), c["flavor"].as_str().unwrap());
+        assert_eq!(json!(got), c["want"], "{}", c["name"]);
+    }
+    for c in cases(&fx, "listen_summary") {
+        let got = listen_summary(c["socks"].as_array().unwrap());
+        assert_eq!(got, c["want"], "{}", c["name"]);
     }
     let now = chrono::Utc::now().to_rfc3339();
     let kinds = [
