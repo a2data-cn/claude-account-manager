@@ -44,6 +44,11 @@
     {"name": "名字只是包含的不算", "names": ["mytodesk", "anydesk-helper", "teamviewerish", ""], "want": []},
     {"name": "没有", "names": [], "want": []}
   ],
+  "local_ports": [
+    {"name": "认得的留下，按端口号排，重复的只算一次", "ports": [10808, 7890, 22, 7890, 1080], "want": [{"port": 1080, "name": "SOCKS"}, {"port": 7890, "name": "Clash"}, {"port": 10808, "name": "V2Ray SOCKS"}]},
+    {"name": "都不是代理软件常用的", "ports": [22, 80, 443, 8787], "want": []},
+    {"name": "没有", "ports": [], "want": []}
+  ],
   "risk": [
     {"name": "命令历史里有密钥：扣 5 分，说在哪几处，不显示内容", "env": {"proxy": [], "tunnel": null, "history_keys": [{"path": "~/.zsh_history", "count": 2, "kinds": ["API Key"]}, {"path": "~/.bash_history", "count": 1, "kinds": ["登录凭据", "API Key"]}]}, "want": [{"kind": "history_key", "level": "warn", "text": "命令历史里留着 Claude 的密钥（API Key、登录凭据）：~/.zsh_history（2 处）、~/.bash_history（1 处）", "points": 5, "advice_head": "在命令行里直接写的密钥会"}], "score": 95},
     {"name": "历史文件超过 3 个", "env": {"proxy": [], "tunnel": null, "history_keys": [{"path": "~/h0", "count": 1, "kinds": []}, {"path": "~/h1", "count": 1, "kinds": []}, {"path": "~/h2", "count": 1, "kinds": []}, {"path": "~/h3", "count": 1, "kinds": []}, {"path": "~/h4", "count": 1, "kinds": []}]}, "want": [{"kind": "history_key", "level": "warn", "text": "命令历史里留着 Claude 的密钥：~/h0（1 处）、~/h1（1 处）、~/h2（1 处）等 5 个文件", "points": 5, "advice_head": "在命令行里直接写的密钥会"}], "score": 95},
@@ -54,7 +59,8 @@
     {"name": "钩子和 MCP 服务器：只列出来", "env": {"proxy": [], "tunnel": null, "auto_run": {"hooks": ["Stop → a", "Stop → b"], "hooks_n": 3, "mcp": ["m1"], "mcp_n": 1, "mcp_local": 2}}, "want": [{"kind": "auto_run", "level": "info", "text": "Claude Code 会自动运行的：3 个钩子（Stop → a、Stop → b 等）；1 个 MCP 服务器（m1）；另有 2 个只在某个项目里用的 MCP 服务器", "points": 0, "advice_head": "钩子会在 Claude "}], "score": 100},
     {"name": "只有项目里的 MCP", "env": {"proxy": [], "tunnel": null, "auto_run": {"hooks": [], "hooks_n": 0, "mcp": [], "mcp_n": 0, "mcp_local": 1}}, "want": [{"kind": "auto_run", "level": "info", "text": "Claude Code 会自动运行的：另有 1 个只在某个项目里用的 MCP 服务器", "points": 0, "advice_head": "钩子会在 Claude "}], "score": 100},
     {"name": "远程控制软件：只列出来", "env": {"proxy": [], "tunnel": null, "remote": ["ToDesk", "向日葵"]}, "want": [{"kind": "remote_app", "level": "info", "text": "正在运行远程控制软件：ToDesk、向日葵", "points": 0, "advice_head": "远程控制软件开着时，别人"}], "score": 100},
-    {"name": "都没有", "env": {"proxy": [], "tunnel": null, "history_keys": [], "perm_bypass": null, "lan": {"panel": null, "proxy": []}, "auto_run": null, "remote": [], "config_mode": null}, "want": [], "score": 100}
+    {"name": "本机开着代理端口：只列出来", "env": {"proxy": [], "tunnel": null, "listen": [{"port": 7897, "name": "Clash Verge"}, {"port": 1080, "name": "SOCKS"}, {"port": 22, "name": "x"}]}, "want": [{"kind": "local_ports", "level": "info", "text": "本机开着代理软件常用的端口：1080（SOCKS）、7897（Clash Verge）", "points": 0, "advice_head": "这些是代理软件默认用的端"}], "score": 100},
+    {"name": "都没有", "env": {"proxy": [], "tunnel": null, "history_keys": [], "perm_bypass": null, "lan": {"panel": null, "proxy": []}, "auto_run": null, "remote": [], "config_mode": null, "listen": []}, "want": [], "score": 100}
   ],
   "config_perm": {"env": {"proxy": [], "tunnel": null, "config_mode": "644"}, "level": "info", "points": 0, "text_has": "的权限是 0644，这台电脑上的其他用户也读得到", "advice_has": "chmod 600"},
   "domains": [

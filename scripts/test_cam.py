@@ -314,6 +314,7 @@ class CamTest(unittest.TestCase):
         os.environ["CAM_TEST_HOSTS"] = ""  # 不读这台电脑真的 hosts 文件
         os.environ["CAM_TEST_WIFI"] = ""  # 不查这台电脑真的 Wi-Fi
         os.environ["CAM_TEST_PROCS"] = ""  # 不看这台电脑真的进程（远程控制软件那一项）
+        os.environ["CAM_TEST_LISTEN"] = ""  # 不连这台电脑真的端口（本机开着的代理端口那一项）
         os.environ["CAM_TEST_LAN_IP"] = ""  # 不拿真的局域网地址去连面板、代理的端口
         os.environ["CAM_TEST_STUN"] = ""  # 不往外发 STUN 请求
         os.environ["CAM_TEST_DNS_LEAK"] = ""  # 不往外发 DNS 泄漏探测
@@ -9272,7 +9273,7 @@ foreach ($dark in @($false, $true)) {{
         with open(settings, "w") as f:
             json.dump({"permissions": {"defaultMode": "bypassPermissions"},
                        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 ~/hooks/done.py --token abc123"}]}]}}, f)
-        with mock.patch.dict(os.environ, {"CAM_TEST_PROCS": "explorer.exe,ToDesk.exe"}):
+        with mock.patch.dict(os.environ, {"CAM_TEST_PROCS": "explorer.exe,ToDesk.exe", "CAM_TEST_LISTEN": "7890,22"}):
             cam.check_region(store, max_age=0)
         st = cam.public_state(store, self.data())
         got = {r["kind"]: r for r in st["risks"]}
@@ -9284,6 +9285,7 @@ foreach ($dark in @($false, $true)) {{
         self.assertEqual((got["auto_run"]["level"], got["auto_run"]["points"]), ("info", 0))
         self.assertIn("1 个钩子（Stop → done.py）；1 个 MCP 服务器（m）", got["auto_run"]["text"])
         self.assertEqual((got["remote_app"]["level"], got["remote_app"]["text"]), ("info", "正在运行远程控制软件：ToDesk"))
+        self.assertEqual((got["local_ports"]["points"], got["local_ports"]["text"]), (0, "本机开着代理软件常用的端口：7890（Clash）"))
         dumped = json.dumps(st, ensure_ascii=False)
         self.assertNotIn(fake, dumped)
         self.assertNotIn("abc123", dumped)
@@ -9293,7 +9295,7 @@ foreach ($dark in @($false, $true)) {{
             json.dump({}, f)
         cam.check_region(store, max_age=0)
         kinds = {r["kind"] for r in cam.public_state(store, self.data())["risks"]}
-        self.assertFalse(kinds & {"history_key", "perm_bypass", "remote_app"})
+        self.assertFalse(kinds & {"history_key", "perm_bypass", "remote_app", "local_ports"})
         self.assertIn("auto_run", kinds)  # ~/.claude.json 里还配着 MCP 服务器 m
 
     def test_lan_exposed_panel_and_proxy(self):
@@ -11380,8 +11382,10 @@ class SharedFixtureTest(unittest.TestCase):
             self.assertEqual(cam.mcp_servers(c["doc"]), (c["names"], c["local"]), c["name"])
         for c in fx["remote_apps"]:
             self.assertEqual(cam.remote_apps(c["names"]), c["want"], c["name"])
+        for c in fx["local_ports"]:
+            self.assertEqual(cam.local_port_labels(c["ports"]), c["want"], c["name"])
         now = dt.datetime.now(dt.timezone.utc).isoformat()
-        kinds = ("history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "auto_run", "remote_app", "wifi")
+        kinds = ("history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "auto_run", "remote_app", "local_ports", "wifi")
         for c in fx["risk"]:
             items = cam.risk_items({"region": {"loc": "US", "checked_at": now, "env": c["env"]}}, note_age=False)
             got = [{"kind": i["kind"], "level": i["level"], "text": i["text"], "points": cam.risk_points(i), "advice_head": i["advice"][:12]}

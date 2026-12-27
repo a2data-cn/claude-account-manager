@@ -15356,6 +15356,40 @@ def remote_apps(names):
     return [label for label in dict.fromkeys(label for _, label in REMOTE_APPS) if label in seen]
 
 
+# 本机开着的代理端口：代理软件默认用的端口 → 常见是谁。只从 127.0.0.1 去连，连得上就算开着。和 Rust 版一致（tests/shared/security.json）
+LOCAL_PROXY_PORTS = (
+    (1080, "SOCKS"), (1086, "Shadowsocks"), (1087, "Shadowsocks / V2Ray"), (2080, "sing-box"), (6152, "Surge"), (6153, "Surge SOCKS"), (7890, "Clash"), (7891, "Clash SOCKS"),
+    (7897, "Clash Verge"), (9050, "Tor"), (9150, "Tor 浏览器"), (10808, "V2Ray SOCKS"), (10809, "V2Ray"), (20170, "v2rayA SOCKS"), (20171, "v2rayA"),
+)
+LOCAL_PORT_SECS = 0.3
+LOCAL_PORTS_ADVICE = ("这些是代理软件默认用的端口，这里只是连一下看开没开，别的软件也可能用同一个端口。本机在听哪些端口，装在这台电脑上的程序都"
+                      "看得出来（Claude 的客户端也是本机的程序），所以代理软件开没开瞒不住。代理软件不用时退出就没有了。cam 不关它，也不替你藏。只列出来，不扣分。")
+
+
+def local_port_labels(ports):
+    """端口号 → [{port, name}]：只留 LOCAL_PROXY_PORTS 里有的，去重，按端口号从小到大。"""
+    names = dict(LOCAL_PROXY_PORTS)
+    return [{"port": p, "name": names[p]} for p in sorted({p for p in ports if isinstance(p, int) and not isinstance(p, bool) and p in names})]
+
+
+def local_ports():
+    """本机（127.0.0.1）上开着的常见代理端口，[{port, name}]。只连一下，不发数据。测试用 CAM_TEST_LISTEN="7890,1080"（空字符串：都没开）。"""
+    t = os.environ.get("CAM_TEST_LISTEN")
+    if t is not None:
+        return local_port_labels([int(x) for x in t.split(",") if x.strip().isdigit()])
+
+    def _open(port):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=LOCAL_PORT_SECS):
+                return port
+        except OSError:
+            return None
+
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+    with ThreadPoolExecutor(max_workers=len(LOCAL_PROXY_PORTS)) as pool:
+        return local_port_labels([p for p in pool.map(_open, [p for p, _ in LOCAL_PROXY_PORTS]) if p])
+
+
 def process_names():
     """本机在跑的进程名（远程控制软件那一项用），查不出来是 []。测试用 CAM_TEST_PROCS="ToDesk.exe,foo"。"""
     t = os.environ.get("CAM_TEST_PROCS")
@@ -16605,7 +16639,8 @@ def local_env():
     顶部环境卡和服务检测都用这一份，两边的分数才一致。hosts：hosts 文件里把 Claude 的域名指到了哪（没有是 []）；
     creds_mode：登录凭据文件别的用户也读得到时是它的权限，正常是 None；wifi：连着的 Wi-Fi 的名字和加没加密，有线、没查到是 None。
     安全项：history_keys（命令历史里留着密钥的文件）、perm_bypass（设成不问就执行的那份设置）、auto_run（钩子和 MCP 服务器）、
-    config_mode（~/.claude.json 别人也读得到时的权限）、remote（在跑的远程控制软件）、lan（对局域网开放的面板和代理）。
+    config_mode（~/.claude.json 别人也读得到时的权限）、remote（在跑的远程控制软件）、lan（对局域网开放的面板和代理）、
+    listen（本机开着的常见代理端口）。
     cc_settings：第三方中转、API Key 这类设置和多装的 claude 的摘要（cc_settings_summary；只有脚本版查，桌面版引擎没有这一项）。
     安全项第二批（security2）不在这里查：它们慢一些，check_region 另起一件事去查（security2_scan），查完放进同一份 env。"""
     tz = system_timezone()
@@ -16618,6 +16653,7 @@ def local_env():
             "proxy": proxy_parts(), "tunnel": list(tun) if tun else None, "hosts": hosts_overrides(),
             "creds_mode": creds_file_mode(), "wifi": wifi_info(), "history_keys": history_keys(), "perm_bypass": bypass,
             "auto_run": auto_run, "config_mode": config_file_mode(), "remote": remote_apps(procs), "lan": lan_exposed(),
+            "listen": local_ports(),
             "vpn_procs": vpn_process_scan(procs), "virtual_nics": virtual_interfaces(), "keyboard": keyboard_layout(),
             "cc_settings": cc_settings_summary(), "dest": traffic_dest()}
 
@@ -17658,6 +17694,10 @@ def risk_items(data, include_region=True, note_age=True):
     if (env or {}).get("remote"):
         out.append({"kind": "remote_app", "level": "info", "text": f"正在运行远程控制软件：{'、'.join(env['remote'])}" + env_old,
                     "advice": REMOTE_APP_ADVICE})
+    ports = local_port_labels([p.get("port") for p in (env or {}).get("listen") or [] if isinstance(p, dict)])
+    if ports:
+        out.append({"kind": "local_ports", "level": "info", "advice": LOCAL_PORTS_ADVICE,
+                    "text": "本机开着代理软件常用的端口：" + "、".join(f"{p['port']}（{p['name']}）" for p in ports) + env_old})
     cs = (env or {}).get("cc_settings")
     if isinstance(cs, dict) and isinstance(cs.get("n"), int) and not isinstance(cs["n"], bool) and cs["n"] > 0:
         # 本机的 Claude Code 设置（第三方中转、API Key、多装的 claude）：只列出来，算“说明”，不扣分——是你自己设的就没事，
@@ -17732,7 +17772,7 @@ RISK_WEIGHTS = {
     ("hosts", "warn"): 20, ("creds_perm", "warn"): 15, ("http_tamper", "warn"): 10, ("wifi", "warn"): 5,
     ("domain_region", "bad"): 60, ("domain_region", "warn"): 15, ("history_key", "warn"): 5, ("perm_bypass", "warn"): 5,
     ("panel_lan", "warn"): 5, ("panel_lan", "info"): 0, ("proxy_lan", "info"): 0, ("config_perm", "info"): 0,
-    ("auto_run", "info"): 0, ("remote_app", "info"): 0,
+    ("auto_run", "info"): 0, ("remote_app", "info"): 0, ("local_ports", "info"): 0,
     ("udp_exit", "warn"): 15, ("udp_exit", "ok"): 0, ("udp_exit", "info"): 0,
     ("dns_leak", "warn"): 20, ("dns_leak", "ok"): 0, ("dns_leak", "info"): 0,
     ("ip_abuse", "warn"): 20, ("ip_abuse", "info"): 0,
@@ -17813,7 +17853,7 @@ RISK_NOTICES = (
     "STUN / DNS 探测没有回应（UDP 被防火墙拦截或 OpenDNS 连不上）、AbuseIPDB 没配 key 或连不上、MTU / TTL / 延迟分析参考值、代理端口扫描没发现开放端口、TLS 1.3 正常",
     "HTTPS 被公司网关或安全软件解密、本机设的代理没开（连不上的那几项已经扣了）",
     "cam 面板开着局域网访问（Wi-Fi 有加密时）、本机代理对局域网开放、~/.claude.json 别的用户也读得到",
-    "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件（只列出来，看看有没有不是你装的）",
+    "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件、本机开着的代理端口（只列出来，看看有没有不是你装的）",
     "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
     "本机保存了几个 Claude Code 账号（几个都不扣分；账号不能给别人用）",
     "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）",
@@ -17876,6 +17916,8 @@ RISK_METHODS = (
      "数 Claude Code 设置里 command 类型的钩子（cam 自己装的不算）和 ~/.claude.json 里的 MCP 服务器。只列出来让你知道哪些会自动运行，不扣分。"),
     (("remote_app",), "远程控制软件", "measured", "env",
      "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
+    (("local_ports",), "本机开着的代理端口", "measured", "env",
+     "从本机（127.0.0.1）去连代理软件默认用的那些端口（Clash 7890 / 7897、V2Ray 10808 / 10809、Surge 6152、sing-box 2080、Tor 9050 这类），连得上就算开着，不发数据；改过端口的代理软件看不出来。只说明，不扣分。"),
     (("store_exposed",), "保存的登录放在哪", "measured", "env",
      "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。"),
     (("old_backups",), "放了很久的备份", "measured", "env",

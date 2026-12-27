@@ -1367,7 +1367,9 @@ fn session_cases() {
 #[test]
 fn security_cases() {
     use cam_engine::health::{clean_history, key_assignment};
-    use cam_engine::health::{hook_name, mcp_servers, remote_apps, scan_keys, settings_security};
+    use cam_engine::health::{
+        hook_name, local_port_labels, mcp_servers, remote_apps, scan_keys, settings_security,
+    };
     let fx = fixture("security.json");
     let head =
         |v: &Value, n: usize| -> String { v.as_str().unwrap_or("").chars().take(n).collect() };
@@ -1427,6 +1429,15 @@ fn security_cases() {
             .collect();
         assert_eq!(json!(remote_apps(&names)), c["want"], "{}", c["name"]);
     }
+    for c in cases(&fx, "local_ports") {
+        let ports: Vec<u64> = c["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_u64())
+            .collect();
+        assert_eq!(json!(local_port_labels(&ports)), c["want"], "{}", c["name"]);
+    }
     let now = chrono::Utc::now().to_rfc3339();
     let kinds = [
         "history_key",
@@ -1436,6 +1447,7 @@ fn security_cases() {
         "config_perm",
         "auto_run",
         "remote_app",
+        "local_ports",
         "wifi",
     ];
     for c in cases(&fx, "risk") {

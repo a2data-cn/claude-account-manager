@@ -2490,6 +2490,65 @@ pub fn remote_apps(names: &[String]) -> Vec<String> {
     out
 }
 
+/// 本机开着的代理端口：代理软件默认用的端口 → 常见是谁。只从 127.0.0.1 去连，连得上就算开着。与 cam.py 一致（tests/shared/security.json）
+pub const LOCAL_PROXY_PORTS: &[(u16, &str)] = &[
+    (1080, "SOCKS"),
+    (1086, "Shadowsocks"),
+    (1087, "Shadowsocks / V2Ray"),
+    (2080, "sing-box"),
+    (6152, "Surge"),
+    (6153, "Surge SOCKS"),
+    (7890, "Clash"),
+    (7891, "Clash SOCKS"),
+    (7897, "Clash Verge"),
+    (9050, "Tor"),
+    (9150, "Tor 浏览器"),
+    (10808, "V2Ray SOCKS"),
+    (10809, "V2Ray"),
+    (20170, "v2rayA SOCKS"),
+    (20171, "v2rayA"),
+];
+const LOCAL_PORT_MS: u64 = 300;
+const LOCAL_PORTS_ADVICE: &str = "这些是代理软件默认用的端口，这里只是连一下看开没开，别的软件也可能用同一个端口。本机在听哪些端口，装在这台电脑上的程序都看得出来（Claude 的客户端也是本机的程序），所以代理软件开没开瞒不住。代理软件不用时退出就没有了。cam 不关它，也不替你藏。只列出来，不扣分。";
+
+/// 端口号 → [{port, name}]：只留 LOCAL_PROXY_PORTS 里有的，去重，按端口号从小到大。与 cam.py 的 local_port_labels 一致。
+pub fn local_port_labels(ports: &[u64]) -> Vec<Value> {
+    let mut out: Vec<(u16, &str)> = LOCAL_PROXY_PORTS
+        .iter()
+        .filter(|(p, _)| ports.contains(&u64::from(*p)))
+        .copied()
+        .collect();
+    out.sort_by_key(|(p, _)| *p);
+    out.into_iter()
+        .map(|(p, n)| json!({"port": p, "name": n}))
+        .collect()
+}
+
+/// 本机（127.0.0.1）上开着的常见代理端口。只连一下，不发数据。测试用 CAM_TEST_LISTEN="7890,1080"（空字符串：都没开）。
+fn local_ports() -> Vec<Value> {
+    if let Ok(t) = std::env::var("CAM_TEST_LISTEN") {
+        let ports: Vec<u64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        return local_port_labels(&ports);
+    }
+    let jobs: Vec<_> = LOCAL_PROXY_PORTS
+        .iter()
+        .map(|(p, _)| {
+            let p = *p;
+            std::thread::spawn(move || {
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], p));
+                std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(LOCAL_PORT_MS))
+                    .is_ok()
+                    .then_some(u64::from(p))
+            })
+        })
+        .collect();
+    let open: Vec<u64> = jobs
+        .into_iter()
+        .filter_map(|j| j.join().ok().flatten())
+        .collect();
+    local_port_labels(&open)
+}
+
 /// 本机在跑的进程名（远程控制软件那一项用），查不出来是空的。测试用 CAM_TEST_PROCS="ToDesk.exe,foo"。
 fn process_names() -> Vec<String> {
     if let Ok(t) = std::env::var("CAM_TEST_PROCS") {
@@ -2666,6 +2725,7 @@ pub fn local_env() -> Value {
         "wifi": wifi_info(),
         "history_keys": history_keys(), "perm_bypass": bypass, "auto_run": auto_run,
         "config_mode": config_file_mode(), "remote": remote_apps(&process_names()), "lan": lan_exposed(),
+        "listen": local_ports(),
         "dest": traffic_dest()
     })
 }
@@ -4640,6 +4700,37 @@ fn security_items(env: Option<&Value>, env_old: &str, add: &dyn Fn(&str, &str, S
             REMOTE_APP_ADVICE,
         );
     }
+    let listen: Vec<u64> = env
+        .get("listen")
+        .and_then(|l| l.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| p.get("port").and_then(|x| x.as_u64()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let ports: Vec<String> = local_port_labels(&listen)
+        .iter()
+        .map(|p| {
+            format!(
+                "{}（{}）",
+                p["port"].as_u64().unwrap_or(0),
+                p["name"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    if !ports.is_empty() {
+        add(
+            "local_ports",
+            "info",
+            format!(
+                "本机开着代理软件常用的端口：{}{}",
+                ports.join("、"),
+                env_old
+            ),
+            LOCAL_PORTS_ADVICE,
+        );
+    }
 }
 
 /// 本机的 Claude Code 设置（第三方中转、API Key、多装的 claude）那一条：只列出来，算“说明”，不扣分——是用户自己设的就没事，
@@ -5480,6 +5571,7 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("config_perm", "info", 0),
     ("auto_run", "info", 0),
     ("remote_app", "info", 0),
+    ("local_ports", "info", 0),
     ("cc_settings", "info", 0),
     // 安全项第二批：六项都只提醒、不扣分
     ("store_exposed", "warn", 0),
@@ -5787,7 +5879,7 @@ const RISK_NOTICES: &[&str] = &[
     "STUN / DNS 探测没有回应（UDP 被防火墙拦截或 OpenDNS 连不上）、AbuseIPDB 没配 key 或连不上、MTU / TTL / 延迟分析参考值、代理端口扫描没发现开放端口、TLS 1.3 正常",
     "HTTPS 被公司网关或安全软件解密、本机设的代理没开（连不上的那几项已经扣了）",
     "cam 面板开着局域网访问（Wi-Fi 有加密时）、本机代理对局域网开放、~/.claude.json 别的用户也读得到",
-    "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件（只列出来，看看有没有不是你装的）",
+    "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件、本机开着的代理端口（只列出来，看看有没有不是你装的）",
     "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
     "本机保存了几个 Claude Code 账号（几个都不扣分；账号不能给别人用）",
     "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）",
@@ -5849,6 +5941,8 @@ const RISK_METHODS: &[(&[&str], &str, &str, &str, &str)] = &[
      "数 Claude Code 设置里 command 类型的钩子（cam 自己装的不算）和 ~/.claude.json 里的 MCP 服务器。只列出来让你知道哪些会自动运行，不扣分。"),
     (&["remote_app"], "远程控制软件", "measured", "env",
      "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
+    (&["local_ports"], "本机开着的代理端口", "measured", "env",
+     "从本机（127.0.0.1）去连代理软件默认用的那些端口（Clash 7890 / 7897、V2Ray 10808 / 10809、Surge 6152、sing-box 2080、Tor 9050 这类），连得上就算开着，不发数据；改过端口的代理软件看不出来。只说明，不扣分。"),
     (&["store_exposed"], "保存的登录放在哪", "measured", "env",
      "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。"),
     (&["old_backups"], "放了很久的备份", "measured", "env",
