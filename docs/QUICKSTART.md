@@ -12,6 +12,12 @@ cam 帮你在一台电脑上管理**自己的**多个 Claude 账号：一键切�
 git clone https://github.com/a2data-cn/claude-account-manager.git
 ```
 
+有 git.a2data.cn（Gitea）账号、配了 SSH 密钥的，也可以从那边拿，两处内容一样：
+
+```bash
+git clone git@git.a2data.cn:Jack/claude-account-manager.git
+```
+
 也可以在 GitHub 页面点 Code → Download ZIP 下载后解压。用 `git clone` 的话，以后一条命令就能更新。
 
 | 系统 | 做法 |

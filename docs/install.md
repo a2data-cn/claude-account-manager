@@ -51,7 +51,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 
 ## 安装
 
-先把代码拿到本机：推荐 `git clone https://github.com/a2data-cn/claude-account-manager.git`（以后一条命令就能更新），也可以在 GitHub 页面点 Code → Download ZIP 下载压缩包解压。桌面版的现成安装包在 [Releases](https://github.com/a2data-cn/claude-account-manager/releases) 页面。然后：
+先把代码拿到本机：推荐 `git clone https://github.com/a2data-cn/claude-account-manager.git`（以后一条命令就能更新；有 git.a2data.cn 的 Gitea 账号和 SSH 密钥的，也可以用 `git clone git@git.a2data.cn:Jack/claude-account-manager.git`），也可以在 GitHub 页面点 Code → Download ZIP 下载压缩包解压。桌面版的现成安装包在 [Releases](https://github.com/a2data-cn/claude-account-manager/releases) 页面。然后：
 
 - **macOS**：在访达里双击 `安装.command`（从网上下载的压缩包第一次可能提示无法打开：到“系统设置 → 隐私与安全性”最下面点“仍要打开”），或者在终端运行 `bash install.sh`
 - **Linux**：终端运行 `bash install.sh`

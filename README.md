@@ -23,6 +23,12 @@
 git clone https://github.com/a2data-cn/claude-account-manager.git
 ```
 
+有 git.a2data.cn（Gitea）账号、配了 SSH 密钥的，也可以从那边拿，两处内容一样：
+
+```bash
+git clone git@git.a2data.cn:Jack/claude-account-manager.git
+```
+
 ```bash
 cd claude-account-manager
 ```
