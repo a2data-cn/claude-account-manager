@@ -14,7 +14,8 @@ use cam_engine::health::{
     WINDOWS_ZONES,
 };
 use cam_engine::health::{
-    parse_airport_json, parse_netsh_wlan, parse_nmcli_wifi, region_view, wifi_security_class,
+    mac_wifi_devices, parse_airport_json, parse_netsh_wlan, parse_nmcli_wifi, region_view,
+    wifi_security_class,
 };
 use cam_engine::health::{parse_windows_env, parse_windows_processes};
 use cam_engine::health::{progress_open, service_steps, Progress};
@@ -1043,6 +1044,14 @@ fn wifi_cases() {
             c[1],
             "{}",
             c[0]
+        );
+    }
+    for c in cases(&fx, "mac_ports") {
+        assert_eq!(
+            json!(mac_wifi_devices(c["text"].as_str().unwrap())),
+            c["expect"],
+            "{}",
+            c["name"]
         );
     }
     type Parser = fn(&str) -> Option<Value>;

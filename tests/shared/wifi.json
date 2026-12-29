@@ -1,5 +1,5 @@
 {
-  "_说明": "连着的 Wi-Fi 加没加密：wifi_security_class(系统报的加密方式) → open / wep / wpa / null；三个系统的解析函数 → {ssid, security} 或 null；risk：env.wifi 是 open / wep 时环境里出一条 wifi（注意，5 分）。两个版本一致。",
+  "_说明": "连着的 Wi-Fi 加没加密：wifi_security_class(系统报的加密方式) → open / wep / wpa / null；三个系统的解析函数 → {ssid, security} 或 null；mac_ports：macOS 列网卡的输出 → 无线网卡的设备名（没连 Wi-Fi 时不去问慢的 system_profiler）；risk：env.wifi 是 open / wep 时环境里出一条 wifi（注意，5 分）。两个版本一致。",
   "class": [
     ["WPA2", "wpa"],
     ["WPA1 WPA2", "wpa"],
@@ -57,6 +57,12 @@
     {"name": "身份验证那行认不出来：不往后猜到配置文件名上", "text": "\r\nThere is 1 interface on the system:\r\n\r\n    Name                   : Wi-Fi\r\n    Description            : Intel(R) Wi-Fi 6 AX201 160MHz\r\n    GUID                   : 11111111-2222-3333-4444-555555555555\r\n    Physical address       : aa:bb:cc:dd:ee:ff\r\n    State                  : connected\r\n    SSID                   : Open\r\n    BSSID                  : 11:22:33:44:55:66\r\n    Network type           : Infrastructure\r\n    Radio type             : 802.11ac\r\n    Authentication         : Proprietary-X\r\n    Cipher                 : Unknown\r\n    Connection mode        : Auto Connect\r\n    Channel                : 36\r\n    Signal                 : 90%\r\n    Profile                : Open\r\n\r\n", "expect": null},
     {"name": "没有无线网卡", "text": "The Wireless AutoConfig Service (wlansvc) is not running.\r\n", "expect": null},
     {"name": "空的", "text": "", "expect": null}
+  ],
+  "mac_ports": [
+    {"name": "有无线网卡", "text": "\nHardware Port: Ethernet\nDevice: en0\nEthernet Address: aa:bb:cc:00:00:01\n\nHardware Port: Wi-Fi\nDevice: en1\nEthernet Address: aa:bb:cc:00:00:02\n\nHardware Port: Thunderbolt Bridge\nDevice: bridge0\nEthernet Address: aa:bb:cc:00:00:03\n", "expect": ["en1"]},
+    {"name": "只有有线", "text": "\nHardware Port: Ethernet\nDevice: en0\nEthernet Address: aa:bb:cc:00:00:01\n\nHardware Port: Ethernet Adapter (en4)\nDevice: en4\nEthernet Address: aa:bb:cc:00:00:04\n", "expect": []},
+    {"name": "老系统叫 AirPort", "text": "Hardware Port: AirPort\nDevice: en1\n", "expect": ["en1"]},
+    {"name": "空的", "text": "", "expect": []}
   ],
   "airport": [
     {"name": "WPA2 个人版", "text": "{\"SPAirPortDataType\": [{\"spairport_airport_interfaces\": [{\"_name\": \"awdl0\"}, {\"_name\": \"en0\", \"spairport_status_information\": \"spairport_status_connected\", \"spairport_current_network_information\": {\"_name\": \"HomeNet\", \"spairport_network_channel\": \"36 (5GHz, 80MHz)\", \"spairport_security_mode\": \"spairport_security_mode_wpa2_personal\"}}], \"spairport_software_information\": {}}]}", "expect": {"ssid": "HomeNet", "security": "wpa"}},

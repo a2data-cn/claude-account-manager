@@ -11466,6 +11466,8 @@ class SharedFixtureTest(unittest.TestCase):
         for key, fn in (("nmcli", self.cam.parse_nmcli_wifi), ("netsh", self.cam.parse_netsh_wlan), ("airport", self.cam.parse_airport_json)):
             for c in fx[key]:
                 self.assertEqual(fn(c["text"]), c["expect"], f"{key}：{c['name']}")
+        for c in fx["mac_ports"]:
+            self.assertEqual(self.cam.mac_wifi_devices(c["text"]), c["expect"], c["name"])
         now = dt.datetime.now(dt.timezone.utc).isoformat()
         for c in fx["risk"]:
             data = {"region": {"loc": "US", "checked_at": now, "env": {"proxy": [], "tunnel": None, "wifi": c["wifi"]}}}

@@ -15666,6 +15666,32 @@ def parse_airport_json(text):
     return None
 
 
+def mac_wifi_devices(text):
+    """networksetup -listallhardwareports 的输出 → 无线网卡的设备名（["en1"]）；没有无线网卡是空列表。"""
+    out, wifi = [], False
+    for line in (text or "").splitlines():
+        key, _, val = line.partition(":")
+        key, val = key.strip().lower(), val.strip()
+        if key == "hardware port":
+            wifi = "wi-fi" in val.lower() or "airport" in val.lower()
+        elif key == "device" and wifi and val:
+            out.append(val)
+    return out
+
+
+def mac_wifi_idle():
+    """macOS：确定没连着 Wi-Fi（没有无线网卡，或者无线网卡都没连上）返回 True，这时不用去问 system_profiler（它一次要好几秒）。
+    网卡列不出来、状态读不出来返回 False，照常去问。"""
+    ports = _run_text(["networksetup", "-listallhardwareports"])
+    if "hardware port" not in ports.lower():
+        return False
+    for dev in mac_wifi_devices(ports):
+        st = _run_text(["ifconfig", dev])
+        if not st.strip() or "status: active" in st:
+            return False
+    return True
+
+
 def wifi_info():
     """现在连着的 Wi-Fi：{"ssid": 名字或 None, "security": "open" | "wep" | "wpa"}；有线、没连、读不出来返回 None。
     同一张网上 WIFI_REUSE_SECS 秒内不重查。测试用 CAM_TEST_WIFI="open:CafeFree"（空字符串：没连 Wi-Fi）。"""
@@ -15680,7 +15706,7 @@ def wifi_info():
         if IS_WIN:
             v = parse_netsh_wlan(windows_env()["wlan"])
         elif IS_MAC:
-            v = parse_airport_json(_run_text(["system_profiler", "SPAirPortDataType", "-json"], timeout=WIFI_SECS))
+            v = None if mac_wifi_idle() else parse_airport_json(_run_text(["system_profiler", "SPAirPortDataType", "-json"], timeout=WIFI_SECS))
         else:
             env = dict(os.environ, LC_ALL="C")  # ACTIVE 那一列在别的语言下不是 yes / no
             v = parse_nmcli_wifi(decode_output(subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID,SECURITY", "dev", "wifi"],

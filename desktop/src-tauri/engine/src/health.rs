@@ -6936,6 +6936,35 @@ pub fn parse_netsh_wlan(text: &str) -> Option<Value> {
 
 /// system_profiler SPAirPortDataType -json 的输出里正连着的网络 → {ssid, security}；没连、认不出来返回 None。
 /// 新版 macOS 没给定位权限时名字是 <redacted>，当作不知道名字。
+/// networksetup -listallhardwareports 的输出 → 无线网卡的设备名；没有无线网卡是空的。与 cam.py 的 mac_wifi_devices 一致。
+pub fn mac_wifi_devices(text: &str) -> Vec<String> {
+    let (mut out, mut wifi) = (Vec::new(), false);
+    for line in text.lines() {
+        let (key, val) = line.split_once(':').unwrap_or((line, ""));
+        let (key, val) = (key.trim().to_lowercase(), val.trim());
+        if key == "hardware port" {
+            let v = val.to_lowercase();
+            wifi = v.contains("wi-fi") || v.contains("airport");
+        } else if key == "device" && wifi && !val.is_empty() {
+            out.push(val.to_string());
+        }
+    }
+    out
+}
+
+/// macOS：确定没连着 Wi-Fi（没有无线网卡，或者无线网卡都没连上）时不用去问 system_profiler（它一次要好几秒）。
+/// 网卡列不出来、状态读不出来返回 false，照常去问。
+fn mac_wifi_idle() -> bool {
+    let ports = run_text("networksetup", &["-listallhardwareports"]);
+    if !ports.to_lowercase().contains("hardware port") {
+        return false;
+    }
+    mac_wifi_devices(&ports).iter().all(|dev| {
+        let st = run_text("ifconfig", &[dev.as_str()]);
+        !st.trim().is_empty() && !st.contains("status: active")
+    })
+}
+
 pub fn parse_airport_json(text: &str) -> Option<Value> {
     let d: Value = serde_json::from_str(text).ok()?;
     for top in d.get("SPAirPortDataType")?.as_array()? {
@@ -6983,9 +7012,13 @@ fn wifi_info() -> Option<Value> {
             .and_then(|w| w.as_str())
             .and_then(parse_netsh_wlan)
     } else if cfg!(target_os = "macos") {
-        let mut c = Command::new("system_profiler");
-        c.args(["SPAirPortDataType", "-json"]);
-        parse_airport_json(&run_with_timeout(c, Duration::from_secs(WIFI_SECS)))
+        if mac_wifi_idle() {
+            None
+        } else {
+            let mut c = Command::new("system_profiler");
+            c.args(["SPAirPortDataType", "-json"]);
+            parse_airport_json(&run_with_timeout(c, Duration::from_secs(WIFI_SECS)))
+        }
     } else {
         let mut c = Command::new("nmcli");
         // ACTIVE 那一列在别的语言下不是 yes / no
