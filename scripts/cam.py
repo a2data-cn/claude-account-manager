@@ -357,6 +357,9 @@ TOKEN_URLS = [u for u in os.environ.get(
     "https://platform.claude.com/v1/oauth/token,https://console.anthropic.com/v1/oauth/token",
 ).split(",") if u]
 CLAUDE_WEB_BASE = os.environ.get("CAM_CLAUDE_WEB_BASE", "https://claude.ai")
+# claude.ai 上配的连接器（远程 MCP）经过的 Anthropic 地址：出口检测时也问一次。API 地址被换掉时（测试、自己搭的环境）不问，
+# 除非用 CAM_MCP_PROXY_BASE 指定；设成空字符串就是不问
+MCP_PROXY_BASE = os.environ.get("CAM_MCP_PROXY_BASE", "https://mcp-proxy.anthropic.com" if API_BASE == "https://api.anthropic.com" else "")
 USER_AGENT = f"claude-account-manager/{VERSION}"
 BACKUP_KEEP = 30
 
@@ -6590,7 +6593,7 @@ def diagnostic_text(rep):
     xl = rep.get("exit_log") or {}
     L += ["", "## 这台电脑测到过的出口（去重，不分账号）"]
     if xl.get("rows"):
-        L.append(f"- {exit_log_summary(xl)}；网页版、API、续登录三处分开记，同一个 IP 合成一行")
+        L.append(f"- {exit_log_summary(xl)}；网页版、API、续登录、连接器四处分开记，同一个 IP 合成一行")
         L += ["- " + line for line in exit_log_lines(xl)]
         L += ["- " + line.strip() for line in exit_route_lines(xl)]
     else:
@@ -14613,11 +14616,12 @@ def abuseipdb_check(ip, key, timeout=None):
 
 
 def domain_trace_urls():
-    """除了 claude.ai，还要问出口地区的 Anthropic 地址 [(主机, trace 地址)]：Claude Code 用的 API、续登录的地址。
+    """除了 claude.ai，还要问出口地区的 Anthropic 地址 [(主机, trace 地址)]：Claude Code 用的 API、续登录的地址、
+    连接器（远程 MCP）经过的 mcp-proxy（MCP_PROXY_BASE，没有就不问）。
     代理可能按域名分流，Anthropic 在这几处看到的出口不一定一样。和 claude.ai（或彼此）是同一个地址的不重复问。"""
     seen = {urllib.parse.urlparse(CLAUDE_WEB_BASE).netloc}
     out = []
-    for base in (API_BASE, TOKEN_URLS[0] if TOKEN_URLS else ""):
+    for base in (API_BASE, TOKEN_URLS[0] if TOKEN_URLS else "", MCP_PROXY_BASE):
         u = urllib.parse.urlparse(base)
         if u.scheme in ("http", "https") and u.netloc and u.netloc not in seen:
             seen.add(u.netloc)
@@ -17293,7 +17297,7 @@ def exit_log_view(data, limit=EXIT_LOG_SHOWN, now=None):
             "split": len({i for _, i, _ in cur}) > 1}
 
 
-EXIT_HOST_NAMES = {EXIT_MAIN_HOST: "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录"}
+EXIT_HOST_NAMES = {EXIT_MAIN_HOST: "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录", "mcp-proxy.anthropic.com": "连接器"}
 
 
 def exit_log_lines(view):
@@ -17998,7 +18002,7 @@ RISK_METHODS = (
     (("region", "region_unknown"), "出口地区", "official", "exit",
      "请求 claude.ai/cdn-cgi/trace，读回答里的 loc（Cloudflare 看到的出口国家）；2 秒没回应再问 www.cloudflare.com 的同一个地址。拿这个国家代码对 Anthropic 公布的支持国家 / 地区名单（anthropic.com/supported-countries；cam 里带的名单是 2026-10 对着官方页面核对的）。"),
     (("domain_region",), "各域名看到的出口", "judgement", "exit",
-     "用同样的办法分别问 api.anthropic.com 和 platform.claude.com（Claude Code 调接口、续登录用的域名），看它们看到的出口国家和上面是不是同一个。不一样就提醒；其中有落在支持名单之外的，扣得和“不支持的地区”一样多。"),
+     "用同样的办法分别问 api.anthropic.com、platform.claude.com 和 mcp-proxy.anthropic.com（Claude Code 调接口、续登录、连接器用的域名），看它们看到的出口国家和上面是不是同一个。不一样就提醒；其中有落在支持名单之外的，扣得和“不支持的地区”一样多。"),
     (("region_mismatch",), "两个来源的国家对不上", "judgement", "exit",
      "出口国家（Cloudflare 的 loc）和 IP 资料库给这个 IP 标的国家不一样时提醒。IP 资料库本身会有出入。"),
     (("ipv6_mismatch",), "IPv4 / IPv6 出口", "judgement", "exit",

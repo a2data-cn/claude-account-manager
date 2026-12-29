@@ -507,7 +507,7 @@
         "domain_region"
       ],
       "name": "各域名看到的出口",
-      "how": "用同样的办法分别问 api.anthropic.com 和 platform.claude.com（Claude Code 调接口、续登录用的域名），看它们看到的出口国家和上面是不是同一个。不一样就提醒；其中有落在支持名单之外的，扣得和“不支持的地区”一样多。",
+      "how": "用同样的办法分别问 api.anthropic.com、platform.claude.com 和 mcp-proxy.anthropic.com（Claude Code 调接口、续登录、连接器用的域名），看它们看到的出口国家和上面是不是同一个。不一样就提醒；其中有落在支持名单之外的，扣得和“不支持的地区”一样多。",
       "basis": "judgement",
       "when": "exit"
     },

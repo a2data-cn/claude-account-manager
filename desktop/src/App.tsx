@@ -922,7 +922,7 @@ function Loading() {
 /** 支持地区卡的地区中文名：浏览器自带的 Intl.DisplayNames，几个常说的按 cam 的叫法 */
 const REGION_ZH: Record<string, string> = { CN: "中国大陆", HK: "香港", MO: "澳门", TW: "台湾", XK: "科索沃" };
 const REGION_EXTRA = ["AQ", "EH"]; // 名单里都没有的另外两个（南极洲、西撒哈拉）：搜得到，结果是不在名单里
-const REGION_WHERE: Record<string, string> = { "api.anthropic.com": "Claude Code 的请求发到这里", "platform.claude.com": "续登录走这里" };
+const REGION_WHERE: Record<string, string> = { "api.anthropic.com": "Claude Code 的请求发到这里", "platform.claude.com": "续登录走这里", "mcp-proxy.anthropic.com": "连接器（远程 MCP）走这里" };
 let regionDN: { zh?: Intl.DisplayNames; en?: Intl.DisplayNames } | null = null;
 function regionNames() {
   if (!regionDN) {
@@ -1175,14 +1175,14 @@ function acctIncident(a: Account): AcctCell {
     ) : null;
   return { level: "info", body: `${ago(li.at)}：${li.text || "出过问题"}`, sub: exit };
 }
-const EXIT_HOST: Record<string, string> = { "claude.ai": "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录" };
+const EXIT_HOST: Record<string, string> = { "claude.ai": "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录", "mcp-proxy.anthropic.com": "连接器" };
 const EXIT_COLS = ["哪一处看到的", "运营商", "测到的时间"];
 
 const EXIT_TOPO_MAX = 6;
 const EXIT_TOPO_MCP = 3;
 const EXIT_TOPO_PITCH = 50;
 const EXIT_TOPO_NODE = 42;
-const EXIT_USE: Record<string, string> = { "claude.ai": "登录、网页聊天", "api.anthropic.com": "对话、工具、技能", "platform.claude.com": "换新登录凭据" };
+const EXIT_USE: Record<string, string> = { "claude.ai": "登录、网页聊天", "api.anthropic.com": "对话、工具、技能", "platform.claude.com": "换新登录凭据", "mcp-proxy.anthropic.com": "claude.ai 上配的连接器（远程 MCP）" };
 const EXIT_COLS_X = {
   plain: [
     [0, 16],
@@ -1566,7 +1566,7 @@ function ExitLogCard({ state }: { state: State }) {
           {xl.rows.length
             ? `点线是出口没单独测的去向（没设代理、只有一个出口时直接连在这个出口上）；去向右上角是上次检测的延迟，“经 XXX”是 Cloudflare 接进来的机房。有 claude 会话在回答时，对话流量走的那条线上有小点在流动，回答的会话越多流得越快；出口刚测完时现在在走的线闪一下（会话状态每几秒更新一次，出口是每次环境检测时测的）${xl.rows.length > EXIT_TOPO_MAX ? `；只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}。cam 不拦截流量：图上是每类流量发去哪、从哪个出口出去，不是逐个请求的记录；本机到出口中间经过哪些节点测不到。代理、中转、MCP 是上次环境检测时读的（MCP 包括各个项目的 .mcp.json）；中转和远程 MCP 在 Cloudflare 后面才测得到出口，“外部 IP 查询”关掉时不测。`
             : ""}
-          同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处，加上测得到的中转和远程 MCP，分开测、分开记。运营商只查网页版看到的那个 IP。出口是
+          同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录、连接器（mcp-proxy）四处，加上测得到的中转和远程 MCP，分开测、分开记。运营商只查网页版看到的那个 IP。出口是
           cam 每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。
         </p>
       </div>

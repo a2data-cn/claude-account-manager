@@ -114,6 +114,18 @@ pub fn with_login_expiry(store: &Store, data: &Value, now_ms: i64) -> Value {
     out
 }
 
+/// claude.ai 上配的连接器（远程 MCP）经过的 Anthropic 地址：出口检测时也问一次。API 地址被换掉时（测试、自己搭的环境）不问，
+/// 除非用 CAM_MCP_PROXY_BASE 指定；设成空字符串就是不问。与 cam.py 的 MCP_PROXY_BASE 一致。
+pub(crate) fn mcp_proxy_base() -> String {
+    std::env::var("CAM_MCP_PROXY_BASE").unwrap_or_else(|_| {
+        if api_base() == "https://api.anthropic.com" {
+            "https://mcp-proxy.anthropic.com".into()
+        } else {
+            String::new()
+        }
+    })
+}
+
 pub(crate) fn api_base() -> String {
     std::env::var("CAM_API_BASE").unwrap_or_else(|_| "https://api.anthropic.com".into())
 }

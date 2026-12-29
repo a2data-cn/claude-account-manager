@@ -1448,7 +1448,11 @@ pub fn domain_trace_urls() -> Vec<(String, String)> {
         .into_iter()
         .next()
         .unwrap_or_default();
-    for base in [crate::usage::api_base(), token] {
+    for base in [
+        crate::usage::api_base(),
+        token,
+        crate::usage::mcp_proxy_base(),
+    ] {
         let Ok(u) = url::Url::parse(&base) else {
             continue;
         };
@@ -6091,7 +6095,7 @@ const RISK_METHODS: &[(&[&str], &str, &str, &str, &str)] = &[
     (&["region", "region_unknown"], "出口地区", "official", "exit",
      "请求 claude.ai/cdn-cgi/trace，读回答里的 loc（Cloudflare 看到的出口国家）；2 秒没回应再问 www.cloudflare.com 的同一个地址。拿这个国家代码对 Anthropic 公布的支持国家 / 地区名单（anthropic.com/supported-countries；cam 里带的名单是 2026-10 对着官方页面核对的）。"),
     (&["domain_region"], "各域名看到的出口", "judgement", "exit",
-     "用同样的办法分别问 api.anthropic.com 和 platform.claude.com（Claude Code 调接口、续登录用的域名），看它们看到的出口国家和上面是不是同一个。不一样就提醒；其中有落在支持名单之外的，扣得和“不支持的地区”一样多。"),
+     "用同样的办法分别问 api.anthropic.com、platform.claude.com 和 mcp-proxy.anthropic.com（Claude Code 调接口、续登录、连接器用的域名），看它们看到的出口国家和上面是不是同一个。不一样就提醒；其中有落在支持名单之外的，扣得和“不支持的地区”一样多。"),
     (&["region_mismatch"], "两个来源的国家对不上", "judgement", "exit",
      "出口国家（Cloudflare 的 loc）和 IP 资料库给这个 IP 标的国家不一样时提醒。IP 资料库本身会有出入。"),
     (&["ipv6_mismatch"], "IPv4 / IPv6 出口", "judgement", "exit",

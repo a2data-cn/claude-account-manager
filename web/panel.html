@@ -2998,7 +2998,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     const info = st.regions;
     if (!info || !(info.supported || []).length) return "";  // 旧版后台没有
     const reg = st.region || {};
-    const WHERE = { "api.anthropic.com": "Claude Code 的请求发到这里", "platform.claude.com": "续登录走这里" };
+    const WHERE = { "api.anthropic.com": "Claude Code 的请求发到这里", "platform.claude.com": "续登录走这里", "mcp-proxy.anthropic.com": "连接器（远程 MCP）走这里" };
     const seen = (loc, status) => `${flag(loc)}${esc(regionZh(loc))}（${esc(loc)}）<span class="chip ${status === "supported" ? "c-ok" : "st-error"}">${status === "supported" ? "支持" : "不在名单"}</span>`;
     const doms = reg.domains || [];
     const rows = [
@@ -3197,12 +3197,12 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // ---- 出口记录卡（state.exit_log）：这台电脑测到过的出口按 IP 去重，一个 IP 一行——哪几处看到过（网页版 claude.ai、
   // Claude Code 的 API、续登录的地址，代理按域名分流时三处可能不一样）、运营商和 IP 类型、第一次和最近一次测到、当时在用的号。
   // 都是后台每次环境检测时记的，这里不联网
-  const EXIT_HOST = { "claude.ai": "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录" };
+  const EXIT_HOST = { "claude.ai": "网页版", "api.anthropic.com": "API", "platform.claude.com": "续登录", "mcp-proxy.anthropic.com": "连接器" };
   // 连线图：本机 →（代理 / VPN）→ 出口 IP → 去向。现在在走的线是实线，以前走过的是虚线；分流时没带网页版的那个出口标成提醒色。
   // 出口只测得到网页版、API、续登录三处；第三方中转、远程 MCP 服务器、别的网站（抓网页、Bash 联网）画在“出口没测”后面，点线。
   // 只画最近几个 IP（EXIT_TOPO_MAX）。本机到出口中间具体经过哪些节点测不到，不画
   const EXIT_TOPO_MAX = 6, EXIT_TOPO_MCP = 3, EXIT_TOPO_PITCH = 50, EXIT_TOPO_NODE = 42;
-  const EXIT_USE = { "claude.ai": "登录、网页聊天", "api.anthropic.com": "对话、工具、技能", "platform.claude.com": "换新登录凭据" };
+  const EXIT_USE = { "claude.ai": "登录、网页聊天", "api.anthropic.com": "对话、工具、技能", "platform.claude.com": "换新登录凭据", "mcp-proxy.anthropic.com": "claude.ai 上配的连接器（远程 MCP）" };
   const EXIT_COLS_X = { plain: [[0, 16], [24, 60], [70, 100]], via: [[0, 11], [16, 31], [37, 65], [73, 100]] };
   // 去向叫什么：Anthropic 那三处用固定的名字，中转、远程 MCP 按上次环境检测读到的配置叫，别的写主机名
   function exitHostName(xl, h) {
@@ -3348,7 +3348,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
     return `<div class="cards one"><div class="panel ecard c-exits"><h3><span class="eico"><svg><use href="#i-pin"/></svg></span>出口记录 ${chips}</h3>
       ${exitTopo(st)}${rows ? exitMoves(xl) + exitKinds(xl) : ""}
       ${rows ? `<div class="acct-grid"><div class="ag-h">出口 IP</div><div class="ag-h">哪一处看到的</div><div class="ag-h">运营商</div><div class="ag-h">测到的时间</div>${rows}</div>` : ""}
-      <p class="hint">${split}${note}${rows ? `点线是出口没单独测的去向（没设代理、只有一个出口时直接连在这个出口上）；去向右上角是上次检测的延迟，“经 XXX”是 Cloudflare 接进来的机房。有 claude 会话在回答时，对话流量走的那条线上有小点在流动，回答的会话越多流得越快；出口刚测完时现在在走的线闪一下（会话状态每几秒更新一次，出口是每次环境检测时测的）${(xl.rows || []).length > EXIT_TOPO_MAX ? `；只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}。cam 不拦截流量：图上是每类流量发去哪、从哪个出口出去，不是逐个请求的记录；本机到出口中间经过哪些节点测不到。代理、中转、MCP 是上次环境检测时读的（MCP 包括各个项目的 .mcp.json）；中转和远程 MCP 在 Cloudflare 后面才测得到出口，“外部 IP 查询”关掉时不测。` : ""}同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录三处，加上测得到的中转和远程 MCP，分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam 每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。</p></div></div>`;
+      <p class="hint">${split}${note}${rows ? `点线是出口没单独测的去向（没设代理、只有一个出口时直接连在这个出口上）；去向右上角是上次检测的延迟，“经 XXX”是 Cloudflare 接进来的机房。有 claude 会话在回答时，对话流量走的那条线上有小点在流动，回答的会话越多流得越快；出口刚测完时现在在走的线闪一下（会话状态每几秒更新一次，出口是每次环境检测时测的）${(xl.rows || []).length > EXIT_TOPO_MAX ? `；只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}。cam 不拦截流量：图上是每类流量发去哪、从哪个出口出去，不是逐个请求的记录；本机到出口中间经过哪些节点测不到。代理、中转、MCP 是上次环境检测时读的（MCP 包括各个项目的 .mcp.json）；中转和远程 MCP 在 Cloudflare 后面才测得到出口，“外部 IP 查询”关掉时不测。` : ""}同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录、连接器（mcp-proxy）四处，加上测得到的中转和远程 MCP，分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam 每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。</p></div></div>`;
   }
 
   function envCard(st) {
