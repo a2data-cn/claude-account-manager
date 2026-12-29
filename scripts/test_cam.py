@@ -10798,11 +10798,20 @@ exit 2""")
         with open(os.path.join(directory, "plan-usage-history.json"), "w") as f:
             json.dump({"version": version, "samples": samples}, f)
 
+    @staticmethod
+    def _has_zstd():
+        """这个 Python 解不解得开 zstd：3.14+ 自带，更早的要装可选依赖（scripts/requirements-desktop.txt）。没有时压缩缓存那几步跳过。"""
+        import importlib.util
+        try:
+            return bool(importlib.util.find_spec("compression.zstd") or importlib.util.find_spec("zstandard"))
+        except (ImportError, ValueError):
+            return bool(importlib.util.find_spec("zstandard"))
+
     def test_desktop_quota_reads_plain_and_zstd_cache_with_eof(self):
         store, acc, directory, fixture = self._desktop_quota_setup()
         path = os.path.join(directory, "Cache", "Cache_Data", "sample_0")
         os.makedirs(os.path.dirname(path))
-        for field in ("plain_entry_base64", "zstd_entry_base64"):
+        for field in ("plain_entry_base64", "zstd_entry_base64") if self._has_zstd() else ("plain_entry_base64",):
             with open(path, "wb") as f:
                 f.write(base64.b64decode(fixture[field]))
             result = self.cam.fetch_desktop_usage(store, acc)
@@ -10875,8 +10884,9 @@ exit 2""")
 
     def test_desktop_quota_zstd_output_limit_and_missing_decoder(self):
         store, acc, directory, fixture = self._desktop_quota_setup()
-        with self.assertRaisesRegex(ValueError, "超过读取上限"):
-            self.cam._desktop_decode_usage(base64.b64decode(fixture["oversize_zstd_base64"]))
+        if self._has_zstd():  # 没有解压库时上限那一步测不了；“没有解压库怎么说”照测
+            with self.assertRaisesRegex(ValueError, "超过读取上限"):
+                self.cam._desktop_decode_usage(base64.b64decode(fixture["oversize_zstd_base64"]))
         path = self._desktop_cache_entry(directory, fixture)
         with open(path, "wb") as f:
             f.write(base64.b64decode(fixture["zstd_entry_base64"]))
@@ -12887,6 +12897,7 @@ class InstallTest(unittest.TestCase):
             self.env[k] = OFFLINE
         self.env["CAM_TOKEN_URLS"] = OFFLINE + "/v1/oauth/token"
         self.env["CAM_STATUS_SUMMARY_URLS"] = OFFLINE + "/summary.json"
+        self.env["CAM_TEST_DESKTOP_APPS"] = ""  # 不看本机真装着的 Claude 桌面版
         self.env["CAM_TEST_PROC_ROOT"] = os.path.join(self.tmp, "proc")  # cam doctor 不读本机真实的进程
         os.makedirs(self.env["CAM_TEST_PROC_ROOT"])
         self.rc = os.path.join(self.home, ".bash_profile" if sys.platform == "darwin" else ".bashrc")

@@ -1701,12 +1701,12 @@ def quit_claude_processes(wait=QUIT_WAIT):
             if not alive:
                 break
         now = time.monotonic()
-        if now >= end:
-            break
-        if hard_at is not None and now >= hard_at:
+        if hard_at is not None and now >= hard_at:  # 先于“到时限了”：电脑忙、这一圈睡过了头也照样补这一下
             hard_at = None
             for pid in alive:
                 _quiet(_kill_pid, pid, True)
+        if now >= end:
+            break
     return {"ended": len(targets) - len(alive), **env_purge_running(left)}
 
 
@@ -4062,6 +4062,9 @@ def _desktop_has_login(path):
 
 
 def _desktop_candidates():
+    t = os.environ.get("CAM_TEST_DESKTOP_APPS")  # 测试用：桌面版可能装在哪（用系统的路径分隔符隔开，空字符串：哪都没有），不看本机真装着的那份
+    if t is not None:
+        return [p for p in t.split(os.pathsep) if p]
     if IS_MAC:
         return ["/Applications/Claude.app", os.path.expanduser("~/Applications/Claude.app")]
     if IS_WIN:
@@ -4985,11 +4988,13 @@ def session_count(max_age=20):
     """
     now = time.monotonic()
     last = _SESSION_CACHE[1]
+    # 没数过（或要现数）：当场数，放在看缓存新不新之前——有的系统上 monotonic 从进程启动时算起，刚启动那 20 秒里“0.0（没数过）”看着像刚数过。
+    # <= 是因为 Windows 的 monotonic 一格 15 毫秒，max_age=0 时两次调用可能在同一格里
+    if not _SESSION_CACHE[0] or max_age <= 0:
+        _count_sessions(now or 1e-9)
+        return _SESSION_CACHE[1]
     if now - _SESSION_CACHE[0] < max_age:
         return last
-    if not _SESSION_CACHE[0] or max_age <= 0:  # 没数过（或要现数）：当场数。>=/<= 是因为 Windows 的 monotonic 一格 15 毫秒，max_age=0 时两次调用可能在同一格里
-        _count_sessions(now)
-        return _SESSION_CACHE[1]
     if _SESSION_COUNTING.acquire(blocking=False):
         _SESSION_CACHE[0] = now  # 先把时间记上：数的这几百毫秒里再来的请求直接拿旧数，不再起线程
         threading.Thread(target=_count_sessions_bg, args=(now,), daemon=True).start()
