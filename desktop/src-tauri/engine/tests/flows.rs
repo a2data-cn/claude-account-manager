@@ -453,6 +453,10 @@ impl Env {
         std::env::set_var("CAM_TEST_HISTORY", ""); // 不读这台电脑真的命令历史
         std::env::set_var("CAM_TEST_PROCS", ""); // 不看这台电脑真的进程（远程控制软件那一项）
         std::env::set_var("CAM_TEST_LAN_IP", ""); // 不拿真的局域网地址去连面板、代理的端口
+        std::env::set_var("CAM_TEST_LISTEN", ""); // 不问这台电脑真的在听哪些端口
+        std::env::set_var("CAM_TEST_VPN_PROCS", ""); // 不扫描 VPN 进程
+        std::env::set_var("CAM_TEST_INTERFACES", ""); // 不扫描虚拟网卡
+        std::env::set_var("CAM_TEST_KEYBOARD", ""); // 不检测键盘布局
         std::env::set_var("CAM_TEST_PROXY", ""); // 不读本机的系统代理设置
         std::env::set_var("CAM_TEST_TZ", "America/New_York=US"); // 跑测试的机器时区不定，固定成和假出口一致
         std::env::set_var("CAM_TEST_ROUTE_IF", "");

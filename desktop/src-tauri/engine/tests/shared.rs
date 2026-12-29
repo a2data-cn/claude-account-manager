@@ -1368,8 +1368,9 @@ fn session_cases() {
 fn security_cases() {
     use cam_engine::health::{clean_history, key_assignment};
     use cam_engine::health::{
-        hook_name, is_proxy_proc, listen_summary, local_port_labels, mcp_servers, parse_listen,
-        remote_apps, scan_keys, settings_security,
+        env_extra_items, hook_name, iface_names, is_proxy_proc, listen_summary, local_port_labels,
+        mcp_servers, parse_keyboard, parse_listen, remote_apps, scan_keys, settings_security,
+        vpn_processes,
     };
     let fx = fixture("security.json");
     let head =
@@ -1450,6 +1451,30 @@ fn security_cases() {
     for c in cases(&fx, "listen_summary") {
         let got = listen_summary(c["socks"].as_array().unwrap());
         assert_eq!(got, c["want"], "{}", c["name"]);
+    }
+    for c in cases(&fx, "vpn_procs") {
+        let names: Vec<String> = c["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(json!(vpn_processes(&names)), c["want"], "{}", c["name"]);
+    }
+    for c in cases(&fx, "ifaces") {
+        let got = iface_names(c["text"].as_str().unwrap(), c["flavor"].as_str().unwrap());
+        assert_eq!(json!(got), c["names"], "{}", c["name"]);
+    }
+    for c in cases(&fx, "keyboards") {
+        let got = parse_keyboard(c["text"].as_str().unwrap(), c["flavor"].as_str().unwrap());
+        assert_eq!(json!(got), c["want"], "{}", c["name"]);
+    }
+    for c in cases(&fx, "env_extra") {
+        let got: Vec<Value> = env_extra_items(&c["env"])
+            .iter()
+            .map(|i| json!({"kind": i["kind"], "level": i["level"], "text": i["text"]}))
+            .collect();
+        assert_eq!(json!(got), c["want"], "{}", c["name"]);
     }
     let now = chrono::Utc::now().to_rfc3339();
     let kinds = [

@@ -15395,8 +15395,10 @@ def is_proxy_proc(name):
 
 
 def parse_listen(text, flavor):
-    """系统命令的输出 → 在听的 TCP 端口 [{port, addr, proc}]。flavor：lsof（lsof -nP +c 0 -iTCP -sTCP:LISTEN）、ss（ss -ltnp）、
-    netstat（Windows 的 netstat -ano -p TCP，proc 是进程号）。addr 去掉方括号和 %网卡；看不懂的行跳过。"""
+    """系统命令的输出 → 在听的端口 [{port, addr, proc}]。flavor：lsof（lsof -nP +c 0 -iTCP -sTCP:LISTEN）、ss（ss -ltnp）、
+    netstat（Windows 的 netstat -ano -p TCP，proc 是进程号）；UDP 的是 lsof-udp（lsof -nP +c 0 -iUDP）、ss-udp（ss -lunp）、
+    netstat-udp（netstat -ano -p UDP），这几种每条多一个 udp: True，已经连到对方的（地址里带 ->）不算。
+    addr 去掉方括号和 %网卡；看不懂的行跳过。"""
     out = []
     for line in str(text or "").splitlines():
         f = line.split()
@@ -15411,25 +15413,42 @@ def parse_listen(text, flavor):
         elif flavor == "netstat":
             if len(f) >= 5 and f[0].upper() == "TCP" and f[2] in ("0.0.0.0:0", "[::]:0"):
                 local, proc = f[1], f[4]
-        if not local or ":" not in local:
+        elif flavor == "lsof-udp":
+            if len(f) >= 3 and f[-2] == "UDP":
+                local, proc = f[-1], f[0].replace("\\x20", " ")
+        elif flavor == "ss-udp":
+            if len(f) >= 5 and f[0] == "UNCONN":
+                m = re.search(r'users:\(\("([^"]*)"', line)
+                local, proc = f[3], m.group(1) if m else ""
+        elif flavor == "netstat-udp":
+            if len(f) >= 4 and f[0].upper() == "UDP" and f[2] == "*:*":
+                local, proc = f[1], f[3]
+        if not local or ":" not in local or "->" in local:
             continue
         addr, _, port = local.rpartition(":")
         if not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) < 65536:
             continue
         out.append({"port": int(port), "addr": addr.strip("[]").split("%")[0], "proc": proc})
+        if flavor.endswith("-udp"):
+            out[-1]["udp"] = True
     return out
 
 
 def listen_summary(socks):
-    """在听的端口 → {n: 一共几个端口, proxy: [{port, name, proc, wide}]}。proxy 只留代理软件的：进程名像（is_proxy_proc）或者端口是
-    LOCAL_PROXY_PORTS 里的；一个端口一条，按端口号排；wide：在所有网卡上听。"""
+    """在听的端口 → {n: 一共几个 TCP 端口, proxy: [{port, name, proc, wide}]}。proxy 只留代理软件的：进程名像（is_proxy_proc）或者端口是
+    LOCAL_PROXY_PORTS 里的；一个端口一条，按端口号排；wide：在所有网卡上听。UDP 的（udp: True）只看进程名（默认端口说的是 TCP），
+    留下的带 udp: True，排在同号的 TCP 后面，不算进 n。"""
     names = dict(LOCAL_PROXY_PORTS)
     by = {}
     for x in socks:
-        e = by.setdefault(x["port"], {"port": x["port"], "name": names.get(x["port"], ""), "proc": "", "wide": False})
+        udp = x.get("udp") is True
+        e = by.setdefault((x["port"], udp), {"port": x["port"], "name": "" if udp else names.get(x["port"], ""), "proc": "", "wide": False})
         e["proc"] = e["proc"] or x["proc"]
         e["wide"] = e["wide"] or x["addr"] in LISTEN_WIDE
-    return {"n": len(by), "proxy": [e for _, e in sorted(by.items()) if e["name"] or is_proxy_proc(e["proc"])]}
+        if udp:
+            e["udp"] = True
+    return {"n": sum(1 for _, udp in by if not udp),
+            "proxy": [e for _, e in sorted(by.items()) if e["name"] or is_proxy_proc(e["proc"])]}
 
 
 def listen_entries(env):
@@ -15441,10 +15460,11 @@ def listen_entries(env):
         port = p.get("port") if isinstance(p, dict) else None
         if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
             continue
-        e = {"port": port, "name": names.get(port, ""), "proc": p["proc"] if isinstance(p.get("proc"), str) else "",
-             "wide": p.get("wide") is True}
+        udp = p.get("udp") is True
+        e = {"port": port, "name": "" if udp else names.get(port, ""), "proc": p["proc"] if isinstance(p.get("proc"), str) else "",
+             "wide": p.get("wide") is True, "udp": udp}
         if e["name"] or e["proc"]:
-            by[port] = e
+            by[(port, udp)] = e
     return [by[k] for k in sorted(by)]
 
 
@@ -15452,7 +15472,7 @@ def listen_text(env):
     """“本机开着的代理端口”那一条的正文，没有要列的是 ""。"""
     parts = []
     for e in listen_entries(env):
-        bits = [e["name"]] if e["name"] else []
+        bits = ["UDP"] if e["udp"] else [e["name"]] if e["name"] else []
         if e["proc"]:
             bits.append("进程 " + e["proc"])
         if e["wide"]:
@@ -15466,12 +15486,15 @@ def listen_text(env):
 
 
 def listen_sockets():
-    """问系统现在哪些 TCP 端口在听，[{port, addr, proc}]；查不出来是 []。不是管理员时别的用户的进程看不到。"""
+    """问系统现在哪些端口在听（TCP 和 UDP），[{port, addr, proc}]，UDP 的带 udp: True；查不出来是 []。
+    不是管理员时别的用户的进程看不到。"""
+    def ask(cmd, flavor):
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=10, **NO_WINDOW)
+        return parse_listen(r.stdout, flavor)
+
     try:
         if IS_WIN:
-            r = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace", timeout=10,
-                               **NO_WINDOW)
-            socks = parse_listen(r.stdout, "netstat")
+            socks = ask(["netstat", "-ano", "-p", "TCP"], "netstat") + ask(["netstat", "-ano", "-p", "UDP"], "netstat-udp")
             try:
                 names = {str(pid): name for pid, _, name, *_ in windows_processes(WIN_PROCS_SECS)}
             except OSError:
@@ -15479,9 +15502,9 @@ def listen_sockets():
             for x in socks:
                 x["proc"] = names.get(x["proc"], "")
             return socks
-        cmd, flavor = (["lsof", "-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN"], "lsof") if IS_MAC else (["ss", "-ltnp"], "ss")
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=10)
-        return parse_listen(r.stdout, flavor)
+        if IS_MAC:
+            return ask(["lsof", "-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN"], "lsof") + ask(["lsof", "-nP", "+c", "0", "-iUDP"], "lsof-udp")
+        return ask(["ss", "-ltnp"], "ss") + ask(["ss", "-lunp"], "ss-udp")
     except (OSError, subprocess.SubprocessError):
         return []
 
@@ -15508,11 +15531,11 @@ def local_ports():
             return None
 
     summary = listen_summary(listen_sockets())
-    have = {e["port"] for e in summary["proxy"]}
+    have = {e["port"] for e in summary["proxy"] if not e.get("udp")}
     from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
     with ThreadPoolExecutor(max_workers=len(LOCAL_PROXY_PORTS)) as pool:
         extra = local_port_labels([p for p in pool.map(_open, [p for p, _ in LOCAL_PROXY_PORTS]) if p and p not in have])
-    out = sorted(summary["proxy"] + [dict(p, proc="", wide=False) for p in extra], key=lambda e: e["port"])
+    out = sorted(summary["proxy"] + [dict(p, proc="", wide=False) for p in extra], key=lambda e: (e["port"], e.get("udp") is True))
     return out, summary["n"] or None
 
 
@@ -16133,24 +16156,55 @@ VPN_PROCESS_NAMES = {
 }
 
 
+def vpn_processes(names):
+    """进程名 → 在跑的 VPN / 代理客户端 [{"process": 认出它的那个名字, "name": 显示名}]，同一个显示名只列一次。
+    先对 VPN_PROCESS_NAMES（进程名不分大小写、可以带路径和 .exe；Linux 的进程名最长 15 个字，被截短的也认）；表里没有、
+    但进程名像代理软件的（is_proxy_proc，比如 verge-mihomo、ClashX Pro）也算，显示名就用进程名。和 Rust 版一致。"""
+    seen = {}
+    for n in names:
+        b = re.split(r"[\\/]", str(n or "").strip())[-1].lower()
+        b = b[:-4] if b.endswith(".exe") else b
+        if not b:
+            continue
+        hit = False
+        for key, label in VPN_PROCESS_NAMES.items():
+            if b == key or (len(b) == 15 and key.startswith(b)):
+                hit = True
+                seen.setdefault(label, key)
+        if not hit and is_proxy_proc(b):
+            seen.setdefault(b, b)
+    return [{"process": proc, "name": label} for label, proc in seen.items()]
+
+
 def vpn_process_scan(names=None):
-    """进程名 → 检测到的 VPN / 代理客户端 [{"process": 进程名, "name": 显示名}]。
-    测试用 CAM_TEST_VPN_PROCS="clash,v2ray"（空字符串跳过）。"""
+    """本机在跑的 VPN / 代理客户端（vpn_processes）。测试用 CAM_TEST_VPN_PROCS="clash,v2ray"（空字符串跳过）。"""
     t = os.environ.get("CAM_TEST_VPN_PROCS")
     if t is not None:
         if not t:
             return []
         return [{"process": x, "name": VPN_PROCESS_NAMES.get(x, x)} for x in t.split(",") if x]
-    if names is None:
-        names = process_names()
-    seen = {}
-    for n in names:
-        b = re.split(r"[\\/]", str(n or "").strip())[-1].lower()
-        b = b[:-4] if b.endswith(".exe") else b
-        for key, label in VPN_PROCESS_NAMES.items():
-            if b and (b == key or (len(b) == 15 and key.startswith(b))) and label not in seen:
-                seen[label] = key
-    return [{"process": proc, "name": label} for label, proc in seen.items()]
+    return vpn_processes(process_names() if names is None else names)
+
+
+def iface_names(text, flavor):
+    """系统命令的输出 → 网卡名。flavor：netsh（Windows 的 netsh interface show interface，第四列起是名字）、
+    ifconfig（macOS 的 ifconfig -l）、ip（Linux 的 ip -o link show）。"""
+    out = []
+    for line in str(text or "").splitlines():
+        if flavor == "netsh":
+            parts = line.split()
+            if len(parts) >= 4:
+                out.append(" ".join(parts[3:]))
+        elif flavor == "ifconfig":
+            out.extend(line.split())
+        elif flavor == "ip" and ":" in line:
+            out.append(line.split(":")[1].strip().split("@")[0])
+    return out
+
+
+def virtual_nics(names):
+    """网卡名 → 像 VPN / 隧道接口的 [{"name", "type"}]（tunnel_kind）。"""
+    return [{"name": n, "type": tunnel_kind(n)} for n in names if tunnel_kind(n)]
 
 
 def virtual_interfaces():
@@ -16161,35 +16215,53 @@ def virtual_interfaces():
         if not t:
             return []
         return [{"name": p.split(":")[0], "type": p.split(":", 1)[1] if ":" in p else "unknown"} for p in t.split(",") if p]
-    out = []
     try:
         if IS_WIN:
-            txt = _run_text(["netsh", "interface", "show", "interface"])
-            for line in txt.splitlines():
-                parts = line.split()
-                if len(parts) >= 4:
-                    name = " ".join(parts[3:])
-                    k = tunnel_kind(name)
-                    if k:
-                        out.append({"name": name, "type": k})
-        else:
-            if IS_MAC:
-                txt = _run_text(["ifconfig", "-l"])
-                ifaces = txt.strip().split()
-            else:
-                txt = _run_text(["ip", "-o", "link", "show"])
-                ifaces = [line.split(":")[1].strip().split("@")[0] for line in txt.splitlines() if ":" in line]
-            for iface in ifaces:
-                k = tunnel_kind(iface)
-                if k:
-                    out.append({"name": iface, "type": k})
+            return virtual_nics(iface_names(_run_text(["netsh", "interface", "show", "interface"]), "netsh"))
+        if IS_MAC:
+            return virtual_nics(iface_names(_run_text(["ifconfig", "-l"]), "ifconfig"))
+        return virtual_nics(iface_names(_run_text(["ip", "-o", "link", "show"]), "ip"))
     except (OSError, subprocess.SubprocessError):
-        pass
-    return out
+        return []
+
+
+KEYBOARD_EN_WORDS = ("abc", "us", "u.s.", "british", "australian", "dvorak", "colemak")
+
+
+def parse_keyboard(text, flavor):
+    """系统命令的输出 → 键盘布局 {"layout", "lang"} 或 None。flavor：mac（defaults read com.apple.HIToolbox AppleSelectedInputSources）、
+    win（PowerShell 拼出来的“名字|语言标签”）、linux（setxkbmap -query）。lang 认不出来是 None。和 Rust 版一致。"""
+    text = str(text or "")
+    if flavor == "mac":
+        for line in text.splitlines():
+            line = line.strip().strip('"').strip(",").strip('"')
+            if "KeyboardLayout Name" in line or "Input Mode" in line:
+                name = line.split("=", 1)[1].strip().strip(";").strip().strip('"') if "=" in line else line
+                low = name.lower()
+                words = [w for w in re.split(r"[^a-z.]+", low) if w]
+                lang = ("zh" if any(w in low for w in ("chinese", "pinyin", "wubi", "cangjie", "zhuyin", ".scim.", ".tcim.")) else
+                        "ja" if "japanese" in low or "kana" in low else
+                        "ko" if "korean" in low or "hangul" in low else
+                        "en" if any(w in words for w in KEYBOARD_EN_WORDS) else None)
+                return {"layout": name, "lang": lang}
+    elif flavor == "win":
+        if "|" in text:
+            name, tag = text.strip().split("|", 1)
+            return {"layout": name, "lang": tag.split("-")[0].lower() or None}
+    elif flavor == "linux":
+        layout = None
+        for line in text.splitlines():
+            if line.strip().startswith("layout:"):
+                layout = line.split(":", 1)[1].strip()
+        if layout:
+            lang = ("zh" if "cn" in layout else "ja" if "jp" in layout else "ko" if "kr" in layout else
+                    "en" if layout in ("us", "gb", "dvorak", "colemak") else None)
+            return {"layout": layout, "lang": lang}
+    return None
 
 
 def keyboard_layout():
-    """本机键盘布局 {"layout": "...", "lang": "zh"} 或 None。
+    """本机键盘布局 {"layout": "...", "lang": "zh"} 或 None（parse_keyboard）。
     测试用 CAM_TEST_KEYBOARD="Chinese - Pinyin:zh"（空字符串跳过）。"""
     t = os.environ.get("CAM_TEST_KEYBOARD")
     if t is not None:
@@ -16199,36 +16271,37 @@ def keyboard_layout():
         return {"layout": name, "lang": lang or None}
     try:
         if IS_MAC:
-            txt = _run_text(["defaults", "read", "com.apple.HIToolbox", "AppleSelectedInputSources"])
-            for line in txt.splitlines():
-                line = line.strip().strip('"').strip(",").strip('"')
-                if "KeyboardLayout Name" in line or "Input Mode" in line:
-                    name = line.split("=", 1)[1].strip().strip(";").strip().strip('"') if "=" in line else line
-                    lang = "zh" if any(w in name.lower() for w in ("chinese", "pinyin", "wubi", "cangjie", "zhuyin")) else \
-                           "ja" if "japanese" in name.lower() or "kana" in name.lower() else \
-                           "ko" if "korean" in name.lower() or "hangul" in name.lower() else \
-                           "en" if any(w in name.lower() for w in ("abc", "us", "british", "australian", "dvorak", "colemak")) else None
-                    return {"layout": name, "lang": lang}
-        elif IS_WIN:
-            txt = _run_text(["powershell", "-NoProfile", "-Command",
-                             "(Get-WinUserLanguageList)[0].LocalizedName + '|' + (Get-WinUserLanguageList)[0].LanguageTag"])
-            if "|" in txt:
-                name, tag = txt.strip().split("|", 1)
-                lang = tag.split("-")[0].lower() if tag else None
-                return {"layout": name, "lang": lang}
-        else:
-            txt = _run_text(["setxkbmap", "-query"])
-            layout = None
-            for line in txt.splitlines():
-                if line.strip().startswith("layout:"):
-                    layout = line.split(":", 1)[1].strip()
-            if layout:
-                lang = "zh" if "cn" in layout else "ja" if "jp" in layout else "ko" if "kr" in layout else \
-                       "en" if layout in ("us", "gb", "dvorak", "colemak") else None
-                return {"layout": layout, "lang": lang}
+            return parse_keyboard(_run_text(["defaults", "read", "com.apple.HIToolbox", "AppleSelectedInputSources"]), "mac")
+        if IS_WIN:
+            return parse_keyboard(_run_text(["powershell", "-NoProfile", "-Command", KEYBOARD_PS]), "win")
+        return parse_keyboard(_run_text(["setxkbmap", "-query"]), "linux")
     except (OSError, subprocess.SubprocessError):
-        pass
-    return None
+        return None
+
+
+KEYBOARD_PS = "(Get-WinUserLanguageList)[0].LocalizedName + '|' + (Get-WinUserLanguageList)[0].LanguageTag"
+VPN_PROCESS_ADVICE = "列出本机正在运行的 VPN 和代理客户端进程。服务端看不到进程列表，但能通过 IP 类型、TLS 指纹等间接判断。"
+VIRTUAL_NIC_ADVICE = "虚拟网卡通常是 VPN / 隧道接口。默认路由是否走虚拟网卡见上方 VPN 检测项。"
+KEYBOARD_ADVICE = "键盘布局反映使用者的语言习惯。与出口地区的常用语言不一致时仅作参考，不扣分。"
+
+
+def env_extra_items(env):
+    """环境快照里的 VPN / 代理客户端进程、虚拟网卡、键盘布局 → 三条说明（都不扣分），没有的不出。和 Rust 版一致。"""
+    env = env if isinstance(env, dict) else {}
+    out = []
+    procs = [p for p in env.get("vpn_procs") or [] if isinstance(p, dict) and p.get("name")]
+    if procs:
+        out.append({"kind": "vpn_process", "level": "info", "advice": VPN_PROCESS_ADVICE,
+                    "text": "检测到 VPN / 代理客户端在运行：" + ", ".join(str(p["name"]) for p in procs[:5])})
+    nics = [n for n in env.get("virtual_nics") or [] if isinstance(n, dict) and n.get("name")]
+    if nics:
+        out.append({"kind": "virtual_nic", "level": "info", "advice": VIRTUAL_NIC_ADVICE,
+                    "text": "检测到虚拟网卡：" + ", ".join(f"{n['name']}({n.get('type')})" for n in nics[:5])})
+    kb = env.get("keyboard")
+    if isinstance(kb, dict) and kb.get("layout"):
+        out.append({"kind": "keyboard", "level": "info", "advice": KEYBOARD_ADVICE,
+                    "text": f"键盘布局：{kb['layout']}" + (f"({kb['lang']})" if kb.get("lang") else "")})
+    return out
 
 
 TCP_PROBE_SECS = 5  # 服务检测里直连一下 api.anthropic.com、claude.ai 的端口（只建 TCP 连接，不发数据）最多等多久
@@ -17390,7 +17463,7 @@ def region_view(data):
         return {"loc": None, "loc_name": None, "ip": None, "status": None, "checked_at": None, "message": "还没有检测过出口地区", "advice": "",
                 "warp": False, "prev_loc": None, "changed_at": None, "org": None, "asn": None, "city": None, "ip_type": None,
                 "reg_loc": None, "reg_loc_name": None, "meta_source": None, "lookup_mode": None, "failed_at": None, "fail_count": 0,
-                "plain_http": None, "wifi": None, "cc_settings": None, "domains": [], "env_at": None}
+                "plain_http": None, "wifi": None, "cc_settings": None, "domains": [], "env_at": None, "tz": None, "locale": None}
     status = region_status(c.get("loc"))
     return {"loc": c.get("loc"), "loc_name": region_name(c.get("loc")), "ip": c.get("ip"), "status": status, "checked_at": c["checked_at"],
             "message": region_message(c.get("loc"), status), "advice": REGION_ADVICE[status],
@@ -17401,6 +17474,9 @@ def region_view(data):
             "failed_at": c.get("failed_at"), "fail_count": int(c.get("fail_count") or 0),
             # 本机设置（时区、代理、hosts、安全项这些）上一次是什么时候读的；出口没查到的那几次它也会更新，所以和 checked_at 可能不一样
             "env_at": c.get("env_at") if isinstance(c.get("env_at"), str) else None,
+            # 系统的时区和语言（上次环境检测读的，没读到是 None）：面板拿来和浏览器自己的比
+            "tz": (lambda e: e.get("tz") if isinstance(e.get("tz"), str) else None)(c.get("env") if isinstance(c.get("env"), dict) else {}),
+            "locale": (lambda e: e.get("locale") if isinstance(e.get("locale"), str) else None)(c.get("env") if isinstance(c.get("env"), dict) else {}),
             # 明文网页有没有被中途改动：True 没被改，False 被改了，None 没测（关掉了外部查询、或者没连上）
             "plain_http": (c.get("plain_http") or {}).get("ok") if isinstance(c.get("plain_http"), dict) else None,
             # 连着的 Wi-Fi：{"ssid", "security": open / wep / wpa}；有线、没查到是 None
@@ -18048,7 +18124,7 @@ RISK_METHODS = (
     (("remote_app",), "远程控制软件", "measured", "env",
      "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
     (("local_ports",), "本机开着的代理端口", "measured", "env",
-     "问系统现在有哪些 TCP 端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。有就扣 5 分。"),
+     "问系统现在有哪些端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat；UDP 的只看进程名是代理软件的），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。有就扣 5 分。"),
     (("store_exposed",), "保存的登录放在哪", "measured", "env",
      "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。"),
     (("old_backups",), "放了很久的备份", "measured", "env",
@@ -18850,26 +18926,8 @@ def service_check(store=None, prog=None):
     # 代理：环境变量 + 系统设置（设了的话看它在不在运行）；VPN：默认路由
     env = r.get("env") if isinstance(r.get("env"), dict) and "proxy" in r.get("env", {}) else local_env()
     out.extend(proxy_vpn_items(env))
-    # VPN 进程检测
-    vpn_procs = (env or {}).get("vpn_procs") or []
-    if vpn_procs:
-        names = ", ".join(p["name"] for p in vpn_procs[:5])
-        add("vpn_process", "info",
-            f"检测到 VPN / 代理客户端在运行：{names}",
-            "列出本机正在运行的 VPN 和代理客户端进程。服务端看不到进程列表，但能通过 IP 类型、TLS 指纹等间接判断。")
-    # 虚拟网卡检测
-    virt_nics = (env or {}).get("virtual_nics") or []
-    if virt_nics:
-        nic_names = ", ".join(f"{n['name']}({n['type']})" for n in virt_nics[:5])
-        add("virtual_nic", "info",
-            f"检测到虚拟网卡：{nic_names}",
-            "虚拟网卡通常是 VPN / 隧道接口。默认路由是否走虚拟网卡见上方 VPN 检测项。")
-    # 键盘布局
-    kb = (env or {}).get("keyboard")
-    if isinstance(kb, dict) and kb.get("layout"):
-        add("keyboard", "info",
-            f"键盘布局：{kb['layout']}" + (f"({kb['lang']})" if kb.get("lang") else ""),
-            "键盘布局反映使用者的语言习惯。与出口地区的常用语言不一致时仅作参考，不扣分。")
+    # VPN / 代理客户端进程、虚拟网卡、键盘布局：只列出来
+    out.extend(env_extra_items(env))
     up = []
     for k, (src, h, p) in zip(proxy_keys, proxy_eps):
         why = res[k] if res[k] is not None else f"超过 {PROXY_PROBE_SECS} 秒没有回应"

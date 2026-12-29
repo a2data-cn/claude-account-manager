@@ -11390,6 +11390,16 @@ class SharedFixtureTest(unittest.TestCase):
             self.assertEqual(cam.parse_listen(c["text"], c["flavor"]), c["want"], c["name"])
         for c in fx["listen_summary"]:
             self.assertEqual(cam.listen_summary(c["socks"]), c["want"], c["name"])
+        for c in fx["vpn_procs"]:
+            self.assertEqual(cam.vpn_processes(c["names"]), c["want"], c["name"])
+        for c in fx["ifaces"]:
+            self.assertEqual(cam.iface_names(c["text"], c["flavor"]), c["names"], c["name"])
+        for c in fx["keyboards"]:
+            self.assertEqual(cam.parse_keyboard(c["text"], c["flavor"]), c["want"], c["name"])
+        for c in fx["env_extra"]:
+            got = [{k: i[k] for k in ("kind", "level", "text")} for i in cam.env_extra_items(c["env"])]
+            self.assertEqual(got, c["want"], c["name"])
+            self.assertTrue(all(i["advice"] and cam.risk_points(i) == 0 for i in cam.env_extra_items(c["env"])), c["name"])
         now = dt.datetime.now(dt.timezone.utc).isoformat()
         kinds = ("history_key", "perm_bypass", "panel_lan", "proxy_lan", "config_perm", "auto_run", "remote_app", "local_ports", "wifi")
         for c in fx["risk"]:

@@ -3351,6 +3351,73 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <p class="hint">${split}${note}${rows ? `点线是出口没单独测的去向（没设代理、只有一个出口时直接连在这个出口上）；去向右上角是上次检测的延迟，“经 XXX”是 Cloudflare 接进来的机房。有 claude 会话在回答时，对话流量走的那条线上有小点在流动，回答的会话越多流得越快；出口刚测完时现在在走的线闪一下（会话状态每几秒更新一次，出口是每次环境检测时测的）${(xl.rows || []).length > EXIT_TOPO_MAX ? `；只画最近 ${EXIT_TOPO_MAX} 个 IP` : ""}。cam 不拦截流量：图上是每类流量发去哪、从哪个出口出去，不是逐个请求的记录；本机到出口中间经过哪些节点测不到。代理、中转、MCP 是上次环境检测时读的（MCP 包括各个项目的 .mcp.json）；中转和远程 MCP 在 Cloudflare 后面才测得到出口，“外部 IP 查询”关掉时不测。` : ""}同一个 IP 只列一行；网页版（claude.ai）、API（Claude Code 的请求）、续登录、连接器（mcp-proxy）四处，加上测得到的中转和远程 MCP，分开测、分开记。运营商只查网页版看到的那个 IP。出口是 cam 每次环境检测时记的，没开着 cam 的时候不记；“设置”里点“清除地区记录”会一起清掉。</p></div></div>`;
   }
 
+  // 浏览器这一侧：面板开在哪个浏览器里，就看那个浏览器自己报的时区、语言，和 WebRTC 会露出来的地址。网页版 Claude 看到的是
+  // 浏览器这一份，不是系统那一份；和系统、出口对不上的标出来。只在面板里看，不存、不算进评分。WebRTC 要问一次 STUN 服务器，点了才测
+  const BROWSER_STUN = "stun:stun.cloudflare.com:3478", BROWSER_RTC_MS = 3000;
+  let browserRtc = null;  // null 没测；{state: "run"}；{state: "done", ips: [...]}；{state: "none"} 浏览器没有 WebRTC
+  function browserInfo() {
+    let tz = "";
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { tz = ""; }
+    const langs = (navigator.languages && navigator.languages.length ? Array.from(navigator.languages) : [navigator.language]).filter(Boolean);
+    return { tz, langs };
+  }
+  function browserRtcIps(sdpLines) {  // candidate 行里 typ srflx 的那几个地址（STUN 服务器看到的）
+    const ips = [];
+    for (const c of sdpLines) {
+      const f = String(c || "").split(/\s+/), i = f.indexOf("typ");
+      if (i > 0 && f[i + 1] === "srflx" && f[4] && !ips.includes(f[4])) ips.push(f[4]);
+    }
+    return ips;
+  }
+  async function runBrowserRtc() {
+    if (browserRtc && browserRtc.state === "run") return;
+    if (typeof RTCPeerConnection !== "function") { browserRtc = { state: "none" }; render(); return; }
+    browserRtc = { state: "run" }; render();
+    const found = [];
+    let pc = null;
+    try {
+      pc = new RTCPeerConnection({ iceServers: [{ urls: BROWSER_STUN }] });
+      pc.createDataChannel("cam");
+      const done = new Promise((ok) => {
+        pc.onicecandidate = (ev) => { if (!ev.candidate) ok(); else found.push(ev.candidate.candidate); };
+        setTimeout(ok, BROWSER_RTC_MS);
+      });
+      await pc.setLocalDescription(await pc.createOffer());
+      await done;
+    } catch (e) { /* 浏览器不让用：按没拿到算 */ }
+    try { if (pc) pc.close(); } catch (e) { /* 已经关了 */ }
+    browserRtc = { state: "done", ips: browserRtcIps(found) };
+    render();
+  }
+  function browserCard(st) {
+    const reg = st.region || {};
+    if (!reg.status) return "";  // 还没检测过：没有可比的
+    const b = browserInfo(), off = reg.lookup_mode === "off";
+    const ok = (t) => `<span class="chip c-ok">${t}</span>`, warn = (t) => `<span class="chip st-warn">${t}</span>`;
+    const tzRow = !b.tz ? "浏览器没有报时区" : `${esc(b.tz)}${!reg.tz ? "" : reg.tz === b.tz ? ok("和系统一致") : warn("和系统不一样")}`
+      + (reg.tz && reg.tz !== b.tz ? `<span class="sub">系统是 ${esc(reg.tz)}。网页版看到的是浏览器这一个；装了改时区的扩展、或者浏览器开着防指纹保护时会这样</span>` : "");
+    const lang0 = (b.langs[0] || "").split("-")[0].toLowerCase(), sys0 = String(reg.locale || "").split(/[_.-]/)[0].toLowerCase();
+    const langRow = !b.langs.length ? "浏览器没有报语言" : `${esc(b.langs.join("、"))}${!sys0 || !lang0 ? "" : sys0 === lang0 ? ok("和系统一致") : warn("和系统不一样")}`
+      + (sys0 && lang0 && sys0 !== lang0 ? `<span class="sub">系统是 ${esc(reg.locale)}。网页请求里带的 Accept-Language 是浏览器这一份</span>` : "");
+    const v6 = (ip) => ip.includes(":");
+    let rtc;
+    if (off) rtc = "外部 IP 查询已关闭，不测";
+    else if (!browserRtc) rtc = `<button type="button" class="btn" data-act="browser-rtc">测一下</button><span class="sub">让浏览器问一次 Cloudflare 的 STUN 服务器（只发一个 UDP 请求，不带账号信息），看网页能通过 WebRTC 看到哪个地址</span>`;
+    else if (browserRtc.state === "run") rtc = "正在测…";
+    else if (browserRtc.state === "none") rtc = `这个浏览器没有 WebRTC${ok("露不出来")}`;
+    else if (!browserRtc.ips.length) rtc = `没拿到地址${ok("没露出来")}<span class="sub">浏览器关了 WebRTC、扩展拦了，或者 UDP 出不去。这样网页就没法从这条路看到别的地址</span> <button type="button" class="btn" data-act="browser-rtc">再测</button>`;
+    else {
+      const same = reg.ip && browserRtc.ips.includes(reg.ip), mixed = reg.ip && browserRtc.ips.every((ip) => v6(ip) !== v6(reg.ip));
+      rtc = `<b class="ip">${browserRtc.ips.map(esc).join("、")}</b>${!reg.ip ? "" : same ? ok("和出口一致") : mixed ? "" : warn("和出口不一样")}`
+        + (!reg.ip || same ? "" : mixed ? `<span class="sub">和上面的出口（${esc(reg.ip)}）不是同一种地址（一个 IPv4、一个 IPv6），没法直接比；看“IPv4 / IPv6 双栈”那一项</span>`
+          : `<span class="sub">出口是 ${esc(reg.ip)}。浏览器里的 UDP 没跟着代理走：网页能通过 WebRTC 看到这个地址。代理软件开 TUN / 增强模式，或者在浏览器里关掉 WebRTC 的非代理 UDP，这里就不会露出来</span>`)
+        + ` <button type="button" class="btn" data-act="browser-rtc">再测</button>`;
+    }
+    const rows = [["时区", tzRow], ["语言", langRow], ["WebRTC 地址", rtc]].map(([k, v]) => `<dt>${k}</dt><dd><span class="v">${v}</span></dd>`).join("");
+    return `<div class="cards one"><div class="panel ecard c-browser"><h3><span class="eico"><svg><use href="#i-search"/></svg></span>浏览器这一侧</h3>
+      <dl class="kv">${rows}</dl>
+      <p class="hint">网页版 Claude 看到的是浏览器自己报的时区和语言，不是系统设置里的；这里看的是你打开这个面板的浏览器，平时用别的浏览器上 claude.ai 的话，用那个浏览器打开面板再看。只在这里显示，不保存，也不算进环境评分。</p></div></div>`;
+  }
   function envCard(st) {
     const reg = st.region || {};
     const ready = !!(reg.status && st.risk_score);
@@ -3359,6 +3426,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
       <div class="sec-head"><h2>环境</h2><span class="hint">本机能看到的信号：出口 IP、IP 类型、代理 / VPN、时区语言、出口变化、账号地区、安全项。只提醒，不拦任何操作</span>${envButton(ready ? "重新检测" : "立即检测")}</div>
       ${envProgAt === "result" ? "" : progHtml()}${overviewCard(st)}<div class="cards env${log ? "" : " nolog"}">${exitCard(reg)}${scoreCard(st)}${log}</div>
       ${exitLogCard(st)}
+      ${browserCard(st)}
       ${accountsCard(st)}
       ${regionsCard(st)}
       <div id="env-result">${envChecksHtml()}</div>
@@ -3428,7 +3496,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   // ---- 渲染
   let state = null, accountBusy = false;
   function syncAccountBusy() {
-    document.querySelectorAll('button[data-act]:not([data-act="select"]):not([data-act="recheck"]):not([data-act="checkup"]):not([data-act="env-fold"]):not([data-act^="env-fix"]):not([data-act="hist-clean"]):not([data-act^="purge-"]):not([data-act^="cc-"]):not([data-act="rule-rm"]), #btn-refresh, #btn-add-ok, #btn-delete')
+    document.querySelectorAll('button[data-act]:not([data-act="select"]):not([data-act="recheck"]):not([data-act="checkup"]):not([data-act="env-fold"]):not([data-act^="env-fix"]):not([data-act="hist-clean"]):not([data-act="browser-rtc"]):not([data-act^="purge-"]):not([data-act^="cc-"]):not([data-act="rule-rm"]), #btn-refresh, #btn-add-ok, #btn-delete')
       .forEach((button) => { button.disabled = accountBusy; });
   }
   // 标题旁的红绿灯：规则和卡片小面板、菜单栏图标一致。只显示最要紧的一条，其余在悬停提示里
@@ -4950,6 +5018,7 @@ dialog h3 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
   document.addEventListener("click", async (e) => {
     const re = e.target.closest("[data-act=recheck]");
     if (re) { runEnvCheck(); return; }
+    if (e.target.closest("[data-act=browser-rtc]")) { runBrowserRtc(); return; }
     if (e.target.closest("[data-act=checkup]")) { runCheckup(); return; }
     if (e.target.closest("[data-act=env-fold]")) { envChecks = null; checkup = null; envProgKept = null; envFix = null; envFixRes = null; purgeAsk = false; purgeRes = null; wipeRes = null; leftovers = null; render(); return; }
     if (e.target.closest("[data-act=hist-clean]")) { cleanHistory(); return; }

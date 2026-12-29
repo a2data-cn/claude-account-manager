@@ -2566,7 +2566,8 @@ pub fn is_proxy_proc(name: &str) -> bool {
         && (PROXY_PROCS_EXACT.contains(&b) || PROXY_PROCS_PREFIX.iter().any(|p| b.starts_with(p)))
 }
 
-/// 系统命令的输出 → 在听的 TCP 端口 [{port, addr, proc}]。flavor：lsof、ss、netstat（proc 是进程号）。
+/// 系统命令的输出 → 在听的端口 [{port, addr, proc}]。flavor：lsof、ss、netstat（proc 是进程号）；UDP 的是 lsof-udp、ss-udp、
+/// netstat-udp，这几种每条多一个 udp: true，已经连到对方的（地址里带 ->）不算。
 /// addr 去掉方括号和 %网卡；看不懂的行跳过。与 cam.py 的 parse_listen 一致（tests/shared/security.json）。
 pub fn parse_listen(text: &str, flavor: &str) -> Vec<Value> {
     let mut out = Vec::new();
@@ -2591,8 +2592,25 @@ pub fn parse_listen(text: &str, flavor: &str) -> Vec<Value> {
             {
                 (f[1], f[4].to_string())
             }
+            "lsof-udp" if f.len() >= 3 && f[f.len() - 2] == "UDP" => {
+                (f[f.len() - 1], f[0].replace("\\x20", " "))
+            }
+            "ss-udp" if f.len() >= 5 && f[0] == "UNCONN" => {
+                let p = line
+                    .split_once("users:((\"")
+                    .and_then(|(_, r)| r.split_once('"'))
+                    .map(|(n, _)| n.to_string())
+                    .unwrap_or_default();
+                (f[3], p)
+            }
+            "netstat-udp" if f.len() >= 4 && f[0].eq_ignore_ascii_case("UDP") && f[2] == "*:*" => {
+                (f[1], f[3].to_string())
+            }
             _ => continue,
         };
+        if local.contains("->") {
+            continue;
+        }
         let Some((addr, port)) = local.rsplit_once(':') else {
             continue;
         };
@@ -2605,20 +2623,25 @@ pub fn parse_listen(text: &str, flavor: &str) -> Vec<Value> {
         }
         let addr = addr.trim_matches(|c| c == '[' || c == ']');
         let addr = addr.split('%').next().unwrap_or("");
-        out.push(json!({"port": port, "addr": addr, "proc": proc}));
+        let mut row = json!({"port": port, "addr": addr, "proc": proc});
+        if flavor.ends_with("-udp") {
+            row["udp"] = json!(true);
+        }
+        out.push(row);
     }
     out
 }
 
-/// 在听的端口 → {n: 一共几个端口, proxy: [{port, name, proc, wide}]}。proxy 只留代理软件的：进程名像或者端口是
-/// LOCAL_PROXY_PORTS 里的；一个端口一条，按端口号排。与 cam.py 的 listen_summary 一致。
+/// 在听的端口 → {n: 一共几个 TCP 端口, proxy: [{port, name, proc, wide}]}。proxy 只留代理软件的：进程名像或者端口是
+/// LOCAL_PROXY_PORTS 里的；一个端口一条，按端口号排。UDP 的（udp: true）只看进程名，留下的带 udp: true，
+/// 排在同号的 TCP 后面，不算进 n。与 cam.py 的 listen_summary 一致。
 pub fn listen_summary(socks: &[Value]) -> Value {
-    let mut by: std::collections::BTreeMap<u64, (String, bool)> = Default::default();
+    let mut by: std::collections::BTreeMap<(u64, bool), (String, bool)> = Default::default();
     for x in socks {
         let Some(port) = x["port"].as_u64() else {
             continue;
         };
-        let e = by.entry(port).or_default();
+        let e = by.entry((port, x["udp"] == json!(true))).or_default();
         if e.0.is_empty() {
             e.0 = x["proc"].as_str().unwrap_or("").to_string();
         }
@@ -2626,18 +2649,23 @@ pub fn listen_summary(socks: &[Value]) -> Value {
     }
     let proxy: Vec<Value> = by
         .iter()
-        .filter_map(|(port, (proc, wide))| {
-            let name = local_port_name(*port);
-            (!name.is_empty() || is_proxy_proc(proc))
-                .then(|| json!({"port": port, "name": name, "proc": proc, "wide": wide}))
+        .filter_map(|((port, udp), (proc, wide))| {
+            let name = if *udp { "" } else { local_port_name(*port) };
+            (!name.is_empty() || is_proxy_proc(proc)).then(|| {
+                let mut e = json!({"port": port, "name": name, "proc": proc, "wide": wide});
+                if *udp {
+                    e["udp"] = json!(true);
+                }
+                e
+            })
         })
         .collect();
-    json!({"n": by.len(), "proxy": proxy})
+    json!({"n": by.keys().filter(|k| !k.1).count(), "proxy": proxy})
 }
 
 /// “本机开着的代理端口”那一条的正文，没有要列的是空的。与 cam.py 的 listen_entries + listen_text 一致。
 pub fn listen_text(env: &Value) -> String {
-    let mut by: std::collections::BTreeMap<u64, String> = Default::default();
+    let mut by: std::collections::BTreeMap<(u64, bool), String> = Default::default();
     for p in env
         .get("listen")
         .and_then(|l| l.as_array())
@@ -2650,13 +2678,16 @@ pub fn listen_text(env: &Value) -> String {
         if port == 0 || port > 65535 {
             continue;
         }
-        let name = local_port_name(port);
+        let udp = p.get("udp").and_then(|x| x.as_bool()) == Some(true);
+        let name = if udp { "" } else { local_port_name(port) };
         let proc = p.get("proc").and_then(|x| x.as_str()).unwrap_or("");
         if name.is_empty() && proc.is_empty() {
             continue;
         }
         let mut bits: Vec<String> = Vec::new();
-        if !name.is_empty() {
+        if udp {
+            bits.push("UDP".to_string());
+        } else if !name.is_empty() {
             bits.push(name.to_string());
         }
         if !proc.is_empty() {
@@ -2665,7 +2696,7 @@ pub fn listen_text(env: &Value) -> String {
         if p.get("wide").and_then(|x| x.as_bool()) == Some(true) {
             bits.push("对所有网卡开着".to_string());
         }
-        by.insert(port, format!("{port}（{}）", bits.join("，")));
+        by.insert((port, udp), format!("{port}（{}）", bits.join("，")));
     }
     if by.is_empty() {
         return String::new();
@@ -2678,10 +2709,14 @@ pub fn listen_text(env: &Value) -> String {
     format!("本机开着代理软件的端口：{}{more}", parts.join("、"))
 }
 
-/// 问系统现在哪些 TCP 端口在听，查不出来是空的。不是管理员时别的用户的进程看不到。
+/// 问系统现在哪些端口在听（TCP 和 UDP，UDP 的带 udp: true），查不出来是空的。不是管理员时别的用户的进程看不到。
 fn listen_sockets() -> Vec<Value> {
     if cfg!(windows) {
         let mut socks = parse_listen(&run_text("netstat", &["-ano", "-p", "TCP"]), "netstat");
+        socks.extend(parse_listen(
+            &run_text("netstat", &["-ano", "-p", "UDP"]),
+            "netstat-udp",
+        ));
         let rows = win_processes(Duration::from_secs(3)).unwrap_or_default();
         for x in socks.iter_mut() {
             let pid = x["proc"].as_str().unwrap_or("").to_string();
@@ -2695,10 +2730,17 @@ fn listen_sockets() -> Vec<Value> {
         return socks;
     }
     if cfg!(target_os = "macos") {
-        let out = run_text("lsof", &["-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN"]);
-        return parse_listen(&out, "lsof");
+        let tcp = run_text("lsof", &["-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN"]);
+        let mut socks = parse_listen(&tcp, "lsof");
+        socks.extend(parse_listen(
+            &run_text("lsof", &["-nP", "+c", "0", "-iUDP"]),
+            "lsof-udp",
+        ));
+        return socks;
     }
-    parse_listen(&run_text("ss", &["-ltnp"]), "ss")
+    let mut socks = parse_listen(&run_text("ss", &["-ltnp"]), "ss");
+    socks.extend(parse_listen(&run_text("ss", &["-lunp"]), "ss-udp"));
+    socks
 }
 
 /// 端口号 → [{port, name}]：只留 LOCAL_PROXY_PORTS 里有的，去重，按端口号从小到大。与 cam.py 的 local_port_labels 一致。
@@ -2745,11 +2787,344 @@ fn local_ports() -> (Vec<Value>, Option<u64>) {
     let open: Vec<u64> = jobs
         .into_iter()
         .filter_map(|j| j.join().ok().flatten())
-        .filter(|p| !out.iter().any(|e| e["port"].as_u64() == Some(*p)))
+        .filter(|p| {
+            !out.iter()
+                .any(|e| e["port"].as_u64() == Some(*p) && e["udp"] != json!(true))
+        })
         .collect();
     out.extend(plain(&open));
-    out.sort_by_key(|e| e["port"].as_u64().unwrap_or(0));
+    out.sort_by_key(|e| (e["port"].as_u64().unwrap_or(0), e["udp"] == json!(true)));
     (out, summary["n"].as_u64().filter(|n| *n > 0))
+}
+
+/// VPN / 代理客户端的进程名（小写、不带 .exe）→ 给人看的名字。与 cam.py 的 VPN_PROCESS_NAMES 一致（顺序也一样）
+pub const VPN_PROCESS_NAMES: &[(&str, &str)] = &[
+    ("openvpn", "OpenVPN"),
+    ("wireguard-go", "WireGuard"),
+    ("wg-quick", "WireGuard"),
+    ("wg", "WireGuard"),
+    ("nordvpn", "NordVPN"),
+    ("nordlynx", "NordVPN"),
+    ("expressvpn", "ExpressVPN"),
+    ("expressvpnd", "ExpressVPN"),
+    ("lightway", "ExpressVPN"),
+    ("surfshark", "Surfshark"),
+    ("protonvpn", "ProtonVPN"),
+    ("pvpn-cli", "ProtonVPN"),
+    ("protonwire", "ProtonVPN"),
+    ("mullvad-daemon", "Mullvad"),
+    ("mullvad-vpn", "Mullvad"),
+    ("clash", "Clash"),
+    ("clash-meta", "Clash Meta"),
+    ("mihomo", "mihomo (Clash)"),
+    ("v2ray", "V2Ray"),
+    ("xray", "Xray"),
+    ("sing-box", "sing-box"),
+    ("hysteria", "Hysteria"),
+    ("trojan", "Trojan"),
+    ("trojan-go", "Trojan-Go"),
+    ("ss-local", "Shadowsocks"),
+    ("sslocal", "Shadowsocks"),
+    ("shadowsocks-libev", "Shadowsocks"),
+    ("shadowsocks-rust", "Shadowsocks"),
+    ("surge-cli", "Surge"),
+    ("clashx", "ClashX"),
+    ("cfw", "Clash for Windows"),
+    ("v2rayn", "V2RayN"),
+    ("v2raya", "V2RayA"),
+    ("nekoray", "NekoRay"),
+    ("nekobox", "NekoBox"),
+    ("hiddify", "Hiddify"),
+    ("tailscaled", "Tailscale"),
+    ("tailscale", "Tailscale"),
+    ("zerotier-one", "ZeroTier"),
+    ("zerotier-cli", "ZeroTier"),
+    ("windscribe", "Windscribe"),
+    ("cyberghost", "CyberGhost"),
+    ("pia-daemon", "Private Internet Access"),
+    ("privateinternetaccess", "Private Internet Access"),
+    ("tunnelblick", "Tunnelblick"),
+    ("viscosity", "Viscosity"),
+];
+const KEYBOARD_EN_WORDS: &[&str] = &[
+    "abc",
+    "us",
+    "u.s.",
+    "british",
+    "australian",
+    "dvorak",
+    "colemak",
+];
+const KEYBOARD_PS: &str =
+    "(Get-WinUserLanguageList)[0].LocalizedName + '|' + (Get-WinUserLanguageList)[0].LanguageTag";
+const VPN_PROCESS_ADVICE: &str = "列出本机正在运行的 VPN 和代理客户端进程。服务端看不到进程列表，但能通过 IP 类型、TLS 指纹等间接判断。";
+const VIRTUAL_NIC_ADVICE: &str =
+    "虚拟网卡通常是 VPN / 隧道接口。默认路由是否走虚拟网卡见上方 VPN 检测项。";
+const KEYBOARD_ADVICE: &str =
+    "键盘布局反映使用者的语言习惯。与出口地区的常用语言不一致时仅作参考，不扣分。";
+
+/// 进程名 → 在跑的 VPN / 代理客户端 [{process, name}]，同一个显示名只列一次。先对 VPN_PROCESS_NAMES；表里没有、
+/// 但进程名像代理软件的（is_proxy_proc）也算，显示名就用进程名。与 cam.py 的 vpn_processes 一致（tests/shared/security.json）。
+pub fn vpn_processes(names: &[String]) -> Vec<Value> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let put = |label: &str, proc: &str, seen: &mut Vec<(String, String)>| {
+        if !seen.iter().any(|(l, _)| l == label) {
+            seen.push((label.to_string(), proc.to_string()));
+        }
+    };
+    for n in names {
+        let b = n
+            .trim()
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        let b = b.strip_suffix(".exe").unwrap_or(&b);
+        if b.is_empty() {
+            continue;
+        }
+        let mut hit = false;
+        for (key, label) in VPN_PROCESS_NAMES {
+            if b == *key || (b.chars().count() == 15 && key.starts_with(b)) {
+                hit = true;
+                put(label, key, &mut seen);
+            }
+        }
+        if !hit && is_proxy_proc(b) {
+            put(b, b, &mut seen);
+        }
+    }
+    seen.into_iter()
+        .map(|(label, proc)| json!({"process": proc, "name": label}))
+        .collect()
+}
+
+/// 系统命令的输出 → 网卡名。flavor：netsh、ifconfig、ip。与 cam.py 的 iface_names 一致。
+pub fn iface_names(text: &str, flavor: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        match flavor {
+            "netsh" => {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 4 {
+                    out.push(parts[3..].join(" "));
+                }
+            }
+            "ifconfig" => out.extend(line.split_whitespace().map(String::from)),
+            "ip" => {
+                if let Some(x) = line.split(':').nth(1) {
+                    out.push(x.trim().split('@').next().unwrap_or("").to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 网卡名 → 像 VPN / 隧道接口的 [{name, type}]。与 cam.py 的 virtual_nics 一致。
+pub fn virtual_nics(names: &[String]) -> Vec<Value> {
+    names
+        .iter()
+        .filter_map(|n| tunnel_kind(n, "").map(|k| json!({"name": n, "type": k})))
+        .collect()
+}
+
+/// 虚拟网卡。测试用 CAM_TEST_INTERFACES="wg0:WireGuard,tun0:VPN"（空字符串跳过）。
+fn virtual_interfaces() -> Vec<Value> {
+    if let Ok(t) = std::env::var("CAM_TEST_INTERFACES") {
+        return t
+            .split(',')
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let (name, kind) = p.split_once(':').unwrap_or((p, "unknown"));
+                json!({"name": name, "type": kind})
+            })
+            .collect();
+    }
+    let names = if cfg!(windows) {
+        iface_names(
+            &run_text("netsh", &["interface", "show", "interface"]),
+            "netsh",
+        )
+    } else if cfg!(target_os = "macos") {
+        iface_names(&run_text("ifconfig", &["-l"]), "ifconfig")
+    } else {
+        iface_names(&run_text("ip", &["-o", "link", "show"]), "ip")
+    };
+    virtual_nics(&names)
+}
+
+/// 系统命令的输出 → 键盘布局 {layout, lang} 或 None。flavor：mac、win、linux。与 cam.py 的 parse_keyboard 一致。
+pub fn parse_keyboard(text: &str, flavor: &str) -> Option<Value> {
+    match flavor {
+        "mac" => {
+            for line in text.lines() {
+                let line = line
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches(',')
+                    .trim_matches('"');
+                if !(line.contains("KeyboardLayout Name") || line.contains("Input Mode")) {
+                    continue;
+                }
+                let name = match line.split_once('=') {
+                    Some((_, v)) => v.trim().trim_matches(';').trim().trim_matches('"'),
+                    None => line,
+                };
+                let low = name.to_lowercase();
+                let has = |ws: &[&str]| ws.iter().any(|w| low.contains(w));
+                let words: Vec<&str> = low
+                    .split(|c: char| !(c.is_ascii_lowercase() || c == '.'))
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                let lang = if has(&[
+                    "chinese", "pinyin", "wubi", "cangjie", "zhuyin", ".scim.", ".tcim.",
+                ]) {
+                    Some("zh")
+                } else if has(&["japanese", "kana"]) {
+                    Some("ja")
+                } else if has(&["korean", "hangul"]) {
+                    Some("ko")
+                } else if KEYBOARD_EN_WORDS.iter().any(|w| words.contains(w)) {
+                    Some("en")
+                } else {
+                    None
+                };
+                return Some(json!({"layout": name, "lang": lang}));
+            }
+            None
+        }
+        "win" => {
+            let (name, tag) = text.trim().split_once('|')?;
+            let lang = tag.split('-').next().unwrap_or("").to_lowercase();
+            Some(json!({"layout": name, "lang": if lang.is_empty() { None } else { Some(lang) }}))
+        }
+        "linux" => {
+            let layout = text
+                .lines()
+                .filter(|l| l.trim().starts_with("layout:"))
+                .filter_map(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
+                .next_back()
+                .filter(|l| !l.is_empty())?;
+            let lang = if layout.contains("cn") {
+                Some("zh")
+            } else if layout.contains("jp") {
+                Some("ja")
+            } else if layout.contains("kr") {
+                Some("ko")
+            } else if ["us", "gb", "dvorak", "colemak"].contains(&layout.as_str()) {
+                Some("en")
+            } else {
+                None
+            };
+            Some(json!({"layout": layout, "lang": lang}))
+        }
+        _ => None,
+    }
+}
+
+/// 本机键盘布局。测试用 CAM_TEST_KEYBOARD="Chinese - Pinyin:zh"（空字符串跳过）。
+fn keyboard_layout() -> Option<Value> {
+    if let Ok(t) = std::env::var("CAM_TEST_KEYBOARD") {
+        if t.is_empty() {
+            return None;
+        }
+        let (name, lang) = t.split_once(':').unwrap_or((&t, ""));
+        return Some(
+            json!({"layout": name, "lang": if lang.is_empty() { None } else { Some(lang) }}),
+        );
+    }
+    if cfg!(target_os = "macos") {
+        let out = run_text(
+            "defaults",
+            &["read", "com.apple.HIToolbox", "AppleSelectedInputSources"],
+        );
+        return parse_keyboard(&out, "mac");
+    }
+    if cfg!(windows) {
+        let out = run_text("powershell", &["-NoProfile", "-Command", KEYBOARD_PS]);
+        return parse_keyboard(&out, "win");
+    }
+    parse_keyboard(&run_text("setxkbmap", &["-query"]), "linux")
+}
+
+/// 本机在跑的 VPN / 代理客户端。测试用 CAM_TEST_VPN_PROCS="clash,v2ray"（空字符串跳过）。
+fn vpn_process_scan(names: &[String]) -> Vec<Value> {
+    if let Ok(t) = std::env::var("CAM_TEST_VPN_PROCS") {
+        return t
+            .split(',')
+            .filter(|x| !x.is_empty())
+            .map(|x| {
+                let label = VPN_PROCESS_NAMES
+                    .iter()
+                    .find(|(k, _)| *k == x)
+                    .map(|(_, l)| *l)
+                    .unwrap_or(x);
+                json!({"process": x, "name": label})
+            })
+            .collect();
+    }
+    vpn_processes(names)
+}
+
+/// 环境快照里的 VPN / 代理客户端进程、虚拟网卡、键盘布局 → 三条说明（都不扣分），没有的不出。
+/// 与 cam.py 的 env_extra_items 一致（tests/shared/security.json）。
+pub fn env_extra_items(env: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let list = |key: &str| -> Vec<&Value> {
+        env.get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter(|x| s(x, "name").is_some_and(|n| !n.is_empty()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let procs = list("vpn_procs");
+    if !procs.is_empty() {
+        let names: Vec<&str> = procs.iter().take(5).filter_map(|p| s(p, "name")).collect();
+        out.push(
+            json!({"kind": "vpn_process", "level": "info", "advice": VPN_PROCESS_ADVICE,
+            "text": format!("检测到 VPN / 代理客户端在运行：{}", names.join(", "))}),
+        );
+    }
+    let nics = list("virtual_nics");
+    if !nics.is_empty() {
+        let names: Vec<String> = nics
+            .iter()
+            .take(5)
+            .map(|n| {
+                format!(
+                    "{}({})",
+                    s(n, "name").unwrap_or(""),
+                    s(n, "type").unwrap_or("None")
+                )
+            })
+            .collect();
+        out.push(
+            json!({"kind": "virtual_nic", "level": "info", "advice": VIRTUAL_NIC_ADVICE,
+            "text": format!("检测到虚拟网卡：{}", names.join(", "))}),
+        );
+    }
+    if let Some(layout) = env
+        .get("keyboard")
+        .and_then(|k| s(k, "layout"))
+        .filter(|l| !l.is_empty())
+    {
+        let lang = env["keyboard"]
+            .get("lang")
+            .and_then(|l| l.as_str())
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("({l})"))
+            .unwrap_or_default();
+        out.push(
+            json!({"kind": "keyboard", "level": "info", "advice": KEYBOARD_ADVICE,
+            "text": format!("键盘布局：{layout}{lang}")}),
+        );
+    }
+    out
 }
 
 /// 本机在跑的进程名（远程控制软件那一项用），查不出来是空的。测试用 CAM_TEST_PROCS="ToDesk.exe,foo"。
@@ -2919,6 +3294,7 @@ pub fn local_env() -> Value {
     let tun = default_route_tunnel();
     let (bypass, auto_run) = auto_run_info();
     let listen = local_ports();
+    let procs = process_names();
     json!({
         "tz": tz.as_ref().map(|t| t.0.clone()), "tz_cc": tz.as_ref().map(|t| t.1.clone()).unwrap_or_default(),
         "locale": lc.as_ref().map(|l| l.0.clone()), "locale_cc": lc.as_ref().and_then(|l| l.1.clone()),
@@ -2928,7 +3304,8 @@ pub fn local_env() -> Value {
         "creds_mode": creds_file_mode(),
         "wifi": wifi_info(),
         "history_keys": history_keys(), "perm_bypass": bypass, "auto_run": auto_run,
-        "config_mode": config_file_mode(), "remote": remote_apps(&process_names()), "lan": lan_exposed(),
+        "config_mode": config_file_mode(), "remote": remote_apps(&procs), "lan": lan_exposed(),
+        "vpn_procs": vpn_process_scan(&procs), "virtual_nics": virtual_interfaces(), "keyboard": keyboard_layout(),
         "listen": listen.0, "listen_n": listen.1,
         "dest": traffic_dest()
     })
@@ -4294,7 +4671,8 @@ pub fn region_view(data: &Value) -> Value {
                       "message": "还没有检测过出口地区", "advice": "", "warp": false, "prev_loc": null, "changed_at": null,
                       "org": null, "asn": null, "city": null, "ip_type": null, "reg_loc": null, "reg_loc_name": null,
                       "meta_source": null, "lookup_mode": null, "failed_at": null, "fail_count": 0,
-                      "plain_http": null, "wifi": null, "cc_settings": null, "domains": [], "env_at": null});
+                      "plain_http": null, "wifi": null, "cc_settings": null, "domains": [], "env_at": null,
+                      "tz": null, "locale": null});
     };
     let loc = s(&c, "loc").map(String::from);
     let status = region_status(loc.as_deref());
@@ -4310,6 +4688,9 @@ pub fn region_view(data: &Value) -> Value {
         "failed_at": s(&c, "failed_at"), "fail_count": c.get("fail_count").and_then(|v| v.as_i64()).unwrap_or(0),
         // 本机设置（时区、代理、hosts、安全项这些）上一次是什么时候读的；出口没查到的那几次它也会更新，所以和 checked_at 可能不一样
         "env_at": s(&c, "env_at"),
+        // 系统的时区和语言（上次环境检测读的，没读到是 null）：面板拿来和浏览器自己的比
+        "tz": c.get("env").and_then(|e| s(e, "tz")),
+        "locale": c.get("env").and_then(|e| s(e, "locale")),
         // 明文网页有没有被中途改动：true 没被改，false 被改了，null 没测（关掉了外部查询、或者没连上）
         "plain_http": c.get("plain_http").and_then(|p| p.get("ok")).and_then(|v| v.as_bool()),
         // 连着的 Wi-Fi：{ssid, security: open / wep / wpa}；有线、没查到是 null
@@ -6141,7 +6522,7 @@ const RISK_METHODS: &[(&[&str], &str, &str, &str, &str)] = &[
     (&["remote_app"], "远程控制软件", "measured", "env",
      "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
     (&["local_ports"], "本机开着的代理端口", "measured", "env",
-     "问系统现在有哪些 TCP 端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。有就扣 5 分。"),
+     "问系统现在有哪些端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat；UDP 的只看进程名是代理软件的），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。有就扣 5 分。"),
     (&["store_exposed"], "保存的登录放在哪", "measured", "env",
      "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。"),
     (&["old_backups"], "放了很久的备份", "measured", "env",
@@ -7723,6 +8104,8 @@ pub fn service_check_prog(store: &Store, prog: &Progress) -> Vec<Value> {
         .cloned()
         .unwrap_or_else(local_env);
     out.extend(proxy_vpn_items(&env));
+    // VPN / 代理客户端进程、虚拟网卡、键盘布局：只列出来
+    out.extend(env_extra_items(&env));
     let mut up = Vec::new();
     for ((src, h, p), why) in proxy_eps.iter().zip(&proxy_why) {
         if why.is_empty() {
