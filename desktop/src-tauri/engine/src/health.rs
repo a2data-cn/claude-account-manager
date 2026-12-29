@@ -1578,6 +1578,14 @@ const HOSTS_MAX: usize = 8;
 const HOSTS_ADVICE: &str = "正常用不着这样设：发往这个域名的请求（带着登录凭据）会被送到那个地址。可能是第三方中转 / 加速工具写的，也可能是恶意软件改的。\
                             不是你自己设的就把这几行删掉（Windows：C:\\Windows\\System32\\drivers\\etc\\hosts；macOS / Linux：/etc/hosts，要管理员权限），\
                             再用杀毒软件查一遍。";
+const HOSTS_LOCAL_ADVICE: &str = "指到本机，一般是你自己装的本机中转、抓包 / 调试工具在接这个域名：发往它的请求（带着登录凭据）先交给本机那个程序，再由它转出去。是你自己设的、信得过那个程序就不用管，这 10 分只是提醒；不是你设的就把这几行删掉（Windows：C:\\Windows\\System32\\drivers\\etc\\hosts；macOS / Linux：/etc/hosts，要管理员权限），再查一下本机是哪个程序在接。";
+
+/// 地址是不是本机（127.x、::1）。与 cam.py 的 is_loopback 一致。
+fn is_loopback(ip: &str) -> bool {
+    let a = ip.trim().to_lowercase();
+    a.starts_with("127.") || a == "::1"
+}
+
 const DNS_SPECIAL_ADVICE: &str =
     "装了代理软件（TUN / fake-ip）、安全软件或者家长控制时会这样：是它们在替你解析，不扣分。\
                                   你没装这类软件的话，检查 hosts 文件和系统的 DNS 设置。";
@@ -2509,7 +2517,7 @@ pub const LOCAL_PROXY_PORTS: &[(u16, &str)] = &[
     (20171, "v2rayA"),
 ];
 const LOCAL_PORT_MS: u64 = 300;
-const LOCAL_PORTS_ADVICE: &str = "本机在听哪些端口、是哪个程序开的，装在这台电脑上的程序都查得出来（Claude 的客户端也是本机的程序），所以代理软件开没开瞒不住。这里按进程名和代理软件默认的端口认，别的软件碰巧用同一个端口也会列上。代理软件不用时退出就没有了；“对所有网卡开着”的，同一个网络里的人也连得到。想看全部：macOS 用 lsof -nP -iTCP -sTCP:LISTEN，Linux 用 ss -ltnp，Windows 用 netstat -ano。cam 不关它，也不替你藏。只列出来，不扣分。";
+const LOCAL_PORTS_ADVICE: &str = "本机在听哪些端口、是哪个程序开的，装在这台电脑上的程序都查得出来（Claude 的客户端也是本机的程序），所以代理软件开没开瞒不住。这里按进程名和代理软件默认的端口认，别的软件碰巧用同一个端口也会列上。代理软件不用时退出就没有了；“对所有网卡开着”的，同一个网络里的人也连得到。想看全部：macOS 用 lsof -nP -iTCP -sTCP:LISTEN，Linux 用 ss -ltnp，Windows 用 netstat -ano。cam 不关它，也不替你藏。扣 5 分：和“默认路由走 VPN / 隧道”一样算一个轻的信号，代理软件退出以后就不扣了。";
 /// 代理软件的进程名（小写、不带路径和 .exe）：以这些开头的 / 正好是这些的。与 cam.py 一致
 pub const PROXY_PROCS_PREFIX: &[&str] = &[
     "clash",
@@ -5431,18 +5439,24 @@ pub fn risk_items(data: &Value, include_region: bool, note_age: bool) -> Vec<Val
         } else {
             String::new()
         };
-        add_plain(
-            "hosts",
-            "warn",
-            format!(
-                "hosts 文件把 {} 指到了 {}{}{}",
-                s(first, "host").unwrap_or(""),
-                s(first, "ip").unwrap_or(""),
-                more,
-                env_old
-            ),
-            HOSTS_ADVICE,
-        );
+        // 全都指到本机：多半是自己装的本机中转、调试工具，按轻的算
+        let local = hosts.iter().all(|h| is_loopback(s(h, "ip").unwrap_or("")));
+        let (host, ip) = (s(first, "host").unwrap_or(""), s(first, "ip").unwrap_or(""));
+        if local {
+            add_plain(
+                "hosts",
+                "info",
+                format!("hosts 文件把 {host} 指到了本机（{ip}）{more}{env_old}"),
+                HOSTS_LOCAL_ADVICE,
+            );
+        } else {
+            add_plain(
+                "hosts",
+                "warn",
+                format!("hosts 文件把 {host} 指到了 {ip}{more}{env_old}"),
+                HOSTS_ADVICE,
+            );
+        }
     }
     // 连着的 Wi-Fi 没加密，或者是 WEP
     if let Some(wifi) = env.as_ref().and_then(|e| e.get("wifi")) {
@@ -5728,6 +5742,7 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("proxy_down", "bad", 0),
     ("tls_intercept", "warn", 0),
     ("hosts", "warn", 20),
+    ("hosts", "info", 10),
     ("creds_perm", "warn", 15),
     ("http_tamper", "warn", 10),
     ("wifi", "warn", 5),
@@ -5741,7 +5756,7 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("config_perm", "info", 0),
     ("auto_run", "info", 0),
     ("remote_app", "info", 0),
-    ("local_ports", "info", 0),
+    ("local_ports", "info", 5),
     ("cc_settings", "info", 0),
     // 安全项第二批：六项都只提醒、不扣分
     ("store_exposed", "warn", 0),
@@ -5990,6 +6005,11 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "cam 面板开着局域网访问，连着的 Wi-Fi 又没加密",
     ),
     (
+        "hosts",
+        "info",
+        "hosts 文件把 Claude / Anthropic 的域名指到了本机（127.0.0.1，本机的中转 / 调试工具）",
+    ),
+    (
         "http_tamper",
         "warn",
         "这张网在改动没加密的网页（公共 Wi-Fi 的登录页，或者有人往里塞东西）",
@@ -6021,6 +6041,11 @@ const RISK_RULES: &[(&str, &str, &str)] = &[
         "同时运行的 Claude Code 会话数量异常多",
     ),
     ("vpn", "info", "默认路由走 VPN / 隧道"),
+    (
+        "local_ports",
+        "info",
+        "本机开着代理软件的端口（7890 这类默认端口，或者开端口的进程是代理软件）",
+    ),
     ("web", "bad", "claude.ai 连不上，或者拒绝访问"),
     ("proxy", "info", "设了代理（环境变量或系统代理）"),
     ("warp", "info", "出口经过 Cloudflare WARP / Zero Trust"),
@@ -6049,7 +6074,7 @@ const RISK_NOTICES: &[&str] = &[
     "STUN / DNS 探测没有回应（UDP 被防火墙拦截或 OpenDNS 连不上）、AbuseIPDB 没配 key 或连不上、MTU / TTL / 延迟分析参考值、代理端口扫描没发现开放端口、TLS 1.3 正常",
     "HTTPS 被公司网关或安全软件解密、本机设的代理没开（连不上的那几项已经扣了）",
     "cam 面板开着局域网访问（Wi-Fi 有加密时）、本机代理对局域网开放、~/.claude.json 别的用户也读得到",
-    "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件、本机开着的代理端口（只列出来，看看有没有不是你装的）",
+    "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件（只列出来，看看有没有不是你装的）",
     "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
     "本机保存了几个 Claude Code 账号（几个都不扣分；账号不能给别人用）",
     "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）",
@@ -6092,7 +6117,7 @@ const RISK_METHODS: &[(&[&str], &str, &str, &str, &str)] = &[
     (&["dns_servers", "dns_resolver"], "DNS 服务器", "judgement", "env",
      "读系统配置的 DNS 服务器（Linux /etc/resolv.conf 和 resolvectl，macOS scutil --dns，Windows Get-DnsClientServerAddress），只读配置，不发探测。服务器在 cam 自带的常见公共 DNS 表里、那一家所在的国家和出口不一样时提醒，不扣分。"),
     (&["hosts"], "hosts 文件", "measured", "env",
-     "读 /etc/hosts（Windows 是 System32\\drivers\\etc\\hosts），里面有 anthropic.com、claude.ai、claude.com、claudeusercontent.com 或它们的子域名就提醒，不管指到哪个地址。"),
+     "读 /etc/hosts（Windows 是 System32\\drivers\\etc\\hosts），里面有 anthropic.com、claude.ai、claude.com、claudeusercontent.com 或它们的子域名就提醒，不管指到哪个地址。全都指到本机（127.x、::1）的按轻的算，扣 10 分；有指到别的地址的扣 20 分。"),
     (&["wifi"], "Wi-Fi 加密", "measured", "env",
      "问系统现在连着的 Wi-Fi 是什么加密（Linux nmcli，macOS system_profiler，Windows netsh wlan）：不要密码的开放网络和 WEP 提醒。有线、读不出来时不显示。"),
     (&["http_tamper"], "没加密的网页有没有被改", "measured", "env",
@@ -6112,7 +6137,7 @@ const RISK_METHODS: &[(&[&str], &str, &str, &str, &str)] = &[
     (&["remote_app"], "远程控制软件", "measured", "env",
      "看进程列表里有没有 ToDesk、向日葵、TeamViewer、AnyDesk、RustDesk 这类远程控制软件在运行。只说明，不扣分。"),
     (&["local_ports"], "本机开着的代理端口", "measured", "env",
-     "问系统现在有哪些 TCP 端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。只说明，不扣分。"),
+     "问系统现在有哪些 TCP 端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。有就扣 5 分。"),
     (&["store_exposed"], "保存的登录放在哪", "measured", "env",
      "看 cam 的账号库目录和 Claude Code 的凭据文件（macOS 上登录在钥匙串里，没有这个文件就不看）的真实路径：路径里有 Dropbox、OneDrive、iCloud 云盘、坚果云这类网盘目录的名字，就算在同步目录里，只认常见的几家。再往上找有没有 .git，有就问 git 它是不是已经被记录、有没有被忽略。"),
     (&["old_backups"], "放了很久的备份", "measured", "env",

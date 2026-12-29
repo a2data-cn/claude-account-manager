@@ -157,6 +157,12 @@
       "text": "本机时钟和服务器相差 2 分钟以上"
     },
     {
+      "kind": "hosts",
+      "level": "info",
+      "points": 10,
+      "text": "hosts 文件把 Claude / Anthropic 的域名指到了本机（127.0.0.1，本机的中转 / 调试工具）"
+    },
+    {
       "kind": "http_tamper",
       "level": "warn",
       "points": 10,
@@ -229,6 +235,12 @@
       "text": "默认路由走 VPN / 隧道"
     },
     {
+      "kind": "local_ports",
+      "level": "info",
+      "points": 5,
+      "text": "本机开着代理软件的端口（7890 这类默认端口，或者开端口的进程是代理软件）"
+    },
+    {
       "kind": "timezone",
       "level": "info",
       "points": 5,
@@ -274,7 +286,7 @@
     "STUN / DNS 探测没有回应（UDP 被防火墙拦截或 OpenDNS 连不上）、AbuseIPDB 没配 key 或连不上、MTU / TTL / 延迟分析参考值、代理端口扫描没发现开放端口、TLS 1.3 正常",
     "HTTPS 被公司网关或安全软件解密、本机设的代理没开（连不上的那几项已经扣了）",
     "cam 面板开着局域网访问（Wi-Fi 有加密时）、本机代理对局域网开放、~/.claude.json 别的用户也读得到",
-    "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件、本机开着的代理端口（只列出来，看看有没有不是你装的）",
+    "会自动运行命令的钩子和 MCP 服务器、正在运行的远程控制软件（只列出来，看看有没有不是你装的）",
     "出口地区当前是凌晨（使用时间段参考）、键盘布局、检测到的 VPN 进程和虚拟网卡（只列出来，不扣分）",
     "本机保存了几个 Claude Code 账号（几个都不扣分；账号不能给别人用）",
     "本机的 Claude Code 设置：第三方中转、API Key 这类和多装的 claude（只列出来，清不清由你定）",
@@ -375,10 +387,6 @@
     },
     {
       "kind": "remote_app",
-      "level": "info"
-    },
-    {
-      "kind": "local_ports",
       "level": "info"
     },
     {
@@ -621,7 +629,7 @@
         "hosts"
       ],
       "name": "hosts 文件",
-      "how": "读 /etc/hosts（Windows 是 System32\\drivers\\etc\\hosts），里面有 anthropic.com、claude.ai、claude.com、claudeusercontent.com 或它们的子域名就提醒，不管指到哪个地址。",
+      "how": "读 /etc/hosts（Windows 是 System32\\drivers\\etc\\hosts），里面有 anthropic.com、claude.ai、claude.com、claudeusercontent.com 或它们的子域名就提醒，不管指到哪个地址。全都指到本机（127.x、::1）的按轻的算，扣 10 分；有指到别的地址的扣 20 分。",
       "basis": "measured",
       "when": "env"
     },
@@ -713,7 +721,7 @@
         "local_ports"
       ],
       "name": "本机开着的代理端口",
-      "how": "问系统现在有哪些 TCP 端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。只说明，不扣分。",
+      "how": "问系统现在有哪些 TCP 端口在听、各是哪个程序开的（macOS 用 lsof，Linux 用 ss，Windows 用 netstat），按进程名（Clash、mihomo、V2Ray、Xray、sing-box、Surge 这类）和代理软件默认的端口（7890、10808、6152 这类）认出代理软件；别的用户的进程看不到，所以再从 127.0.0.1 把默认端口连一遍，不发数据。有就扣 5 分。",
       "basis": "measured",
       "when": "env"
     },

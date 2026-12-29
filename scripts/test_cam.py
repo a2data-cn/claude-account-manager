@@ -9285,11 +9285,11 @@ foreach ($dark in @($false, $true)) {{
         self.assertEqual((got["auto_run"]["level"], got["auto_run"]["points"]), ("info", 0))
         self.assertIn("1 个钩子（Stop → done.py）；1 个 MCP 服务器（m）", got["auto_run"]["text"])
         self.assertEqual((got["remote_app"]["level"], got["remote_app"]["text"]), ("info", "正在运行远程控制软件：ToDesk"))
-        self.assertEqual((got["local_ports"]["points"], got["local_ports"]["text"]), (0, "本机开着代理软件的端口：7890（Clash）"))
+        self.assertEqual((got["local_ports"]["points"], got["local_ports"]["text"]), (5, "本机开着代理软件的端口：7890（Clash）"))
         dumped = json.dumps(st, ensure_ascii=False)
         self.assertNotIn(fake, dumped)
         self.assertNotIn("abc123", dumped)
-        self.assertEqual(st["risk_score"]["score"], 90)
+        self.assertEqual(st["risk_score"]["score"], 85)
         os.remove(hist)
         with open(settings, "w") as f:
             json.dump({}, f)
