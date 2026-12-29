@@ -2850,7 +2850,7 @@ fn risk_items_and_reminders() {
         .cloned()
         .unwrap();
     assert_eq!(lc["level"], "info"); // 语言只代表语言习惯，只作参考
-    assert_eq!(risk_score(std::slice::from_ref(&lc))["score"], 95);
+    assert_eq!(risk_score(std::slice::from_ref(&lc))["score"], 98);
     assert!(
         lc["text"]
             .as_str()

@@ -247,12 +247,6 @@
       "text": "系统时区和出口地区不一致（两边都在支持地区）"
     },
     {
-      "kind": "locale",
-      "level": "info",
-      "points": 5,
-      "text": "系统语言 / 区域和出口地区不一致"
-    },
-    {
       "kind": "ip_origin",
       "level": "info",
       "points": 5,
@@ -275,6 +269,12 @@
       "level": "warn",
       "points": 5,
       "text": "api.anthropic.com 返回少见的状态"
+    },
+    {
+      "kind": "locale",
+      "level": "info",
+      "points": 2,
+      "text": "系统语言 / 区域和出口地区不一致"
     }
   ],
   "notices": [

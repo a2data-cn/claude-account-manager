@@ -260,11 +260,18 @@ fn on_menu(app: &AppHandle, id: &str) {
                 let store = Store::new();
                 let res: Result<(), String> = if let Some(acc) = id.strip_prefix("switch:") {
                     // 托盘菜单没法弹选择框：有会话在跑就登记等待，退出后自动切（主窗口 / 面板里可以取消）
-                    api::api_switch(&store, acc, Some("wait")).map(|r| {
+                    api::api_switch(&store, acc, Some("wait"), false).map(|r| {
+                        let msg = r["message"].as_str().unwrap_or("").to_string();
                         if r["deferred"].as_bool() == Some(true) {
-                            let msg = r["message"].as_str().unwrap_or("").to_string();
                             let _ = app.emit("toast", json!({"message": msg, "bad": false}));
                             notify(&app, "等会话结束后切换", &msg);
+                        } else if r["guard_blocked"].as_bool() == Some(true)
+                            || r["guard_warned"].as_bool() == Some(true)
+                        {
+                            // 开了“切换前看环境”又有提醒：托盘菜单没法弹确认框，没切，告诉用户去主窗口里切
+                            let msg = format!("没切换：{msg}（在主窗口里切换可以确认后继续）");
+                            let _ = app.emit("toast", json!({"message": msg, "bad": true}));
+                            notify(&app, "没有切换", &msg);
                         }
                     })
                 } else if let Some(acc) = id.strip_prefix("open:") {

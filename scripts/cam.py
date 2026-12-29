@@ -16874,7 +16874,7 @@ def proxy_vpn_items(env):
     return out
 
 
-LOCALE_ADVICE = ("系统语言只代表语言习惯，不代表所在地，所以只作参考、扣 5 分。想让它和所在地一致：在系统设置的“语言与地区”里"
+LOCALE_ADVICE = ("系统语言只代表语言习惯，不代表所在地，所以只作参考、扣 2 分。想让它和所在地一致：在系统设置的“语言与地区”里"
                  "把“地区”改成你实际所在的国家（语言可以继续用中文）。")
 
 
@@ -17942,7 +17942,7 @@ def risk_items(data, include_region=True, note_age=True):
     if lc and loc and lc[1] and lc[1] != loc:
         name, home = lc
         text = f"系统语言 / 区域 {name} 指向 {region_label(home)}，与出口地区 {region_label(loc)} 不一致"
-        # 语言设置只代表语言习惯（新加坡、美国很多人也用 zh_CN），不代表所在地：只做参考，扣 5 分
+        # 语言设置只代表语言习惯（新加坡、美国很多人也用 zh_CN），不代表所在地：只做参考，扣 2 分
         add("locale", "info", text, LOCALE_ADVICE)
     act = (data.get("active") or {}).get("claude_code")
     acc = next((a for a in data.get("accounts") or [] if a["id"] == act), None)
@@ -17968,7 +17968,7 @@ def risk_items(data, include_region=True, note_age=True):
 RISK_WEIGHTS = {
     ("region", "warn"): 60, ("region_unknown", "warn"): 30, ("tls", "bad"): 0, ("account_regions", "warn"): 20, ("region_change", "warn"): 15, ("isp", "warn"): 10,
     ("region_mismatch", "warn"): 15, ("timezone", "warn"): 25, ("timezone", "info"): 5,
-    ("locale", "info"): 5, ("clock", "warn"): 10, ("warp", "info"): 0, ("vpn", "info"): 5, ("proxy", "info"): 0,
+    ("locale", "info"): 2, ("clock", "warn"): 10, ("warp", "info"): 0, ("vpn", "info"): 5, ("proxy", "info"): 0,
     ("status", "bad"): 0, ("status", "warn"): 0, ("api", "bad"): 40, ("api", "warn"): 5, ("web", "bad"): 10,
     ("web", "warn"): 5, ("dns", "bad"): 20, ("accounts", "info"): 0, ("device", "info"): 0, ("scope", "info"): 0,
     ("tor_exit", "warn"): 40, ("proxy_ip", "warn"): 15, ("ipv6_mismatch", "warn"): 15,

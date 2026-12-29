@@ -5988,7 +5988,7 @@ pub fn risk_items(data: &Value, include_region: bool, note_age: bool) -> Vec<Val
                 region_label(Some(&home)),
                 region_label(Some(l))
             );
-            // 语言设置只代表语言习惯（新加坡、美国很多人也用 zh_CN），不代表所在地：只做参考，扣 5 分
+            // 语言设置只代表语言习惯（新加坡、美国很多人也用 zh_CN），不代表所在地：只做参考，扣 2 分
             add("locale", "info", text, LOCALE_ADVICE);
         }
     }
@@ -6049,7 +6049,7 @@ const ENV_STALE_ADVICE: &str = "重新检测：运行 cam doctor，或在面板�
 /// 最近一次环境检测没连上（env_failed）时的说明。与 cam.py 的 ENV_FAILED_ADVICE 一致
 const ENV_FAILED_ADVICE: &str = "多半是网络刚好断了一下，或者代理在换节点。开着面板（cam serve）、桌面版或菜单栏小工具时过一会儿会自动重试，连上就恢复；想马上重测：运行 cam doctor，或在面板的“环境”里点“重新检测”。";
 
-const LOCALE_ADVICE: &str = "系统语言只代表语言习惯，不代表所在地，所以只作参考、扣 5 分。想让它和所在地一致：在系统设置的“语言与地区”里\
+const LOCALE_ADVICE: &str = "系统语言只代表语言习惯，不代表所在地，所以只作参考、扣 2 分。想让它和所在地一致：在系统设置的“语言与地区”里\
                              把“地区”改成你实际所在的国家（语言可以继续用中文）。";
 
 /// 环境风险评分：满分 100，按 (kind, level) 扣分；没列出的 warn 扣 10、bad 扣 30。只是把提醒汇总成一个数，不拦任何操作。
@@ -6063,7 +6063,7 @@ const RISK_WEIGHTS: &[(&str, &str, i64)] = &[
     ("region_mismatch", "warn", 15),
     ("timezone", "warn", 25),
     ("timezone", "info", 5),
-    ("locale", "info", 5),
+    ("locale", "info", 2),
     ("clock", "warn", 10),
     ("warp", "info", 0),
     ("vpn", "info", 5),

@@ -84,8 +84,8 @@ python.org 装的 Python（macOS 上常见）默认不带根证书，https 请�
 - Cloudflare WARP / Zero Trust：请求经过 WARP 时说明出口不是本机真实出口
 - 本机时钟：和服务器相差超过 2 分钟会提醒（影响登录续期、HTTPS 校验，也是风控信号）
 - Anthropic 官方状态页：`status.claude.com`（连不上换 `status.anthropic.com`）上 Claude Code、API、claude.ai、Console 这几个组件有没有故障、有没有没解决的事件，有的话写出组件和事件名，说明是 Anthropic 侧的问题；别的组件出故障不提醒。这是关注项，只提醒、不扣环境评分：官方那边的状况不是这台电脑环境的风险；严重故障时账号页顶上单独提醒一行，`cam claude` 启动前也说一声
-- 系统时区：时区指向的国家和出口地区不一致时提醒；指向不支持地区时特别说明"政策按人所在地判断，不按出口 IP"。Windows 的时区名（China Standard Time 这种）按 Unicode CLDR 的对照表认是哪些国家在用（一个时区几个国家共用时，出口在其中任何一个都不算不一致）
-- 系统语言 / 区域：和出口不一致时只作参考、扣 5 分（语言只代表语言习惯，新加坡、美国很多人也用 zh_CN），建议在"语言与地区"里把地区改成所在国家（macOS 的 AppleLocale、Windows 的 Get-Culture、Linux 的 LANG）
+- 系统时区：时区指向的国家和出口地区不一致时提醒（两边都在支持地区扣 5 分，时区指向不支持地区扣 25 分）；指向不支持地区时特别说明"政策按人所在地判断，不按出口 IP"。Windows 的时区名（China Standard Time 这种）按 Unicode CLDR 的对照表认是哪些国家在用（一个时区几个国家共用时，出口在其中任何一个都不算不一致）
+- 系统语言 / 区域：和出口不一致时只作参考、扣 2 分（语言只代表语言习惯，新加坡、美国很多人也用 zh_CN），建议在"语言与地区"里把地区改成所在国家（macOS 的 AppleLocale、Windows 的 Get-Culture、Linux 的 LANG）
 - 设备：系统和架构。设备环境信息 Anthropic 会收集，这里只列出来，**本工具不会改动或伪装任何设备标识**
 - VPN / 代理客户端进程、虚拟网卡、键盘布局：进程列表里有没有 Clash / mihomo、V2Ray、sing-box、WireGuard、Tailscale 这类客户端在跑（表里没有、进程名像代理软件的也算，比如 Clash Verge 的 `verge-mihomo`）；有没有 `utun`、`wg`、`tun` 这类虚拟网卡；现在用的键盘布局 / 输入法。三项都只列出来，不扣分。脚本版和桌面版都查
 - 账号使用地区：当前账号 7 天内从几个地区使用过（每次后台检测和切换都会记一笔），多地区使用是常见的风控触发点；不是自己用的话，到 claude.ai 的“设置 → 账号 → 活动会话”看看登录着的设备，不认识的结束掉

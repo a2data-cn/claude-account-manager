@@ -5292,7 +5292,7 @@ foreach ($dark in @($false, $true)) {{
         try:
             lc = risks_with(CAM_TEST_LOCALE="zh_CN.UTF-8")["locale"]
             self.assertEqual(lc["level"], "info")  # 语言只代表语言习惯，只作参考
-            self.assertEqual(self.cam.risk_score([lc])["score"], 95)
+            self.assertEqual(self.cam.risk_score([lc])["score"], 98)
             self.assertIn("zh_CN 指向 CN（中国大陆），与出口地区 SG（新加坡） 不一致", lc["text"])
             self.assertEqual(risks_with(CAM_TEST_LOCALE="ja-JP")["locale"]["level"], "info")
         finally:
