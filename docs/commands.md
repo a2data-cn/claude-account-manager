@@ -444,6 +444,9 @@ cam desktop uninstall --drop-backups
 
 ```bash
 cam env leftovers
+cam env leftovers --clean            # 名字带 claude / anthropic、cam 认不出是谁的残留：先列清单
+cam env leftovers --clean --apply    # 临时文件删掉，别的搬到备份；后台服务另加 --services 才停掉搬走
+cam env leftovers --undo             # 把最近一次搬走的放回原处
 ```
 
 卸载编辑器里的 Claude Code 插件（先列出来，确认了才卸；VS Code、Cursor、Windsurf 这一类用它们自己的命令卸，JetBrains 的只列出来）：

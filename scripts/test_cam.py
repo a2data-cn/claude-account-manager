@@ -8078,6 +8078,68 @@ foreach ($dark in @($false, $true)) {{
             code, out = self.run_cam_out("env", "leftovers")
             self.assertIn("没发现残留", out)
 
+    def test_leftovers_clean_lists_first_moves_to_a_backup_and_can_put_it_back(self):
+        """cam env leftovers --clean：按名字扫出来的残留，先列清单、--apply 才动。临时文件删掉（有 claude 在运行时不动），
+        别的搬到备份、--undo 搬回去；后台服务加了 --services 才停掉搬走，系统级的不动。"""
+        cam = self.cam
+        home = self.tmp
+        bot, tmpd, agents, sysd = (os.path.join(home, ".config", "claude-bot"), os.path.join(home, "t"),
+                                   os.path.join(home, "agents"), os.path.join(home, "sysagents"))
+        for d in (bot, os.path.join(tmpd, "claude-run-1"), agents, sysd):
+            os.makedirs(d)
+        write(os.path.join(bot, "config.json"), "{}\n")
+        write(os.path.join(tmpd, "claude-note.txt"), "x")
+        write(os.path.join(tmpd, "other.txt"), "x")
+        plist, sysplist = os.path.join(agents, "com.x.claude-bot.plist"), os.path.join(sysd, "com.x.claude-daemon.plist")
+        write(plist, "<plist/>")
+        write(sysplist, "<plist/>")
+        dirs = [(os.path.join(home, ".config"), "other"), (tmpd, "temp"), (agents, "service"), (sysd, "service")]
+        procs, stopped = [(1, "claude")], []
+        store = cam.Store()
+        with mock.patch.object(cam, "left_sweep_dirs", lambda: dirs), mock.patch.object(cam, "running_claude_processes", lambda: list(procs)), \
+                mock.patch.object(cam, "_service_stop", stopped.append), \
+                mock.patch.object(cam, "_under_home", lambda x: not x.startswith(sysd)), \
+                mock.patch.object(cam, "_desktop_candidates", lambda: []), mock.patch.object(cam, "keychain_has", lambda service: False):
+            plan = cam.left_clean_plan(store)
+            self.assertEqual((plan["temp"], plan["move"], plan["service"]), ([], [bot], []))
+            why = dict(plan["skip"])
+            self.assertIn("有 1 个 claude 在运行", why[os.path.join(tmpd, "claude-run-1")])
+            self.assertIn("加 --services", why[plist])
+            self.assertIn("要管理员权限", why[sysplist])
+            # 只列清单：什么都没动
+            code, out = self.run_cam_out("env", "leftovers", "--clean")
+            self.assertEqual(code, 0)
+            self.assertIn("没有改任何东西", out)
+            self.assertIn("后台服务没停", out)
+            self.assertTrue(os.path.isdir(bot) and os.path.isfile(plist))
+            # claude 都退了：临时文件删掉，文件夹搬到备份；后台服务没加 --services 不动
+            procs.clear()
+            r = cam.left_clean_run(store)
+            self.assertEqual((sorted(r["deleted"]), r["moved"], r["stopped"], r["failed"]),
+                             (sorted([os.path.join(tmpd, "claude-run-1"), os.path.join(tmpd, "claude-note.txt")]), [bot], [], []))
+            self.assertEqual(sorted(os.listdir(tmpd)), ["other.txt"])  # 名字不带 claude 的不碰
+            self.assertFalse(os.path.exists(bot))
+            self.assertTrue(os.path.isfile(plist) and os.path.isfile(sysplist) and not stopped)
+            self.assertTrue(r["backup"].endswith("-leftovers") and os.path.isfile(os.path.join(r["backup"], "leftovers.json")))
+            self.assertEqual(len(cam.left_clean_backups(store)), 1)
+            self.assertEqual(cam.env_purge_backups(store), [])  # 不算彻底清理的备份
+            # 放回去
+            u = cam.left_clean_undo(store)
+            self.assertEqual((u["restored"], u["kept"]), ([bot], []))
+            self.assertTrue(os.path.isfile(os.path.join(bot, "config.json")) and not os.path.exists(r["backup"]))
+            with self.assertRaises(cam.CamError):
+                cam.left_clean_undo(store)
+            # --services：个人目录下的先停掉再搬走，系统级的还是不动
+            self.assertEqual(self.run_cam("env", "leftovers", "--clean", "--services", "--apply", "-y"), 0)
+            self.assertEqual(stopped, [plist])
+            self.assertFalse(os.path.exists(plist) or os.path.exists(bot))
+            self.assertTrue(os.path.isfile(sysplist))
+            # 原处又有了同名的：不覆盖，留在备份里
+            os.makedirs(bot)
+            u = cam.left_clean_undo(store)
+            self.assertEqual((u["restored"], [x for x, _ in u["kept"]]), ([plist], [bot]))
+            self.assertTrue(os.path.isdir(u["backup"]))
+
     def test_desktop_uninstall_lists_first_moves_data_to_a_backup_and_can_put_it_back(self):
         """卸载 Claude 桌面版（cam desktop uninstall、面板的“卸载桌面版…”）：先列出要动什么；退出桌面版，数据整个搬进备份（能搬回来），
         再卸程序、删缓存；程序没卸成就把数据放回去。cam 给各账号单独开的配置和钥匙串里的 Claude Safe Storage 默认不动。

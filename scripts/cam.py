@@ -11767,9 +11767,10 @@ def profile_mentions():
 LEFT_OWN = re.compile(r"claude[-_ ]accounts|dev\.cam\.", re.IGNORECASE)
 LEFT_SWEEP_SHOW = 5  # 一个目录里最多写出几个名字，多的只说个数
 LEFT_SERVICE_ADVICE = ("cam 认不出是谁装的，没动。多半是别的程序（比如聊天机器人）在后台用 Claude Code：它们还开着的话，清掉的配置、登录会被重新建出来。"
-                       "不用了就按那个程序自己的办法卸掉")
-LEFT_TEMP_ADVICE = "Claude Code 和用它的程序运行时放的临时文件。claude 都退了以后可以直接删；不删的话重启电脑后系统自己会清"
-LEFT_OTHER_ADVICE = "cam 认不出是谁的，没动：打开看一眼，确认没用再删"
+                       "不用了就按那个程序自己的办法卸掉；卸不了的：cam env leftovers --clean --services（先列出来，加 --apply 才停掉、搬到备份）")
+LEFT_TEMP_ADVICE = "Claude Code 和用它的程序运行时放的临时文件。claude 都退了以后可以直接删（cam env leftovers --clean --apply 也删）；不删的话重启电脑后系统自己会清"
+LEFT_CLEAN_HOW = "要 cam 代劳：cam env leftovers --clean（先列出来，加 --apply 才动；搬到备份，能放回去）"
+LEFT_OTHER_ADVICE = "cam 认不出是谁的，没动：打开看一眼，确认没用再删。" + LEFT_CLEAN_HOW
 
 
 def left_sweep_dirs():
@@ -11818,6 +11819,19 @@ def left_sweep(known):
     for folder, group in left_sweep_dirs():
         look(folder, group, lambda n: bool(LEFT_WORD.search(n)))
     return out
+
+
+def left_known_paths(store, cc_targets=None, desk_targets=None, desk_paths=None):
+    """已经列进别的清单的路径（cam 自己的数据目录也算）：按名字扫的时候跳过这些。"""
+    cc_targets = uninstall_targets() if cc_targets is None else cc_targets
+    desk_targets = desktop_program_targets()[0] if desk_targets is None else desk_targets
+    known = [p for p, _ in purge_targets()] + [store.root] + url_handler_paths()
+    known += list(desktop_leftover_paths() if desk_paths is None else desk_paths)
+    for t in cc_targets + desk_targets:
+        known += [t["path"]] + list(t.get("remove") or [])
+    for group in native_installer_dirs():
+        known += list(group)
+    return known
 
 
 def _left_names(paths):
@@ -11898,12 +11912,7 @@ def env_leftovers(store):
         add(manual, "Claude 桌面版的数据还在：" + "、".join(short_path(x) for x in other),
             "里面可能有桌面版的登录和 MCP 配置（claude_desktop_config.json），要留的先复制出来；卸载桌面版以后再删这些文件夹")
     # 按名字再扫一遍：不在上面任何一张清单里的
-    known = [p for p, _ in purge_targets()] + [store.root] + list(rest) + url_handler_paths()
-    for t in cc_targets + targets:
-        known += [t["path"]] + list(t.get("remove") or [])
-    for group in native_installer_dirs():
-        known += list(group)
-    swept = left_sweep(known)
+    swept = left_sweep(left_known_paths(store, cc_targets, targets, rest))
     if swept["service"]:
         add(manual, "名字带 Claude / Anthropic 的后台服务、开机启动项还在：" + _left_names(swept["service"]), LEFT_SERVICE_ADVICE)
     if swept["other"]:
@@ -11970,8 +11979,201 @@ def env_leftovers(store):
             "desktop_backups": kept_desk}                            # 要不要给“搬回桌面版数据…”“删掉桌面版数据备份…”
 
 
+# ---- 按名字扫出来的那些，cam 代劳清掉（cam env leftovers --clean）。它们是谁的 cam 认不出来，所以：先列清单，--apply 才动；
+# 文件、文件夹不删，整个搬到 env-backups/<时间>-leftovers/（leftovers.json 记着原来在哪，--undo 搬回去）；
+# 临时文件直接删，只删自己名下的，有 claude 在运行（或查不出来）时不动；后台服务要另外加 --services 才动，而且只动个人目录下的
+# （先让它停下来，再把登记文件搬到备份；系统级的要管理员权限，不动）。
+def _is_mine(path):
+    """这个路径是不是当前用户的（临时目录是大家共用的，别人的不碰）。Windows 上不分。"""
+    if IS_WIN:
+        return True
+    try:
+        return os.lstat(path).st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+def _under_home(path):
+    h = _norm(home())
+    return _norm(path) == h or _norm(path).startswith(h.rstrip(os.sep) + os.sep)
+
+
+def left_clean_plan(store, services=False):
+    """cam env leftovers --clean 要动什么：{"temp": [直接删的], "move": [搬到备份的], "service": [停掉再搬走的], "skip": [(路径, 为什么不动)]}。只看不改。"""
+    swept = left_sweep(left_known_paths(store))
+    procs = running_claude_processes()
+    busy = None if isinstance(procs, ProcsUnknown) else len(procs)
+    plan = {"temp": [], "move": list(swept["other"]), "service": [], "skip": []}
+    for x in swept["temp"]:
+        if not _is_mine(x):
+            plan["skip"].append((x, "不是当前用户的"))
+        elif busy is None:
+            plan["skip"].append((x, "这次没查出有没有 claude 在运行，可能正在用"))
+        elif busy:
+            plan["skip"].append((x, f"有 {busy} 个 claude 在运行，可能正在用；都退了再清"))
+        else:
+            plan["temp"].append(x)
+    for x in swept["service"]:
+        if not _under_home(x):
+            plan["skip"].append((x, "系统级的后台服务，要管理员权限，cam 不动"))
+        elif not services:
+            plan["skip"].append((x, "后台服务默认不动（别的程序可能还在用）；要停掉并搬走，加 --services"))
+        else:
+            plan["service"].append(x)
+    return plan
+
+
+def _service_stop(path):
+    """让一个个人目录下的后台服务停下来、不再自己启动（macOS：launchctl bootout；Linux：systemctl --user disable --now）。
+    尽力而为，没停成不报错——登记文件搬走以后下次登录它也不会再起来。测试里整个换掉。"""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if IS_MAC:
+            subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", path], capture_output=True, timeout=20)
+        elif not IS_WIN and os.path.basename(os.path.dirname(path)) == "user":
+            subprocess.run(["systemctl", "--user", "disable", "--now", os.path.basename(path)], capture_output=True, timeout=20)
+
+
+def left_clean_run(store, services=False):
+    """照 left_clean_plan 做：{"deleted": [路径], "moved": [路径], "stopped": [路径], "failed": [{"path", "error"}], "skip": [(路径, 原因)], "backup": 备份目录或 None}。"""
+    plan = left_clean_plan(store, services=services)
+    res = {"deleted": [], "moved": [], "stopped": [], "failed": [], "skip": plan["skip"], "backup": None}
+    for x in plan["temp"]:
+        try:
+            if os.path.isdir(x) and not os.path.islink(x):
+                shutil.rmtree(x)
+            else:
+                os.remove(x)
+            res["deleted"].append(x)
+        except OSError as e:
+            res["failed"].append({"path": x, "error": str(e)})
+    todo = [(x, False) for x in plan["move"]] + [(x, True) for x in plan["service"]]
+    if not todo:
+        return res
+    bdir = os.path.join(store.root, "env-backups", dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-leftovers")
+    record = []
+    for i, (x, is_service) in enumerate(todo):
+        try:
+            os.makedirs(bdir, exist_ok=True)
+            if is_service:
+                _service_stop(x)
+            name = f"{i}-{os.path.basename(x)}"
+            shutil.move(x, os.path.join(bdir, name))
+            record.append({"from": x, "name": name, "service": is_service})
+            res["stopped" if is_service else "moved"].append(x)
+        except (OSError, shutil.Error) as e:
+            res["failed"].append({"path": x, "error": str(e)})
+    if record:
+        write_json_atomic(os.path.join(bdir, "leftovers.json"), {"moved": record, "at": now_iso()})
+        res["backup"] = bdir
+    return res
+
+
+def left_clean_backups(store):
+    """cam env leftovers --clean 搬走的东西，新的在前：[(目录, 记录)]。"""
+    root, out = os.path.join(store.root, "env-backups"), []
+    try:
+        names = sorted(os.listdir(root), reverse=True)
+    except OSError:
+        return out
+    for n in names:
+        d = os.path.join(root, n)
+        if n.endswith("-leftovers") and os.path.isdir(d) and not os.path.islink(d):
+            m = _read_json_quiet(os.path.join(d, "leftovers.json"))
+            if isinstance(m.get("moved"), list):
+                out.append((d, m))
+    return out
+
+
+def left_clean_undo(store):
+    """把最近一次 --clean 搬走的搬回原处：{"restored": [路径], "kept": [(路径, 原因)], "backup": 目录}。原处已经有东西的不覆盖，留在备份里。
+    后台服务只把登记文件放回去，不替它启动。没有可搬的抛 CamError。"""
+    backups = left_clean_backups(store)
+    if not backups:
+        raise CamError("没有 cam env leftovers --clean 搬走的东西可以放回去")
+    bdir, m = backups[0]
+    res, left = {"restored": [], "kept": [], "backup": bdir}, []
+    for it in m["moved"]:
+        src, dst = os.path.join(bdir, str(it.get("name") or "")), it.get("from")
+        if not isinstance(dst, str) or not it.get("name") or os.path.dirname(_norm(src)) != _norm(bdir) or not os.path.lexists(src):
+            continue
+        if os.path.lexists(dst):
+            res["kept"].append((dst, "原处已经有东西，没覆盖"))
+            left.append(it)
+            continue
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.move(src, dst)
+            res["restored"].append(dst)
+        except (OSError, shutil.Error) as e:
+            res["kept"].append((dst, str(e)))
+            left.append(it)
+    if left:
+        write_json_atomic(os.path.join(bdir, "leftovers.json"), {**m, "moved": left})
+    else:
+        shutil.rmtree(bdir, ignore_errors=True)
+    return res
+
+
+def cmd_env_leftovers_clean(store, args):
+    """cam env leftovers --clean [--services] [--apply] [-y] / --undo。"""
+    if args.undo:
+        r = left_clean_undo(store)
+        for x in r["restored"]:
+            print(color("✓ 放回去了：", "g") + short_path(x))
+        for x, why in r["kept"]:
+            print(color("· ", "y") + f"{short_path(x)}：{why}（还在 {short_path(r['backup'])}）")
+        if any(x for x in r["restored"]):
+            print(color("后台服务只把登记文件放回去了，没有替它启动：重新登录这台电脑，或者按那个程序自己的办法启动", "d"))
+        return 0
+    plan = left_clean_plan(store, services=args.services)
+    print(color("清掉按名字扫出来的残留（名字带 Claude / Anthropic、cam 认不出是谁的）。要动这些：", "b"))
+    for key, title in (("temp", "直接删掉的临时文件"), ("move", "搬到备份的文件、文件夹（能放回去）"), ("service", "先停掉、再把登记文件搬到备份的后台服务")):
+        if plan[key]:
+            print(f"\n{title}（{len(plan[key])} 个）")
+            for x in plan[key]:
+                print("  · " + short_path(x))
+    if plan["skip"]:
+        print(f"\n不动的（{len(plan['skip'])} 个）")
+        by = {}
+        for x, why in plan["skip"]:
+            by.setdefault(why, []).append(x)
+        for why, paths in by.items():
+            print(color(f"  · {why}：{_left_names(paths)}", "d"))
+    live = [x for x, why in plan["skip"] if "后台服务" in why]
+    if live and plan["move"]:
+        print(color(f"\n注意：还有 {len(live)} 个名字带 claude 的后台服务没停。上面要搬走的文件夹可能就是它们的配置和数据，搬走后它们会出错；"
+                    "还在用那些程序就不要清。", "y"))
+    n = len(plan["temp"]) + len(plan["move"]) + len(plan["service"])
+    if not n:
+        print(color("\n没有要动的。", "g"))
+        return 0
+    if plan["service"]:
+        print(color("\n注意：停掉的是别的程序的后台服务（比如聊天机器人），它们会马上停止工作。", "y"))
+    if not args.apply:
+        print(color("\n没有改任何东西。要动手就加 --apply：cam env leftovers --clean" + (" --services" if args.services else "") + " --apply", "y"))
+        return 0
+    if not args.yes and not confirm(f"\n动这 {n} 个？"):
+        print("已取消")
+        return 0
+    r = left_clean_run(store, services=args.services)
+    for x in r["deleted"]:
+        print(color("✓ 删掉了：", "g") + short_path(x))
+    for x in r["moved"]:
+        print(color("✓ 搬到备份：", "g") + short_path(x))
+    for x in r["stopped"]:
+        print(color("✓ 停掉并搬到备份：", "g") + short_path(x))
+    for x in r["failed"]:
+        print(color("✗ ", "r") + f"{short_path(x['path'])}：{x['error']}")
+    if r["backup"]:
+        print(color(f"备份在 {short_path(r['backup'])}；要放回去：cam env leftovers --undo", "d"))
+    print(color("再看一遍还剩什么：cam env leftovers", "d"))
+    return 1 if r["failed"] else 0
+
+
 def cmd_env_leftovers(store, args):
-    """cam env leftovers [--json]：残留检查，只看不改。"""
+    """cam env leftovers [--json]：残留检查，只看不改。--clean / --undo：见 cmd_env_leftovers_clean。"""
+    if getattr(args, "clean", False) or getattr(args, "undo", False):
+        return cmd_env_leftovers_clean(store, args)
     r = env_leftovers(store)
     if getattr(args, "json", False):
         print(json.dumps(r, ensure_ascii=False, indent=2))
@@ -21322,6 +21524,12 @@ def main(argv=None):
     e.add_argument("--json", action="store_true", help="输出 JSON（只列，不卸）")
     e = esub.add_parser("leftovers", help="残留检查：卸载、彻底清理之后，这台电脑上还剩什么和 Claude 有关的（只看不改）")
     e.add_argument("--json", action="store_true", help="输出 JSON（只有路径和名字，不含任何密钥）")
+    e.add_argument("--clean", action="store_true",
+                   help="把按名字扫出来的残留清掉：临时文件删掉，别的文件、文件夹搬到备份（先列清单，加 --apply 才动）")
+    e.add_argument("--services", action="store_true", help="和 --clean 一起用：个人目录下名字带 claude 的后台服务也停掉、搬到备份（默认不动）")
+    e.add_argument("--apply", action="store_true", help="和 --clean 一起用：真正执行；不加只列清单")
+    e.add_argument("-y", "--yes", action="store_true", help="和 --clean --apply 一起用：不再确认")
+    e.add_argument("--undo", action="store_true", help="把最近一次 --clean 搬走的放回原处")
     e = esub.add_parser("clean", help="清理 Claude Code 环境（默认只预演，不改任何东西）")
     e.add_argument("--logout", action="store_true", help="同时退出登录（凭据先存进 cam，随时能切回来）")
     e.add_argument("--purge", action="store_true",
