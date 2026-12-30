@@ -315,6 +315,7 @@ class CamTest(unittest.TestCase):
         os.environ["CAM_TEST_WIFI"] = ""  # 不查这台电脑真的 Wi-Fi
         os.environ["CAM_TEST_PROCS"] = ""  # 不看这台电脑真的进程（远程控制软件那一项）
         os.environ["CAM_TEST_LISTEN"] = ""  # 不连这台电脑真的端口（本机开着的代理端口那一项）
+        os.environ["CAM_TEST_SWEEP_SYSTEM"] = ""  # 残留检查按名字扫的时候不看这台电脑的 /Applications、临时目录这些
         os.environ["CAM_TEST_LAN_IP"] = ""  # 不拿真的局域网地址去连面板、代理的端口
         os.environ["CAM_TEST_STUN"] = ""  # 不往外发 STUN 请求
         os.environ["CAM_TEST_DNS_LEAK"] = ""  # 不往外发 DNS 泄漏探测
@@ -8055,6 +8056,25 @@ foreach ($dark in @($false, $true)) {{
             os.remove(os.path.join(home, ".zshrc"))
             r = cam.env_leftovers(store)
             self.assertEqual((r["clean"], r["cam"], r["manual"]), (True, [], []))
+            # 按名字再扫一遍：不在任何清单里、名字带 claude / anthropic 的也报出来（别的程序留下的），cam 自己的不算；只列名字，不动
+            extra = os.path.join(home, "sys")
+            for x in (os.path.join(home, ".config", "claude-bot"), os.path.join(home, ".config", "claude-accounts-x"),
+                      os.path.join(home, ".config", "other"), os.path.join(extra, "Anthropic Helper"), os.path.join(home, ".claude-old")):
+                os.makedirs(x)
+            with mock.patch.dict(os.environ, {"CAM_TEST_SWEEP_SYSTEM": extra}):
+                r = cam.env_leftovers(store)
+            self.assertEqual((r["clean"], r["cam"], len(r["manual"])), (False, [], 1))
+            self.assertEqual(r["manual"][0]["text"], "名字带 Claude / Anthropic 的文件、文件夹还有："
+                             f"{sp(home)} 里 1 个（.claude-old）；{sp(os.path.join(home, '.config'))} 里 1 个（claude-bot）；{sp(extra)} 里 1 个（Anthropic Helper）")
+            self.assertIn("cam 认不出是谁的，没动", r["manual"][0]["advice"])
+            self.assertTrue(all(os.path.isdir(x) for x in (os.path.join(home, ".config", "claude-bot"), os.path.join(extra, "Anthropic Helper"))))
+            groups = dict(cam.left_sweep_dirs())
+            if cam.IS_MAC:
+                self.assertEqual(groups[os.path.join(home, "Library", "LaunchAgents")], "service")
+            elif not cam.IS_WIN:
+                self.assertEqual(groups[os.path.join(home, ".config", "systemd", "user")], "service")
+            for x in (os.path.join(home, ".config"), extra, os.path.join(home, ".claude-old")):
+                shutil.rmtree(x)
             code, out = self.run_cam_out("env", "leftovers")
             self.assertIn("没发现残留", out)
 

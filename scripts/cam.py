@@ -11367,6 +11367,8 @@ def cmd_env_uninstall(store, args):
             print(color("· ", "y") + x)
         if r["failed"]:
             return 1
+        if not args.reinstall:
+            print(color("看还剩什么和 Claude 有关的：cam env leftovers", "d"))
     if args.reinstall:
         ok, _ = env_native_install(capture=False)
         if not ok:
@@ -11759,6 +11761,74 @@ def profile_mentions():
     return out
 
 
+# ---- 按名字再扫一遍：上面几张清单是“已知 Claude 会放东西的地方”，这里把常见的几个目录逐个列一遍，名字带 claude / anthropic、
+# 又不在那些清单里的都报出来（别的程序装的后台服务、快捷操作、临时文件夹这些）。只看一层、只看名字，不打开、不删；cam 认不出是谁的，
+# 一律归到“要你自己删的”。cam 自己的（账号库目录、桌面版 Claude Accounts）不算
+LEFT_OWN = re.compile(r"claude[-_ ]accounts|dev\.cam\.", re.IGNORECASE)
+LEFT_SWEEP_SHOW = 5  # 一个目录里最多写出几个名字，多的只说个数
+LEFT_SERVICE_ADVICE = ("cam 认不出是谁装的，没动。多半是别的程序（比如聊天机器人）在后台用 Claude Code：它们还开着的话，清掉的配置、登录会被重新建出来。"
+                       "不用了就按那个程序自己的办法卸掉")
+LEFT_TEMP_ADVICE = "Claude Code 和用它的程序运行时放的临时文件。claude 都退了以后可以直接删；不删的话重启电脑后系统自己会清"
+LEFT_OTHER_ADVICE = "cam 认不出是谁的，没动：打开看一眼，确认没用再删"
+
+
+def left_sweep_dirs():
+    """按名字扫哪些目录：[(目录, 组)]，组是 service（后台服务、开机启动项）、temp（临时文件夹）、other。
+    个人目录下面的跟着 HOME 走；系统的那几个测试时用 CAM_TEST_SWEEP_SYSTEM 换掉（系统的路径分隔符隔开，都算 other；空字符串：不扫）。"""
+    h = home()
+    out = [(os.path.join(h, ".config"), "other"), (os.path.join(h, ".local", "share"), "other"),
+           (os.path.join(h, ".local", "state"), "other"), (os.path.join(h, ".cache"), "other")]
+    if IS_MAC:
+        lib = os.path.join(h, "Library")
+        out += [(os.path.join(lib, "LaunchAgents"), "service")]
+        out += [(os.path.join(lib, *x), "other") for x in (
+            ("Application Support",), ("Caches",), ("Preferences",), ("Preferences", "ByHost"), ("Logs",), ("HTTPStorages",),
+            ("Saved Application State",), ("WebKit",), ("Cookies",), ("Services",), ("Application Scripts",))]
+        out.append((os.path.join(h, "Applications"), "other"))
+    elif not IS_WIN:
+        out += [(os.path.join(h, ".config", "systemd", "user"), "service"), (os.path.join(h, ".config", "autostart"), "service"),
+                (os.path.join(h, ".local", "share", "applications"), "other")]
+    t = os.environ.get("CAM_TEST_SWEEP_SYSTEM")
+    if t is not None:
+        return out + [(x, "other") for x in t.split(os.pathsep) if x]
+    if IS_MAC:
+        out += [("/Library/LaunchAgents", "service"), ("/Library/LaunchDaemons", "service"), ("/Applications", "other")]
+    if not IS_WIN:
+        out += [(x, "temp") for x in dict.fromkeys(os.path.realpath(x) for x in (tempfile.gettempdir(), "/tmp"))]
+    return out
+
+
+def left_sweep(known):
+    """left_sweep_dirs 那些目录里名字带 claude / anthropic、又不在 known（已经列进别的清单的路径）里的：{"service": [路径], "temp": [...], "other": [...]}。
+    个人目录本身只看 .claude、.anthropic 开头的。只列目录，不读里面的内容。"""
+    skip = {_norm(x) for x in known if x}
+    out, seen = {"service": [], "temp": [], "other": []}, set()
+
+    def look(folder, group, want):
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return
+        for n in names:
+            full = os.path.join(folder, n)
+            if want(n) and not LEFT_OWN.search(n) and _norm(full) not in skip and _norm(full) not in seen:
+                seen.add(_norm(full))
+                out[group].append(full)
+    look(home(), "other", lambda n: n.lower().startswith((".claude", ".anthropic")))
+    for folder, group in left_sweep_dirs():
+        look(folder, group, lambda n: bool(LEFT_WORD.search(n)))
+    return out
+
+
+def _left_names(paths):
+    """按所在目录归到一起写：“~/Library/LaunchAgents 里 16 个（a、b、c 等）”；一个目录最多写 LEFT_SWEEP_SHOW 个名字。"""
+    by = {}
+    for x in paths:
+        by.setdefault(os.path.dirname(x), []).append(os.path.basename(x))
+    return "；".join(f"{short_path(d)} 里 {len(ns)} 个（{'、'.join(ns[:LEFT_SWEEP_SHOW])}{' 等' if len(ns) > LEFT_SWEEP_SHOW else ''}）"
+                    for d, ns in by.items())
+
+
 def env_leftovers(store):
     """残留检查：{"cam": [cam 能清的], "manual": [要人自己删的], "notes": [没查的、说明], "clean": 前两块都空}。
     每条 {"text", "advice"}。只看不改；只有路径和名字。"""
@@ -11827,6 +11897,19 @@ def env_leftovers(store):
     if other:
         add(manual, "Claude 桌面版的数据还在：" + "、".join(short_path(x) for x in other),
             "里面可能有桌面版的登录和 MCP 配置（claude_desktop_config.json），要留的先复制出来；卸载桌面版以后再删这些文件夹")
+    # 按名字再扫一遍：不在上面任何一张清单里的
+    known = [p for p, _ in purge_targets()] + [store.root] + list(rest) + url_handler_paths()
+    for t in cc_targets + targets:
+        known += [t["path"]] + list(t.get("remove") or [])
+    for group in native_installer_dirs():
+        known += list(group)
+    swept = left_sweep(known)
+    if swept["service"]:
+        add(manual, "名字带 Claude / Anthropic 的后台服务、开机启动项还在：" + _left_names(swept["service"]), LEFT_SERVICE_ADVICE)
+    if swept["other"]:
+        add(manual, "名字带 Claude / Anthropic 的文件、文件夹还有：" + _left_names(swept["other"]), LEFT_OTHER_ADVICE)
+    if swept["temp"]:
+        add(manual, "名字带 Claude / Anthropic 的临时文件还有：" + _left_names(swept["temp"]), LEFT_TEMP_ADVICE)
     kept_desk = len(desktop_uninstall_backups(store))
     if kept_desk:
         add(cam, f"卸载桌面版时搬走的数据备份还有 {kept_desk} 份（里面有桌面版的登录和 MCP 配置）",
